@@ -1,0 +1,163 @@
+//! The owner's replies (ADR 0049, 6.2): signing one, taking it back, and
+//! reading a thread as this node holds it.
+//!
+//! Kim answers Bob's post in Gardeners, or a reply under it. Her node
+//! signs a small record that commits to her text, with a fresh salt, and
+//! keeps the text beside it. It names her declaration, and what lets it
+//! carry text: nothing, and then it's emoji only; the one voucher a
+//! member's node signed for hers; or what shows her a recognized member.
+//! She doesn't choose that. Her node reads it from the records it holds.
+//!
+//! Her node signs within the limits every node enforces on what it takes
+//! in (6.0e), so every honest node holds the same replies of hers: ten a
+//! day, or a hundred as a recognized member, and dated no earlier than the
+//! reply she answers.
+
+use anyhow::{Context, Result, bail, ensure};
+use osp_proto::{
+    ObjectId, Payload,
+    community::{CommunityBody, CommunityDelete, CommunityId, CommunityRecord, thread_id},
+    reply::{Reply, ReplyFacts, ReplyText, SALT_BYTES, Standing},
+    rfc3339_from_ms,
+    rpc::ThreadReply,
+};
+use tracing::info;
+
+use crate::{
+    community::{NO_ROOM_FOR_OWN, Received},
+    db::{community::Came, now_ms},
+    node::Core,
+};
+
+/// What the owner is told when text isn't open to them yet.
+const EMOJI_ONLY: &str = "your reply can be emoji for now: text opens once a member's node \
+     has vouched for yours";
+
+/// What the owner is told at the day's limit: every node holds ten of a
+/// day's replies from one identity, or a hundred from a recognized member.
+const DAY_FULL: &str = "that's today's replies in this community: ten a day, or a hundred \
+     once you're a recognized member";
+
+impl Core {
+    /// The owner answers in the thread `post` starts in `community`: the
+    /// post itself, or the reply `parent`. Everything a receiving node
+    /// checks is checked first, so the owner is told at once why not.
+    pub(crate) fn community_reply(
+        &self,
+        community: &CommunityId,
+        post: ObjectId,
+        parent: Option<ObjectId>,
+        text: String,
+    ) -> Result<ObjectId> {
+        let me = self.signer.identity();
+        let declaration = self
+            .db
+            .subscription(community)?
+            .and_then(|s| s.declaration)
+            .context("you aren't subscribed to this community")?;
+        let thread = thread_id(community, &post);
+        ensure!(
+            self.db.thread_shown(community, &thread)?,
+            "this node doesn't show that post as a thread of the community"
+        );
+        // Dated now, and no earlier than the reply it answers (6.2).
+        let mut published_ms = now_ms();
+        if let Some(parent) = &parent {
+            let above = self
+                .db
+                .held_reply(parent)?
+                .context("this node doesn't hold the reply you're answering")?;
+            ensure!(
+                above.thread == thread.to_string(),
+                "the reply you're answering is in another thread"
+            );
+            published_ms = published_ms.max(above.published_ms);
+        }
+        ensure!(
+            !self.db.discussion_day_full(community, &me, published_ms)?,
+            "{DAY_FULL}"
+        );
+        let basis = self.db.reply_basis(community, &me, published_ms)?;
+        let standing = match &basis {
+            None => Standing::Newcomer,
+            Some(_) => Standing::Vouched,
+        };
+        let mut salt = [0u8; SALT_BYTES];
+        getrandom::fill(&mut salt)
+            .map_err(|e| anyhow::anyhow!("no random bytes for a reply's salt: {e}"))?;
+        let beside = ReplyText::new(salt, text);
+        let record = CommunityRecord {
+            actor: me,
+            published: rfc3339_from_ms(published_ms as u64),
+            community: Some(*community),
+            body: CommunityBody::Reply(Reply {
+                thread,
+                parent,
+                declaration,
+                basis,
+                text: beside.hash()?,
+            }),
+        };
+        let obj = self.signer.sign(&Payload::Community(record.clone()))?;
+        let facts = ReplyFacts::of(obj.id(), &record).context("unreachable: a reply")?;
+        if let Err(e) = facts.carries(&beside, standing) {
+            match standing {
+                Standing::Newcomer => bail!("{EMOJI_ONLY}"),
+                _ => return Err(e),
+            }
+        }
+        match self.receive_community_beside(&obj, Some(&Came::Text(beside)), None, None)? {
+            Received::Stored { .. } | Received::Had => {}
+            Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
+            Received::NotHeld { why } => bail!("the reply wasn't kept: {why}"),
+            other => bail!("the reply wasn't stored: {other:?}"),
+        }
+        info!(%community, reply = %obj.id().fmt_short(), "replied");
+        Ok(obj.id())
+    }
+
+    /// The owner takes back their reply `reply`: its text and salt go here
+    /// now, and on every node that hears of the delete. The record stays.
+    pub(crate) fn community_reply_delete(
+        &self,
+        community: &CommunityId,
+        reply: ObjectId,
+    ) -> Result<()> {
+        let held = self
+            .db
+            .held_reply(&reply)?
+            .context("this node doesn't hold that reply")?;
+        ensure!(
+            held.author == self.signer.identity(),
+            "only its author takes a reply back"
+        );
+        self.sign_community(
+            community,
+            CommunityBody::Delete(CommunityDelete { object: reply }),
+        )?;
+        Ok(())
+    }
+
+    /// The replies this node holds in the thread `post` starts in
+    /// `community`, oldest first.
+    pub(crate) fn community_thread(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<Vec<ThreadReply>> {
+        let thread = thread_id(community, post);
+        Ok(self
+            .db
+            .thread_replies(community, &thread)?
+            .into_iter()
+            .map(|r| ThreadReply {
+                reply: r.id,
+                parent: r.parent,
+                author: r.author,
+                published_ms: r.published_ms,
+                standing: r.standing,
+                text: r.text,
+            })
+            .collect())
+    }
+}

@@ -29,6 +29,7 @@ pub(crate) mod community_announce;
 pub(crate) mod community_authors;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
+pub(crate) mod community_discussion;
 pub(crate) mod community_distribution;
 pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
@@ -38,6 +39,7 @@ pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
+pub(crate) mod community_replies;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
@@ -2047,6 +2049,12 @@ const MIGRATIONS: &[&str] = &[
     community::DISCUSSION_SYNC_STEP,
     // Placements and receipts (ADR 0049, 6.1).
     community_placements::PLACEMENTS_STEP,
+    // Replies (ADR 0049, 6.2; changes 2 and 8): what a node keeps of
+    // each, the mark on a declaration held as a reply's evidence, and
+    // the triggers that keep each community's record bytes made again:
+    // such a declaration and a reply's delete aren't essential.
+    community_replies::REPLIES_STEP,
+    community_discussion::DISCUSSION_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9745,6 +9753,8 @@ pub(crate) mod tests {
                      DROP TABLE community_content; DROP TABLE community_placements;
                      DROP TABLE community_receipts; DROP TABLE community_lists_read;
                      DROP TABLE community_placing; DROP TABLE community_list_served;
+                     DROP TABLE community_replies; DROP TABLE community_discussion;
+                     DROP TABLE community_reply_tombstones;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

@@ -263,7 +263,8 @@ impl Core {
                 after: placing.after,
             }),
         )?;
-        match self.receive_community_beside(&obj, Some(signed), None, None)? {
+        let beside = crate::db::community::Came::Post(signed.clone());
+        match self.receive_community_beside(&obj, Some(&beside), None, None)? {
             Received::Stored { .. } | Received::Had => {}
             Received::NoRoom { .. } => anyhow::bail!(NO_ROOM_FOR_OWN),
             other => anyhow::bail!("the placement wasn't stored: {other:?}"),
@@ -338,6 +339,14 @@ impl Core {
             .db
             .retry_unproved(community, now, |o| self.verify_received(o))?;
         let round = self.db.placements_round(community, now)?;
+        // Replies that waited for a voucher its walk has decided since,
+        // or for a thread this node shows now (6.2).
+        let replies = self
+            .db
+            .retry_replies(community, now, |o| self.verify_received(o))?;
+        if replies > 0 {
+            debug!(%community, replies, "waiting replies taken");
+        }
         if round.unshown > 0 || round.refused > 0 {
             // Files only an unconfirmed placement wanted are let go.
             let freed = self.db.release_unused_community_files(community)?;
@@ -474,7 +483,12 @@ mod tests {
         );
         let peer = SecretKey::generate().public();
         let got = core
-            .receive_community_beside(&placement, Some(&post), Some(peer), None)
+            .receive_community_beside(
+                &placement,
+                Some(&crate::db::community::Came::Post(post.clone())),
+                Some(peer),
+                None,
+            )
             .unwrap();
         assert!(matches!(got, Received::Stored { .. }), "{got:?}");
         (c, placement)

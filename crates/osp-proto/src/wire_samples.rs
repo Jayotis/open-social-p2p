@@ -24,7 +24,7 @@ use crate::{
     binding::{EndpointBinding, EndpointKind},
     community::{
         Beside, CommunityDelete, CommunityRequest, CommunityResponse, HeldRecord,
-        IntroductionOutcome, Participation, Scope, Withdrawal,
+        IntroductionOutcome, Participation, Scope, ThreadId, Withdrawal,
     },
     governance::{
         Acceptance, Approval, Change, Entry, Proposal, Resignation, Revision, RevisionRef,
@@ -36,6 +36,7 @@ use crate::{
     },
     object::CertifiedKey,
     placement::{Authority, Placement, Receipt},
+    reply::{Reply, ReplyText},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
         SocialRequest, SocialResponse,
@@ -605,6 +606,36 @@ fn community_samples() -> Vec<Sample> {
                 member_basis: IssuerBasis::Founding,
             }),
         ),
+        // A newcomer's emoji reply to a post (ADR 0049, 6.2): no parent
+        // and no basis.
+        (
+            "Reply emoji",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: None,
+                declaration: id(33),
+                basis: None,
+                text: ReplyText::new([7; 16], "\u{1F44D}").hash().unwrap(),
+            }),
+        ),
+        // A text reply under another, by an author one member's node
+        // vouched for.
+        (
+            "Reply text",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: Some(id(56)),
+                declaration: id(33),
+                basis: Some(IssuerBasis::Vouchers {
+                    vouchers: vec![id(40)],
+                }),
+                text: ReplyText::new([7; 16], "It looks like blight.")
+                    .hash()
+                    .unwrap(),
+            }),
+        ),
     ];
     bodies
         .into_iter()
@@ -1074,6 +1105,7 @@ fn message_samples() -> Vec<Sample> {
                         .unwrap(),
                     ),
                     post: None,
+                    text: None,
                 }],
             },
         ),
@@ -1088,6 +1120,7 @@ fn message_samples() -> Vec<Sample> {
                 beside: vec![Beside {
                     record: id(33),
                     delete: None,
+                    text: None,
                     post: Some(
                         SignedObject::sign(
                             &key(KIM),
@@ -1101,6 +1134,22 @@ fn message_samples() -> Vec<Sample> {
                         )
                         .unwrap(),
                     ),
+                }],
+            },
+        ),
+        // A reply comes with its text and salt beside it (ADR 0049, 6.2).
+        // The record here stands in for the reply.
+        sent(
+            "Community answer Records beside text",
+            &Cr::Records {
+                records: vec![
+                    record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
+                ],
+                beside: vec![Beside {
+                    record: id(33),
+                    delete: None,
+                    post: None,
+                    text: Some(ReplyText::new([7; 16], "It looks like blight.")),
                 }],
             },
         ),

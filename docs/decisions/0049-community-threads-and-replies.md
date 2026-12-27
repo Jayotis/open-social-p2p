@@ -238,7 +238,7 @@ This is read in the code, not shown. The change is its own PR, made only after t
 - **When a node lets the record go, or never wanted it, it keeps a tombstone:** the record's ID and its author, in the table that exists (`community_tombstones`). If a peer that hasn't heard of the delete offers the record later, its content isn't taken.
 - **A delete travels to nodes whose cursors have passed its record,** as now: it gets its own, later place in each node's list.
 
-**A tombstone has no end date.** The first draft ended them after 30 days, which would have let a node that knew of a delete take the deleted text back from a peer that didn't. Instead they're bounded by room: **tombstones take at most a tenth of discussion's room** (provisional), newcomers' tombstones inside the newcomers' part, and past that the oldest go first. Counted at 192 bytes as today, a tenth of 100 MB is about 50,000 of them.
+**A tombstone has no end date.** The first draft ended them after 30 days, which would have let a node that knew of a delete take the deleted text back from a peer that didn't. Instead they're bounded by room: **tombstones take at most a tenth of discussion's room** (provisional), newcomers' tombstones inside the newcomers' part, and past that the oldest go first. Made exact on review, 2026-12-27: the newcomers' tombstones have a tenth of the tombstones' room and no more, [whether or not the rest of it is free](#corrected-on-review-2026-12-27). Counted at 192 bytes as today, a tenth of 100 MB is about 50,000 of them.
 
 This is accepted for development, with the limit it has. A node that lets a tombstone go for room no longer knows of that delete, and a peer that's out of date can then bring the deleted text back to it, until the delete arrives again. That's a [stated limit](#stated-limits), and closing it belongs to stage 12's history retention, before any public release.
 
@@ -726,7 +726,7 @@ The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Noth
 
 #### For change 10: a delete passed by, and its record from another peer
 
-**Recorded on 2026-12-25 for stage 6.2's tombstones. Nothing of it is built, and no tombstone work is authorized yet.**
+**Recorded on 2026-12-25 for stage 6.2's tombstones, before any of it was built.** Stage 6.2 builds it, and what this section leaves open is decided there: [Decided 1](#decided-1-a-delete-of-a-reply-the-node-doesnt-hold).
 
 **The case.** Kim takes back a reply of 40 days ago. Jo's node doesn't hold it, so it passes the delete by in Bob's list, and Bob's list doesn't offer that delete again. Later Jo's node takes the reply from Alice's node, as the context of a new reply or because Jo opens the thread. Alice's node hasn't heard of the delete, so nothing comes beside the reply. Jo's node now shows text its author took back. It stops when the delete reaches it another way: Alice's node hears of it and lists it, or Jo's node fetches the thread from Bob's.
 
@@ -851,6 +851,135 @@ On a node (`community_placements.rs`): a node that hasn't read its peers' lists,
 
 On the simulated network (`tests/community_placements.rs`): Alice places the community's first post before any other node has subscribed, takes it back and asks again, and her node signs it in the round after Kim's and Jimmy's have read her lists; their nodes pull it with the post and each signs by itself, and it's confirmed on all three; a Reader can't place, and nobody places another's post; Jo's node, subscribing eight days later, takes it on the receipts and signs nothing; a post unseen for three days stops being shown, is placed again once a node has read her list again, and both placements reach the others as one thread.
 
+### 6.2: replies (2026-12-27)
+
+**Reviewed, and waiting for approval to merge** (#634). The `reply` kind with changes 2, 8, 9, 10, 12, 13 and 15, in one PR as the [order of building](#order-of-building) has it. It brought two decisions to the maintainer: [what a node does with a delete of a reply it doesn't hold](#decided-1-a-delete-of-a-reply-the-node-doesnt-hold), and [what it does with a reply that names a voucher past its 60 days](#decided-2-a-reply-that-names-a-voucher-past-its-60-days). The external review accepted both as recommended and built, and the implementation readings reported with them (the maintainer, 2026-12-27). It made two findings, both [corrected here](#corrected-on-review-2026-12-27).
+
+**What a node does now.** Kim answers Alice's post in Gardeners, or a reply under it (`osp community reply`). Her node signs a `reply`, a record of a few hundred bytes: the thread, what it answers, her declaration, what lets it carry text, and a hash of the text with a fresh salt. The text and the salt travel beside the record. Jo's node pulls it, puts it through the one checking path and keeps both. `osp community thread` reads a thread as the node holds it. `osp community unreply` takes a reply back: an ordinary delete, signed by its author. On every node that hears of it the text and the salt go and the record stays, so whatever was said under it keeps its place.
+
+What a reply may carry is read from the basis it names, at its own signed date: emoji with none, text with one valid voucher, and text in the members' part with what shows a recognized member. Kim doesn't choose that. Her node names what the records it holds show for her, and tells her "your reply can be emoji for now" when they show nothing.
+
+**Where it is.** The kind, the table of emoji and what a basis shows: `osp-proto/src/reply.rs`, `emoji.rs` and `standing.rs` (`basis_shows`). What a node checks and keeps: `osp-node/src/db/community_replies.rs`, in the one checking path of `db/community.rs`. Discussion's room, its two parts, the horizon and tombstones: `db/community_discussion.rs`. The owner's side: `osp-node/src/community_replies.rs`, with the requests `CommunityReply` (answered with `Replied`), `CommunityReplyDelete` and `CommunityThread`. The three commands are in builds with fixtures only, as `place` is: replies aren't offered to people before 6.3 and the app.
+
+#### Decided 1: a delete of a reply the node doesn't hold
+
+[Recorded for change 10](#for-change-10-a-delete-passed-by-and-its-record-from-another-peer) left one thing open: whether a node fetches such a delete when it's listed, or remembers the list's entry and fetches the delete when the record comes.
+
+**Decided (2026-12-27), as recommended and built: it fetches the signed delete when it's listed, and checks it before it keeps a tombstone.** Bob's list names Kim's delete and the reply it deletes. Jo's node doesn't hold that reply. It asks Bob's node for the delete alone: not the reply, nor anything above it. It checks that the delete is of the record the entry named and that its signature holds, and keeps a tombstone: the reply's ID and the identity that signed. The delete itself isn't kept, since there's no record to keep it with. It keeps the tombstone [whether or not something here waits for that reply](#corrected-on-review-2026-12-27).
+
+- **The entry alone makes nothing.** If the delete doesn't come, or isn't of the record the entry named, or its signature fails, nothing is kept, and the last two count as bad data from that peer.
+- **A tombstone applies only to a record by the identity that signed the delete.** Jo's node can't check that the signer wrote the reply, because it doesn't hold the reply. So Mallory's delete of Kim's reply makes a tombstone that matches nothing: Kim's reply isn't Mallory's.
+- **When the reply comes under a tombstone,** from a peer that hasn't heard, the node keeps the record and never the text. It doesn't serve the record until the signed delete is held with it; then the tombstone goes. Until then a node asking Jo's for that reply gets nothing, as from a node that doesn't hold it.
+
+**Why not remember the entry instead.** It keeps something for every entry a peer writes, before anything is checked, so its bound would be set by what peers list and not by what authors signed. And when the record comes, the node would have to find the delete again: from the peer that listed it, which may be gone, while the text sits there meanwhile, or is held back on an unsigned word, which is the thing the rule forbids. Fetching at once costs one `get` for each listed delete of a record the node doesn't hold, a few hundred bytes, once for each peer's list.
+
+**What it costs and what bounds it.** A tombstone counts 192 bytes. They're kept inside a tenth of discussion's half, the oldest going first. Those signed by someone who isn't a recognized member are kept inside a tenth of that, and that limit stands by itself: they don't use room the members' tombstones leave free. So Mallory, signing deletes with free identities for replies nobody holds, fills a hundredth of discussion's half with tombstones that match nothing, and pushes out only other non-members' tombstones. Both limits are applied once a round, so a pull's tombstones can stand over them until the next round counts. The [stated limit](#stated-limits) stays: a tombstone that went for room no longer keeps its text out.
+
+**Demonstrated** on the simulated network, with real nodes (`community_reply_tombstones.rs`): Mallory's list names a delete for Kim's first reply that is really of her second; Jo's node fetches it, counts bad data, keeps nothing, and later shows the first reply with its text. From Bob's honest list it keeps one tombstone. From Alice's node, which hasn't heard, come both replies with their texts: the second is held without text. When Alice's node has heard, the delete comes and the tombstone goes. With the tombstone check switched off, the same test shows the text that was taken back.
+
+#### Decided 2: a reply that names a voucher past its 60 days
+
+A reply is judged at its own date by the vouchers it names. A node that held those vouchers when the reply came keeps them with the reply past their 30 days ([change 1](#change-1-links-that-make-nothing-essential-2026-12-25)). The question is a node that didn't: Jo's node subscribes on day 70, and takes Jimmy's reply of day 5 as the context of a new one. The voucher it names is past 60 days, where a node no longer takes a voucher in: standing has no use for it, and the vouchers behind it are kept nowhere.
+
+**Decided (2026-12-27), as recommended: the reply stays unknown there, as the ADR already has it** ([stated limits](#stated-limits), the second). It needs no code. The reply waits its 20 minutes, is passed in that peer's list, and isn't refused or counted against anyone. What's under it waits with it.
+
+**Who it touches.** Not ordinary listing: a node lists the last 30 days, and a reply inside them names a voucher under 60 days old, which is taken and walked as today. It touches old replies fetched as context, threads the owner opens (6.4), and a founder's or moderator's node that subscribes late and lists from the start. Replies by founding members and by anyone a node already knew are unaffected.
+
+**The alternative, and why not now.** A node could take such a voucher on the reply's word, as one handed over to it. But a voucher is only as good as its issuer's standing at its date, and that is proved by the issuer's own vouchers, which nobody keeps once the first is handed over. So the node could check the voucher's signature and nothing behind it, except where the issuer stood on founding standing, which lasts 30 to 44 days from the founding. Text would open on a signature from any key. Stage 7.3's roster anchors are what close this honestly: a signed statement of who was a member on a date.
+
+**Demonstrated** in the store (`a_reply_naming_a_voucher_past_its_60_days_is_unknown_where_the_voucher_isnt_held`): the node that held the voucher keeps taking reactions under the old reply; the node that subscribes on day 70 is told the voucher isn't needed, the reply and the reaction under it wait and are passed, not refused, and a reaction on the post itself is taken. That 6.1's receipts follow the same rule is read from the code that decides which vouchers a node wants. It wasn't run.
+
+#### Corrected on review (2026-12-27)
+
+Two findings of the external review. Each was looked at in the code and the tests before anything changed, and each is corrected narrowly. Nothing a node fetches or tells anyone changes. Of what it keeps, the newcomers' tombstones now hold to the limit that was already written, and a tombstone is kept in one case where none was.
+
+**1. Newcomers' tombstones used room the members' left free.** This section said they're kept inside a tenth of the tombstones' room. The code only looked once all tombstones together were past the whole room, and let the newcomers' go first then. Until then they could fill all of it: ten times what was written, with tombstones that match nothing. Its own test said so ("room for 20: nothing goes", with three newcomers' tombstones).
+
+- **Is there a decision that says otherwise?** 6.0d has "unused room is used", and that every bound in it "decides who gives way when room is wanted, and stops nobody from using room that's free". That is written of replies and files. 6.0g, which bounds tombstones, says "newcomers' tombstones inside the newcomers' part", and doesn't say they may go past it. So nothing accepted expressly gives them the free room, and the limit is enforced by itself, as the review asked. It also fits what each is worth: a newcomer's reply in free room is something to read, and a tombstone for a reply nobody holds isn't.
+- **Now:** past a tenth of the tombstones' room the oldest of the newcomers' go, whatever else is free. Then, past the whole room, the oldest of any.
+- **Shown** in the store (`newcomers_tombstones_keep_to_their_tenth_with_room_free`): three newcomers' tombstones and three members' in room for 20, so for two of newcomers'. The oldest of the newcomers' goes, with 14 places free, and no member's does. The older test's last lines are changed to match.
+
+**2. A delete listed on the same page as a newer reply under what it deletes left no tombstone.** Kim's reply is older than Jo's node's horizon. She takes it back. Bob's node holds her delete, and Alice's answer under her reply. One page of Bob's list names both to Jo's node.
+
+- Jo's node holds neither, so the delete is one "of a record it doesn't hold", set aside for a tombstone.
+- It fetches Alice's answer, which now waits for Kim's reply.
+- It fetches Kim's signed delete. The store declined the tombstone, because a record waited for the reply it deletes. That test was meant for a delete of that reply already waiting, which the checking path handles. It was true of any record waiting for it, and a reply under it is one.
+- With Bob's node reachable nothing shows: Jo's node reads the path above Alice's answer from it in the same pull, and Kim's reply comes with her delete beside it. But if the connection is lost before that, Jo's node reads the path from another peer. The same follows when the pull's ten pages of paths are used up, which is read from the code and wasn't run. From Alice's node, which hasn't heard, Kim's reply came with its text and was shown.
+
+**Reproduced before the code changed** (`community_reply_tombstone_under.rs`, real nodes): on the unchanged code Jo's node showed "Mine all died, honestly", and held no tombstone after the pull from Bob's node. With the correction made and only that one line put back, the same test showed the text again, and the store's test stopped where the tombstone was declined.
+
+- **Now:** the tombstone is declined only when the reply itself is here, stored or waiting. A record that waits for it changes nothing.
+- **The same test now shows** one tombstone after the pull that lost its peer; Kim's reply from Alice's node held without its text, with Alice's answer under it; and the tombstone gone once Alice's node has heard and its list brings the delete. Lee's node is its control: the same list from Bob's node with nothing lost ends with the same thread and no tombstone, the delete held with the reply. In the store, `a_tombstone_is_kept_while_a_reply_waits_for_what_it_deletes`.
+- **It also covers** a reply that has waited since an earlier pull when the delete is first listed. The store's test has that order. No test with real nodes does.
+
+#### Corrected in the foundations: a voucher handed over kept what was behind it
+
+Found while writing the test above, reproduced before the code changed, and corrected in this PR. Change 1 hands a voucher over to the reply that names it once standing has no use for it: it stops being essential and is kept as an ordinary record. But its rows naming the vouchers behind it stayed, and a record that a kept record depends on is essential. So every voucher behind a handed-over one stayed essential for as long as the reply was held: the growth change 1 exists to prevent. `hand_over` now removes those rows. `a_voucher_handed_over_keeps_nothing_behind_it` failed on the unchanged code.
+
+#### Readings, where 6.2 left the how to the code
+
+- **Unknown is an answer the node reaches the same way every time.** A reply whose named voucher isn't walked yet waits in the pending table. Each round looks at the waiting replies again, so one is taken as soon as the walk has decided, and passed after 20 minutes if it hasn't.
+- **A reply to a thread the node doesn't show waits,** as for evidence, and is passed after 20 minutes. A placement that arrives meanwhile lets it in at the next round.
+- **A reply with no text beside it, and no delete of it known, is refused** before it can wait: nothing would ever complete it.
+- **Deleted replies still count toward their author's day.** A reply and its delete took one of the day's places; otherwise ten a day is as many as someone cares to delete.
+- **The owner's node holds her to the limits it enforces on others:** ten or a hundred a day by what it holds, dated no earlier than the reply she answers, in a thread the node shows.
+- **A list's entry passes a reply by when its author's day is full here,** by the replies the node holds, never by what lists say: a hundred if the author is a recognized member here now or a held reply of that day stood on a member's basis, ten otherwise. A lying entry gets what leaving the reply out would.
+- **A reply let in from waiting is nobody's work,** as any record is that had to wait: only a record stored as it comes is credited to the node that served it. That rule is ADR 0048's and isn't changed. So the first reply a node takes from a member, which waits a moment for her declaration, credits nobody, and her next one does. Read from the code and seen in the node test.
+- **Declarations.** A peer's declaration is stored only when a waiting reply names it, is served by its ID only while a held reply names it, and goes 20 minutes after it came if none does. The owner's own stays as it was.
+- **What isn't essential** (change 2's half for replies): a delete of a reply, by scope. A delete of a placement is 6.3's.
+- **Vouchers handed over to a reply are counted with the community's ordinary records,** not with discussion: they're standing's records still, and the ordinary records' question is what removes them, after the reply.
+- **Discussion's room is reckoned from what the community may grow to,** its ceiling, as its other records' room is. A community's share in a round is no more than it holds and would fetch.
+- **Records come before discussion on arrival too.** A placement, a post or an essential record that doesn't fit takes discussion's room, newcomers' past their tenth first, then the oldest tips. An ordinary record takes only discussion's room for it, never another ordinary record's, as before.
+- **Discussion is passed by in a list only when it has no room and none of its own to give:** it holds less than its half and newcomers no more than their tenth. Otherwise it's fetched, and makes its room by 6.0d's rules.
+- **Discussion is fetched oldest first by the dates its list gives.** With room short, each reply that comes takes the place of an older one, never a newer.
+- **The oldest reply of an author the node holds nothing from is fetched first, with its declaration.** Otherwise a pull's replies by a new author would all wait at once for a declaration that comes after them.
+- **What waits is a newcomer's.** A reply left waiting takes room as a newcomer's reply would, whatever basis it names, and so does a declaration that comes for it. Nothing has shown yet whose they are, and a claim mustn't move a member's reply out. Once checked, the reply is stored in that room, in the part its basis put it in.
+- **The horizon** is kept in the store: 30 days before the node first lists a community's discussion, none on a founder's node. It moves forward to the newest reply let go for age, not for a newcomer's flood, so a flood can't move it to today. It goes back to where it was when a tenth of the community's room is free again.
+- **Threads the owner wrote in go last, and her own replies never.** "Older threads the owner opened take at most half" has nothing to act on until 6.4 opens a thread.
+- **A delete needs room only for what it adds** past the text it frees, so taking a reply back is never refused for room.
+- **Tombstones for records never held** are in the members' part if the signer is a recognized member on that node now. There's no reply to read a part from.
+- **Residue.** After a delete no row holds the text or the salt, which is what the test checks. The database file's freed pages aren't scrubbed. SQLite's `secure_delete` would do it, for every table; it isn't turned on.
+
+#### What the node tests corrected
+
+The store's tests passed with each of these wrong. The first three tests with real nodes on the simulated network found them, and each is corrected in this PR.
+
+- **An owner's reply found no room on an empty node.** Discussion's half was reckoned from the round's share, which was 5,098 bytes for a community holding 5,098.
+- **A community full of talk would have been behind.** Records took discussion's room only in the round's fit. A placement arriving at a full node was passed over, and discussion itself was passed by whenever no ordinary record fitted.
+- **Context from authors a node hadn't heard waited out its 20 minutes.** A path's records were fetched and what they wait for wasn't: their authors' declarations.
+- **Ninety replies by three new authors all waited at once,** in room the node didn't have, for three declarations that then found none. Two readings above answer it: the first reply of a new author comes first, and what waits takes room as a newcomer's.
+- **The node's count of the budget left lost bytes** whenever a record took room the budget lacked, by that much each time, until the next round counted again. A busy thread showed it: 4,632 bytes over on a node with 200,000. The same line counts for ordinary and essential records, and did before this stage. That is read from the code; no test ran it for them.
+
+#### What isn't built
+
+- Deleting or withdrawing a placement, the proof in a delete, carried deletes, closing (6.3; changes 14 and 16). A reply's author takes it back; nobody else can yet.
+- Opening a thread and its half of discussion's room, `thread` for a reader, a visitor's cache (6.4).
+- The app (6.6): what it needs is in the node's answers.
+- The measured run (6.5). No simulation was run for this PR.
+
+#### Limits it leaves
+
+- **A reply under a tombstone isn't passed on until its delete comes.** Jo's node took it from a peer that hadn't heard. A node asking Jo's for it, or for a reply under it, doesn't get it from Jo's until some peer's list brings Jo's node the delete. The peer that listed the delete first won't list it again. Rare: it needs a delete of a reply the node never held, then that reply fetched as context from a node that hasn't heard.
+- **A node short of room fetches a peer's whole discussion since its horizon once, to keep the newest.** After that the horizon keeps the rest from being asked for again.
+- **Waiting replies that never complete take newcomers' room for 20 minutes.** Mallory, as a peer a node pulls from, can fill the newcomers' tenth with replies that name vouchers nobody holds. On a node with no free room that keeps real newcomers' replies, and a first reply from an author it hasn't heard, from waiting there meanwhile. Members' replies it holds lose nothing. It's the same shape as filling the pending table, which has its own limit of 200 a community.
+- **A node with no free room hears few new authors in one pull.** Each new author's first reply waits a moment for the declaration, in the newcomers' tenth. Those that don't fit there together are passed by in that peer's list, and come from another peer's or not at all. It matters only where a tenth of discussion's half is a few replies: a community's room under about a megabyte.
+- **The wanted-file rule is tested in the store only:** that a file which doesn't fit takes discussion's room down to half. No node test has a file want that room.
+
+#### Tests
+
+In `osp-proto`: what a basis shows and that missing proof is never the lesser answer; what a reply carries by what it stands on; Unicode's whole test list of emoji, and letters, spacing alone, loose keycaps and tag characters refused.
+
+In the store (`db/community_replies.rs`, `db/community_discussion.rs`): a reply taken with its text and its author's declaration; text that doesn't match its hash refused; a reply signed while its voucher was valid taken after it expired; the voucher past 60 days; a deleted reply keeps its record and no row of its text; the 11th and the 101st of a day not held and not bad data, a reply dated ahead not taken; a reply needs its parent, in the same thread, dated no later; carrying a record no member stands behind is no work; a thread shrinks from its tips and the owner's replies never go; discussion takes copies' room to half and never an opened file's place; newcomers' tenth, the flooder losing its own first, a member's answer bringing newcomers' replies up, a reply keeping its part when its author's standing changes; the horizon forward and back; a tombstone only under the identity that signed, still there after 60 days, the newcomers' kept to their tenth with room free, the oldest going first past the whole room; a tombstone kept while a reply waits for what it deletes; a voucher handed over keeps nothing behind it.
+
+With real nodes on the simulated network, everything asked through the app's requests:
+
+| What | Where |
+| --- | --- |
+| A thread answered by a member in words and a newcomer in emoji reads the same on four nodes; text refused to the newcomer; a reply taken back loses its text everywhere and keeps its place; only its author takes it back; ten a day; a member's reply is work for whoever served it and a newcomer's isn't; an eleventh reply a lying peer lists is passed by without a `get` | `community_replies.rs` |
+| A delete of a reply never held: a list's word hides nothing, the signed delete makes a tombstone, the text never shows, the delete replaces the tombstone | `community_reply_tombstones.rs` |
+| The same delete listed on one page with a newer reply under what it deletes, and the connection lost before the path is read: the tombstone is kept, and the reply from a peer that hasn't heard is held without its text | `community_reply_tombstone_under.rs` |
+| Ninety long replies on a node with room for a third: the newest kept inside the budget, nothing paused or behind, the horizon forward, nothing asked again, the owner's reply finds room, a new placement takes discussion's room, the essential records the same with and without the talk, and the whole thread back when room is given | `community_reply_room.rs` |
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -864,6 +993,8 @@ On the simulated network (`tests/community_placements.rs`): Alice places the com
 - **Emoji aren't harmless by being emoji.** Flag letters that don't make a flag are drawn as letters in boxes, and some pictographs are letters and signs, so a short word can be spelled in 128 bytes. The maintainer accepts that as the limit of talking in symbols; what a row of them means is for moderation, not for the check. An emoji Unicode adds outside its reserved places isn't taken until the table changes with the protocol.
 - **A community with fewer than three recognized members can't confirm a placement.**
 - **Someone who reaches a node first with receipts it can't check can keep a member's not-yet-checked receipt from it** ([6.1 as built](#corrected-on-review-receipts-a-node-cant-check-yet)). The node gets the receipt only if another peer offers it later, which isn't promised. Accepted for the prototype (2026-12-26).
+- **A reply taken from a node that hasn't heard of its delete isn't passed on by a node that has,** until the signed delete reaches that node again ([6.2 as built](#limits-it-leaves)). The text is never shown there meanwhile.
+- **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing.
 - **A node whose clock runs more than 10 minutes ahead has its replies passed by** until its clock is right.
 - **No node is promised the whole discussion,** and no reply is promised a place on every node (decision 36).
 

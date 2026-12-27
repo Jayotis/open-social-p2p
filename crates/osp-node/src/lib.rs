@@ -26,6 +26,7 @@ mod community_lacked;
 mod community_leads;
 mod community_opened;
 mod community_placements;
+mod community_replies;
 mod community_sponsorship;
 mod community_traffic;
 mod community_vouching;

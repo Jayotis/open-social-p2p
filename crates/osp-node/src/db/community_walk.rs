@@ -229,8 +229,18 @@ fn kept_with(tx: &Transaction, id: &str) -> Result<bool> {
 
 /// Standing lets the voucher `id` go while a held record is kept with it:
 /// it stays, not essential, until that record goes.
+///
+/// It keeps nothing behind it from then (ADR 0049, 6.0a: "what stage 6
+/// doesn't keep: the chain behind a voucher"). The vouchers its basis
+/// names were kept for it, as they are for any held voucher; had it gone
+/// they'd have lost that, and they lose it now, so they go when standing's
+/// own rules let them. Its verdict stays, which is all a reply reads of
+/// it. Without this every voucher behind one a held reply names stayed
+/// essential for as long as the reply did, back to founding.
 fn hand_over(tx: &Transaction, id: &str) -> Result<()> {
     tx.prepare_cached("UPDATE community_walk SET handed_over = 1 WHERE id = ?1")?
+        .execute(params![id])?;
+    tx.prepare_cached("DELETE FROM community_deps WHERE record = ?1")?
         .execute(params![id])?;
     Ok(())
 }
@@ -2858,6 +2868,46 @@ pub(super) mod tests {
         assert!(!held(&db, &x));
         let left = db.community_record_bytes(&c).unwrap();
         assert_eq!(left.all, left.essential, "only the founding record is left");
+    }
+
+    /// ADR 0049, 6.0a: stage 6 doesn't keep the chain behind a voucher.
+    /// Kim's voucher for Jimmy names Alice's and Bob's for her, and a
+    /// reply of Jimmy's names Kim's (a note stands in for the reply).
+    /// Past its 60 days Kim's is handed over and stays for the reply.
+    /// Alice's and Bob's go as they would have had Kim's gone: standing
+    /// has let Kim's go, and what it named was kept only for it. The
+    /// essential records are then those of a node with no reply at all.
+    #[test]
+    fn a_voucher_handed_over_keeps_nothing_behind_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let reply = note(&alice, c, "A reply", 20);
+        for r in [&a, &b, &k, &reply] {
+            receive(&db, r).unwrap();
+        }
+        keep_with(&db, &reply, &k);
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        let founding =
+            db.community_record_bytes(&c).unwrap().essential - size(&a) - size(&b) - size(&k);
+
+        // Day 71: Kim's is past its 60 days, and so are those it names.
+        db.walk_vouchers(&c, WALK, T0 + 71 * DAY_MS).unwrap();
+        db.walk_vouchers(&c, WALK, T0 + 71 * DAY_MS).unwrap();
+        assert!(held(&db, &k) && handed_over(&db, &k));
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        assert!(
+            !held(&db, &a) && !held(&db, &b),
+            "the vouchers behind a handed-over voucher stayed"
+        );
+        let after = db.community_record_bytes(&c).unwrap();
+        assert_eq!(after.essential, founding, "only the founding record");
+        assert_eq!(after.all, founding + size(&k) + size(&reply));
     }
 
     /// ADR 0049, 6.0d: the budget asks, and each part of a community's

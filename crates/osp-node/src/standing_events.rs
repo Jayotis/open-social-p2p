@@ -64,6 +64,9 @@ pub enum CameAs {
     NoRoom { essential: bool },
     /// Not kept: a voucher nothing here needs.
     Unneeded,
+    /// Not held, with nothing wrong with it: a reply past its author's
+    /// day or dated ahead (ADR 0049, 6.0e).
+    NotHeld,
     /// Refused by the checking path, with why.
     Refused(String),
 }
@@ -855,6 +858,7 @@ pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
             essential: *essential,
         },
         Ok(Received::Unneeded) => CameAs::Unneeded,
+        Ok(Received::NotHeld { .. }) => CameAs::NotHeld,
         Err(e) => CameAs::Refused(format!("{e:#}")),
     }
 }

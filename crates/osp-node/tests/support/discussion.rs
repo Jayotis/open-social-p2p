@@ -14,7 +14,8 @@
 //! says another author wrote each remark, or dates each remark earlier or
 //! later than it's signed. Records themselves it can't change: they're
 //! signed. Or it stands for a node built before stage 6, which can't read
-//! a request for discussion and ends the connection on one.
+//! a request for discussion and ends the connection on one, or for a node
+//! the connection to which is lost when it's asked for a path.
 
 #![allow(dead_code)]
 
@@ -228,6 +229,10 @@ pub enum Lie {
     /// discussion, a path or a thread, and ends the connection on one, as
     /// a node does with any request it can't read.
     OldBuild,
+    /// No lie: the connection to it is lost when it's asked for a path.
+    /// Its lists and what it's asked to fetch come as the node behind it
+    /// gives them.
+    LosesPaths,
 }
 
 /// A peer that lies in its lists, in front of a real node (module docs).
@@ -261,6 +266,10 @@ impl ProtocolHandler for Liar {
             if matches!(self.lie, Lie::OldBuild) && unread {
                 break;
             }
+            if matches!(self.lie, Lie::LosesPaths) && matches!(&req, CommunityRequest::Path { .. })
+            {
+                break;
+            }
             if let (Lie::IgnoresSince, true, CommunityRequest::Ids { since_ms, .. }) =
                 (self.lie, discussion, &mut req)
             {
@@ -284,7 +293,10 @@ impl ProtocolHandler for Liar {
                                     r.target = Some(record);
                                 }
                                 _ if delete => {}
-                                Lie::IgnoresSince | Lie::OldBuild | Lie::Deletes(_) => {}
+                                Lie::IgnoresSince
+                                | Lie::OldBuild
+                                | Lie::Deletes(_)
+                                | Lie::LosesPaths => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {
                                     r.published_ms = r.published_ms.map(|at| at - by)

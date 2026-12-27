@@ -623,6 +623,27 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
     },
+    /// Answer a post placed in the community, or a reply under it. Emoji
+    /// at first; text opens once a member's node has vouched for yours
+    Reply {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        text: String,
+        /// The reply you're answering, if not the post itself
+        #[arg(long)]
+        under: Option<osp_proto::ObjectId>,
+    },
+    /// Take back a reply of yours: its text goes, and the reply stays as
+    /// a deleted one
+    Unreply {
+        community: osp_proto::CommunityId,
+        reply: osp_proto::ObjectId,
+    },
+    /// The replies your node holds under a post placed in the community
+    Thread {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
     /// Take back a placement you asked for that your node hasn't signed
     /// yet
     Unplace {
@@ -1152,6 +1173,26 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Place { community, post }) => {
             ClientRequest::CommunityPlace { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Reply {
+            community,
+            post,
+            text,
+            under,
+        }) => ClientRequest::CommunityReply {
+            community,
+            post,
+            parent: under,
+            text,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Unreply { community, reply }) => {
+            ClientRequest::CommunityReplyDelete { community, reply }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Thread { community, post }) => {
+            ClientRequest::CommunityThread { community, post }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unplace { community, post }) => {
@@ -2781,6 +2822,29 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Placed: {placement}. It stays once two other members' nodes have seen it; \
                  `osp community placements` shows where it stands."
             );
+        }
+        ClientResponse::Replied { reply } => {
+            println!(
+                "Replied: {reply}. To take it back: osp community unreply <community> {reply}"
+            );
+        }
+        ClientResponse::CommunityThread { replies } => {
+            if replies.is_empty() {
+                println!("Your node holds no replies under that post there.");
+            }
+            for r in &replies {
+                let under = match &r.parent {
+                    Some(parent) => format!(" under {}", parent.fmt_short()),
+                    None => String::new(),
+                };
+                println!(
+                    "{}  {} ({}){under}: {}",
+                    r.reply,
+                    r.author.fmt_short(),
+                    r.standing,
+                    r.text.as_deref().map_or("[Deleted]".to_string(), plain)
+                );
+            }
         }
         ClientResponse::PlacementWaits { waiting } => {
             println!(
