@@ -211,6 +211,38 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         sponsorship: ObjectId,
     },
+    /// Places the owner's `post` in the community as a thread (ADR 0049,
+    /// 6.1). The owner must be a Writer, moderator or founder with
+    /// standing, or hold a sponsorship of the post from the last 14 days.
+    /// It's confirmed once two other members' nodes have seen it. A post
+    /// whose placement wasn't confirmed can be placed again after 24
+    /// hours.
+    ///
+    /// The node signs the placement, with that moment's date, once some
+    /// node has read its list of the community's posts to the end in the
+    /// last 24 hours: a witness has a day from the placement's date, and
+    /// none can see one no node pulls. Until then the request waits, and
+    /// the node checks everything again when it signs. Answered with
+    /// `Placed`, or `PlacementWaits`.
+    CommunityPlace {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// Takes back a placement of `post` the owner asked for that the node
+    /// hasn't signed yet. Answered with `Ok` only if the node will never
+    /// sign it; if it has signed it, or is signing it as this comes, with
+    /// an error that says it's too late.
+    CommunityPlaceCancel {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// The placements of `post` this node holds in the community, oldest
+    /// first, and the one that waits to be signed. Answered with
+    /// `Placements`.
+    CommunityPlacements {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -870,6 +902,21 @@ pub enum ClientResponse {
     /// A sponsorship just signed.
     Sponsored {
         sponsorship: ObjectId,
+    },
+    /// A placement just signed: not confirmed yet.
+    Placed {
+        placement: ObjectId,
+    },
+    /// The placement the owner asked for isn't signed yet: the node signs
+    /// it by itself once it can.
+    PlacementWaits {
+        waiting: PlacementWaiting,
+    },
+    Placements {
+        placements: Vec<PlacementInfo>,
+        /// The one the owner asked for that isn't signed yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<PlacementWaiting>,
     },
     Ok,
     Posted {
@@ -2188,6 +2235,32 @@ pub struct WriterOffer {
     pub published_ms: i64,
     /// The last moment it can be accepted.
     pub open_until_ms: i64,
+}
+
+/// A placement of a post in a community, as this node holds it (ADR 0049,
+/// 6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementInfo {
+    pub placement: ObjectId,
+    /// Its signed date, in Unix milliseconds.
+    pub published_ms: i64,
+    /// Two members' receipts for it count here: it stays.
+    pub confirmed: bool,
+    /// Not confirmed, and shown meanwhile: this node took it in its first
+    /// day and found its authority good, less than 72 hours ago.
+    pub shown: bool,
+    /// Receipts held for it here.
+    pub receipts: u32,
+}
+
+/// A placement the owner asked for that their node hasn't signed yet (ADR
+/// 0049, 6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementWaiting {
+    /// When the owner asked, in Unix milliseconds.
+    pub requested_ms: i64,
+    /// Why it isn't signed yet, in plain words.
+    pub why: String,
 }
 
 /// Someone a moderator might recognize as a Writer (ADR 0048 §5.4): a

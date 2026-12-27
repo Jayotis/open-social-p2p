@@ -10,11 +10,11 @@ use crate::{
         CommunityBudgetInfo, CommunityCheck, CommunitySubscription, ContactAnswer, ContactStatus,
         DeviceInfo, Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus,
         FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
-        IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, ProfileInfo,
-        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
-        SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes, SideInfo, StatusInfo, StorageInfo,
-        SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload, UploadId,
-        UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
+        IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, PlacementInfo,
+        PlacementWaiting, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer,
+        ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes,
+        SideInfo, StatusInfo, StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus,
+        TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -472,6 +472,27 @@ fn requests() -> Vec<Sample> {
                 community: c,
                 post: id(49),
                 author: kim,
+            },
+        ),
+        sent(
+            "App CommunityPlace",
+            &Q::CommunityPlace {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityPlaceCancel",
+            &Q::CommunityPlaceCancel {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityPlacements",
+            &Q::CommunityPlacements {
+                community: c,
+                post: id(49),
             },
         ),
         sent(
@@ -1013,6 +1034,43 @@ fn answers() -> Vec<Sample> {
             "App answer Sponsored",
             &A::Sponsored {
                 sponsorship: id(51),
+            },
+        ),
+        sent("App answer Placed", &A::Placed { placement: id(52) }),
+        sent(
+            "App answer Placements",
+            &A::Placements {
+                placements: vec![PlacementInfo {
+                    placement: id(52),
+                    published_ms: 1_767_225_600_000,
+                    confirmed: false,
+                    shown: true,
+                    receipts: 1,
+                }],
+                waiting: None,
+            },
+        ),
+        sent(
+            "App answer PlacementWaits",
+            &A::PlacementWaits {
+                waiting: PlacementWaiting {
+                    requested_ms: 1_767_225_600_000,
+                    why: "no node has read your node's list of this community's posts in the \
+                          last 24 hours"
+                        .into(),
+                },
+            },
+        ),
+        sent(
+            "App answer Placements, one waiting",
+            &A::Placements {
+                placements: Vec::new(),
+                waiting: Some(PlacementWaiting {
+                    requested_ms: 1_767_225_600_000,
+                    why: "no node has read your node's list of this community's posts in the \
+                          last 24 hours"
+                        .into(),
+                }),
             },
         ),
         sent("App answer Ok", &A::Ok),

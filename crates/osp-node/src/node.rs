@@ -570,6 +570,11 @@ pub(crate) struct Core {
     /// The checks of subscriptions' founding records, and their
     /// scheduler's state (ADR 0047, amended 2026-12-22, part 3).
     pub checks: crate::community_checks::Checks,
+    /// Held while the owner's placements are asked for, signed or taken
+    /// back (ADR 0049, 6.1), so that a request is signed or taken back and
+    /// never both: a round chooses the requests to sign and signs them in
+    /// one turn, and the owner's cancel waits for it.
+    pub(crate) placing: std::sync::Mutex<()>,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -1027,6 +1032,7 @@ impl Node {
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
+            placing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,

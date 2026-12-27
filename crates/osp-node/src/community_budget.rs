@@ -344,11 +344,11 @@ impl Core {
         self.refresh_record_rooms(&budget)
     }
 
-    /// Takes room for `obj` before it's checked (module docs), the owner's
-    /// own if `own`. Room from other communities at once is only for an
+    /// Takes room for `obj`, and for the `beside` bytes that came with it,
+    /// before it's checked (module docs), the owner's own if `own`. Room from other communities at once is only for an
     /// essential record or the owner's: an ordinary one waits for the
     /// round's fit to give its community its share.
-    pub(crate) fn gate(&self, obj: &SignedObject, own: bool) -> Result<Gate> {
+    pub(crate) fn gate(&self, obj: &SignedObject, beside: u64, own: bool) -> Result<Gate> {
         let Ok(Payload::Community(record)) = obj.stored_payload() else {
             return Ok(Gate::Open);
         };
@@ -358,7 +358,9 @@ impl Core {
         }
         let community = record.community_of(id);
         let essential = record.deletes().is_some() || record.body.is_founding();
-        let size = serde_json::to_string(obj)?.len() as u64;
+        // With what came beside it: a placement's post is counted with it
+        // (ADR 0049, 6.0b).
+        let size = serde_json::to_string(obj)?.len() as u64 + beside;
         let (given, from_others) = {
             let mut rooms = self
                 .community_room

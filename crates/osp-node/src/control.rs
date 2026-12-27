@@ -193,6 +193,27 @@ impl Core {
             } => ClientResponse::Sponsored {
                 sponsorship: self.sponsor(&community, post, author)?,
             },
+            ClientRequest::CommunityPlace { community, post } => {
+                match self.place(&community, post)? {
+                    Some(placement) => ClientResponse::Placed { placement },
+                    None => ClientResponse::PlacementWaits {
+                        waiting: self
+                            .placement_waiting(&community, &post)?
+                            .context("the placement neither waits nor was signed")?,
+                    },
+                }
+            }
+            ClientRequest::CommunityPlaceCancel { community, post } => {
+                self.cancel_placing(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityPlacements { community, post } => {
+                let (placements, waiting) = self.placements(&community, &post)?;
+                ClientResponse::Placements {
+                    placements,
+                    waiting,
+                }
+            }
             ClientRequest::CommunityWithdrawSponsorship {
                 community,
                 sponsorship,

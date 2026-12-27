@@ -20,6 +20,7 @@ use crate::governance::{
     WithdrawalOfConsent,
 };
 use crate::object::ObjectId;
+use crate::placement::{self, Placement, Receipt};
 use crate::sponsorship::{self, Sponsorship, SponsorshipWithdrawal};
 use crate::standing::{self, MembershipReactivation, MembershipVoucher, MembershipWithdrawal};
 use crate::writer::{self, Nomination, WriterAcceptance, WriterRecognition, WriterResignation};
@@ -192,6 +193,9 @@ pub enum CommunityBody {
     // Sponsorship (ADR 0048 §5.5).
     Sponsorship(Sponsorship),
     SponsorshipWithdrawal(SponsorshipWithdrawal),
+    // Placements and their receipts (ADR 0049, 6.1).
+    Placement(Placement),
+    Receipt(Receipt),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -325,6 +329,8 @@ impl CommunityBody {
             CommunityBody::WriterResignation(_) => "writer_resignation",
             CommunityBody::Sponsorship(_) => "sponsorship",
             CommunityBody::SponsorshipWithdrawal(_) => "sponsorship_withdrawal",
+            CommunityBody::Placement(_) => "placement",
+            CommunityBody::Receipt(_) => "receipt",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -354,7 +360,9 @@ impl CommunityBody {
             | CommunityBody::WriterAcceptance(_)
             | CommunityBody::WriterResignation(_)
             | CommunityBody::Sponsorship(_)
-            | CommunityBody::SponsorshipWithdrawal(_) => false,
+            | CommunityBody::SponsorshipWithdrawal(_)
+            | CommunityBody::Placement(_)
+            | CommunityBody::Receipt(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -384,9 +392,10 @@ impl CommunityBody {
             | CommunityBody::Revision(_) => KindScope::Is(Scope::Administration),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => KindScope::Is(Scope::Administration),
-            CommunityBody::Sponsorship(_) | CommunityBody::SponsorshipWithdrawal(_) => {
-                KindScope::Is(Scope::Content)
-            }
+            CommunityBody::Sponsorship(_)
+            | CommunityBody::SponsorshipWithdrawal(_)
+            | CommunityBody::Placement(_)
+            | CommunityBody::Receipt(_) => KindScope::Is(Scope::Content),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(_) => KindScope::Is(Scope::Content),
             #[cfg(feature = "community-fixtures")]
@@ -413,7 +422,9 @@ impl CommunityBody {
             | CommunityBody::WriterAcceptance(_)
             | CommunityBody::WriterResignation(_)
             | CommunityBody::Sponsorship(_)
-            | CommunityBody::SponsorshipWithdrawal(_) => MAX_RECORD_BYTES,
+            | CommunityBody::SponsorshipWithdrawal(_)
+            | CommunityBody::Placement(_)
+            | CommunityBody::Receipt(_) => MAX_RECORD_BYTES,
             CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
@@ -424,8 +435,9 @@ impl CommunityBody {
 
     fn check(&self) -> Result<()> {
         match self {
-            // Governance kinds, vouchers, Writer kinds and sponsorships are checked with their author
-            // and `published` date, in `CommunityRecord::check_limits`.
+            // Governance kinds, vouchers, Writer kinds, sponsorships,
+            // placements and receipts are checked with their author and
+            // `published` date, in `CommunityRecord::check_limits`.
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
             | CommunityBody::Withdrawal(_)
@@ -443,7 +455,9 @@ impl CommunityBody {
             | CommunityBody::WriterAcceptance(_)
             | CommunityBody::WriterResignation(_)
             | CommunityBody::Sponsorship(_)
-            | CommunityBody::SponsorshipWithdrawal(_) => {}
+            | CommunityBody::SponsorshipWithdrawal(_)
+            | CommunityBody::Placement(_)
+            | CommunityBody::Receipt(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -577,14 +591,32 @@ impl CommunityRecord {
     /// nothing names. [`Self::dependencies`] are the links that do make
     /// what they name essential, and every kind before stage 6 has only
     /// those. Stage 6's kinds have only these: a reply its parent and the
-    /// vouchers its basis names, a receipt the vouchers it names. None of
-    /// them exists yet, so this is empty for every record but the tests'
-    /// `fixture_remark`, which names its parent and its evidence.
+    /// vouchers its basis names (6.2), a receipt its placement and the
+    /// vouchers it names, and a placement the record it names in `after`
+    /// (6.1). So a placement's receipts go before it does, and the tests'
+    /// `fixture_remark` names its parent and its evidence.
+    ///
+    /// A placement's own authority isn't among them: it's read by the
+    /// witnesses and by nodes that show the placement before it's
+    /// confirmed, and after that the receipts are its proof (6.0a).
     ///
     /// A record waits for what it's kept with as it waits for what it
     /// depends on: a reply isn't held without its parent (6.0c), nor
     /// checked without its evidence.
     pub fn kept_with(&self) -> Vec<ObjectId> {
+        match &self.body {
+            CommunityBody::Placement(p) => return p.after.into_iter().collect(),
+            CommunityBody::Receipt(r) => {
+                let mut with = vec![r.placement];
+                for v in r.member_basis.vouchers() {
+                    if !with.contains(v) {
+                        with.push(*v);
+                    }
+                }
+                return with;
+            }
+            _ => {}
+        }
         #[cfg(feature = "community-fixtures")]
         if let CommunityBody::FixtureRemark(r) = &self.body {
             let mut with = vec![r.parent];
@@ -613,9 +645,11 @@ impl CommunityRecord {
         None
     }
 
-    /// The files this record uses, each once (ADR 0047 §4.3).
+    /// The files this record uses, each once (ADR 0047 §4.3): a
+    /// placement's are its post's, as it lists them (ADR 0049, 6.1).
     pub fn media(&self) -> Vec<CommunityMedia> {
         match &self.body {
+            CommunityBody::Placement(p) => p.media.clone(),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(n) => {
                 let mut files: Vec<CommunityMedia> = Vec::new();
@@ -657,6 +691,7 @@ impl CommunityRecord {
         standing::check_record(self)?;
         writer::check_record(self)?;
         sponsorship::check_record(self)?;
+        placement::check_record(self)?;
         governance::check_body(&self.body, &self.published)
     }
 }
@@ -852,14 +887,18 @@ impl HeldRecord {
 /// What travels beside a record in a `get` answer (ADR 0049, 6.0f): for a
 /// structure record that was deleted, its author's delete, so the asking
 /// node takes both together and the record is never shown there (6.0g).
-/// A reply's text and a placement's post join it here with their kinds
-/// (6.1, 6.2); a node ignores what it doesn't know.
+/// For a placement the answering node shows, its post (6.1): the original
+/// signed post, which the asking node holds against the placement before
+/// it takes either. A reply's text joins it here with 6.2; a node ignores
+/// what it doesn't know.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Beside {
     /// The record, among those of the same answer, this is beside.
     pub record: ObjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete: Option<crate::SignedObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<crate::SignedObject>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

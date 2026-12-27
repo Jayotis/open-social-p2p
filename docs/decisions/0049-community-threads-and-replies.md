@@ -334,7 +334,9 @@ receipt {
 
 **The existing minimum of four founding members is enough, and stage 6 adds no minimum of its own.** With four, a founder's own placement has three possible witnesses, and a sponsored one two or three. A community that has shrunk to fewer than three recognized members can't confirm a placement: a [stated limit](#stated-limits), and stage 12's lifecycle to handle.
 
-**Receipts are kept with their placement.** A node keeps at most four for one placement, the lowest IDs, with the vouchers each names. They're ordinary records, as the placement is.
+**Receipts are kept with their placement.** A node keeps at most four for one placement, the lowest IDs, with the vouchers each names. They're ordinary records, as the placement is. *Amended 2026-12-26:* one for each witness, and those the node has checked before those it can't check yet ([as built](#corrected-on-review-receipts-a-node-cant-check-yet)).
+
+**When it's signed** (added 2026-12-26). The author's node signs a placement once some node has read its list of the community's posts to the end in the last 24 hours, with that moment's date. Until then it holds what its owner asked for, unsigned ([as built](#decided-when-a-placement-is-signed)).
 
 ### 6.2 Replies
 
@@ -742,6 +744,113 @@ The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Noth
 
 **Not built here, and where it comes:** `get` carrying text or a post, and serving a record only with what it's kept with (6.1, 6.2); the day's limits and the horizon's rule (change 9); tombstones for discussion (change 10); the proof in a delete and carried deletes (change 14); that a delete of a reply isn't essential (change 2); the viewing endpoint answering `thread` for a reader (change 11, 6.4).
 
+### 6.1: placements and receipts (2026-12-26)
+
+**Accepted for the prototype** (the maintainer, 2026-12-26; #633), after two reviews that day. Accepted: the three departures and the readings below, [when a placement is signed](#decided-when-a-placement-is-signed) as built, the [correction for receipts a node can't check yet](#corrected-on-review-receipts-a-node-cant-check-yet) and the limit it leaves, for the prototype. The second review's one finding, that a request could be taken back and signed all the same ("Signed or taken back, never both", [below](#decided-when-a-placement-is-signed)), was reproduced and corrected. Placements stay out of the app until 6.3 builds their deletion.
+
+**What a node does now.** Alice, a Writer, places a post of hers (`osp community place`). Her node signs a `placement` that names the post, lists its files, and names why she may start a thread. It signs once some node has read its list of the community's posts in the last 24 hours; until then it holds what she asked for, unsigned, and tells her why. Kim's node pulls it, with the post beside it, checks both, and shows the thread. In the same round it signs Kim's `receipt`. When two members' receipts are held, the placement counts on that node for good. `osp community placements` tells Alice where hers stands: confirmed, not confirmed yet and shown meanwhile, or neither.
+
+**Where it is.** The two kinds and every rule read from the records alone: `osp-proto/src/placement.rs`. What a node keeps and decides: `osp-node/src/db/community_placements.rs`, and the one checking path in `db/community.rs`. The owner's side and the round's work: `osp-node/src/community_placements.rs`. The requests `CommunityPlace` (answered with `Placed`, beside `Sponsored`, or with `PlacementWaits`), `CommunityPlaceCancel` and `CommunityPlacements`.
+
+#### Three departures from 6.1 as written
+
+Accepted on review (2026-12-26).
+
+1. **A sponsored placement names its sponsor as well as the sponsorship:** `sponsorship { sponsorship, sponsor }`. 6.1 names the sponsorship alone, and says a receipt by the sponsor never counts. Jo's node, which joins a year later, goes by the receipts alone. If the sponsorship is gone by then, it couldn't tell that one of the two receipts is the sponsor's, and would count a placement that a node holding the sponsorship doesn't. With the sponsor named in the placement, every node reads the same answer from the placement and its receipts. A node that holds the sponsorship takes the placement on its authority only if the name is right. A placement that names someone else as sponsor is never good by authority, so no honest witness signs for it.
+2. **A node keeps one receipt for each witness, within the four:** the lowest ID of that witness's, then the four lowest. 6.1 says the four lowest IDs. As written, one member could sign four receipts for a placement, fill the four places on every node, and keep the second witness's receipt out for good, so the placement would never count. Amended on review: within the four, receipts the node has checked come before those it can't check yet ([below](#corrected-on-review-receipts-a-node-cant-check-yet)).
+3. **A placement or a receipt can't be deleted yet.** The rights table allows an author's delete of a placement; the delete, its proof and the carried delete are change 14, which the order of building puts in 6.3. So until 6.3 nothing takes a placed post out of a community: when Alice deletes the post from her profile, the copy beside the placement stays on every node that took it. **Placements shouldn't be offered to people before 6.3's delete is built.** A receipt's delete stays refused, as the rights table says.
+
+#### Readings, where 6.1 left the how to the code
+
+- **"Goes by the receipts alone."** A placement a node gets more than 24 hours after its date, or whose authority it can't find good, isn't stored and isn't refused. It waits in the pending table, its receipts wait there for it, and it's stored once two of them count. If they don't come in 20 minutes it's dropped, and passed in that peer's list from then on, like a reply nobody can check (6.0f), so it never holds up the list. So a node stores nothing for a placement that no two members' standing is behind, and a flood of them costs it places in the pending table for 20 minutes, as any record whose evidence never comes does.
+- **Never refused for its authority.** A node that finds the authority bad still takes the placement if two receipts count. That's what makes the race with a withdrawal come out the same everywhere.
+- **Kept beside the records, what only this node knows:** that it took a placement in its first day and found its authority good (`shown`), and that two receipts counted (`confirmed`). The second is never undone. These can't be read from the records again, so they aren't views.
+- **The post is counted with its placement.** Its bytes are added to the placement's, in the room the gate gives and in the node's totals, and it comes and goes with the placement.
+- **Files are wanted only while a placement is shown or confirmed.** At 72 hours unconfirmed, the node lets them go with the showing.
+- **Confirmed while it isn't shown, a placement gets a new place in the node's list** (change 3's rule), so a peer whose cursor passed it while it wasn't served finds it.
+- **A receipt is served once the node has found that it counts,** whether or not its placement is shown, so a receipt that comes late still travels. A node passes on only what it has checked, as with vouchers.
+- **A witness signs in the round, not at the moment the placement arrives.** 6.1 says "the first time it takes a placement". But a witness must have read a peer's lists to their end in each of four scopes, and the placement arrives in the middle of reading the fourth. The node signs after the round's pulls for that community, for each placement of the last 24 hours it holds that still needs one.
+- **A basis whose vouchers aren't walked yet:** the receipt is kept, and counts for nothing and isn't served until they're found valid. Then the round counts it and gives it a new place in the node's list. One found not to count is removed.
+- **Placing again is the owner's act.** 6.1 says the author's node "may sign a new placement" after 24 hours. The node doesn't do it by itself: Alice asks again, the node refuses in the first 24 hours and once a placement of the post is confirmed, and the new one names the last in `after`. Left to the node, an unconfirmed post would use a link of its thread's chain every day, towards 6.3's 16.
+- **The earlier placement is taken with the later one, and served with it.** The second is kept with the first (the rights table's context), so a node that takes the second needs the first. A node that never saw the first can't prove it. It takes it anyway when a later placement that it does take names it: held, not shown, counted for nothing. And a node serves the first, though it stopped showing it, while it holds a placement that names it. This is "served only together with what it's kept with", for placements.
+- **Change 11's content half needed no new code on the serving side.** A node already answers `ids` and `get` for any asker, and every pull already comes from a viewing endpoint. What 6.1 adds is that `get` sends the post beside the placement, which a node test shows for an asker the node has never seen. A visitor's private cache, and `thread`, are 6.4's.
+
+#### Corrected on review: receipts a node can't check yet
+
+**The finding.** A node keeps a receipt whose basis names vouchers it hasn't walked yet, so that it counts once they are. Such a receipt was treated as a receipt in two places where only a checked one should be: the count that tells a witness a placement already has its two (`placements_to_witness`), and the choice of which four to keep (`keeping`), which went by ID alone.
+
+**Anyone can make one.** Mallory, nobody in Gardeners, signs two vouchers for herself with keys of her own, each naming vouchers that don't exist. A node stores them, and their walk waits for good. So her receipt naming them is neither counted nor refused. Honest nodes never pass such a receipt on, since a node serves only what it has checked. She has to hand hers to each node herself, as a peer it pulls from.
+
+**Reproduced in the store, before the code was changed:**
+
+- **Two suppressed witnessing.** With two of hers held for Bob's fresh placement, Kim's node found nothing to witness. On every node she reached no member would have signed, and the placement would have stopped being shown at 72 hours.
+- **Four displaced checked receipts.** Kim's node held the placement, confirmed by Kim's and Jo's receipts. Four of hers with lower IDs took all four places, and both checked receipts were removed. The node still called the placement confirmed, with nothing left to prove it. A node that subscribed two weeks later couldn't take the placement from it. On a node hers reached first, Kim's and Jo's receipts were turned away and the placement never counted.
+
+**Corrected, narrowly.** Four are kept, and one a witness, as before. Among them **those the node has checked come first, then the lowest IDs**. A receipt it can't check never takes a checked one's place, and gives its own up to one. And when a witness asks whether a placement has its two, it counts only receipts that count.
+
+**What's left: a limit, accepted for the prototype** (the second review, 2026-12-26). Among receipts a node can't check *yet*, the lowest IDs still hold the places. A member's receipt is in that state on a node that got her vouchers in the same round, until that round's walk. If four of Mallory's are there already, that receipt is turned away, and that peer's list doesn't offer it to the node again. **Nothing promises the node another chance at it.** It gets one only if some other peer it pulls from holds the receipt and lists it; then it comes checked, and takes one of Mallory's places. A node with one peer, or whose other peers never took that receipt, goes without it. If it needed that receipt to make two, the placement isn't confirmed there, and stops being shown at 72 hours, though it counts elsewhere. Mallory has to reach each such node herself, before the receipt does. Closing this would mean holding the peer's list back for the receipt, and a peer could use that to stall a node's reading of its list.
+
+#### What isn't built
+
+- Deleting or withdrawing a placement, a thread's chain and its 16 links (6.3). A node doesn't yet check that another author's placements of one post are a day apart; only the author's own node holds to that.
+- Anything of replies (6.2): no reply names a thread yet.
+- The app (6.6). The node's answers are there for it.
+
+#### Decided: when a placement is signed
+
+**Decided on review (2026-12-26), and built:** the author's node holds a placement unsigned until some other node has read its list of the community's posts to the end in the last 24 hours. Then it signs, with that moment's date.
+
+**The question** ([Doc 43](../43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26)): a receipt must be dated within 24 hours of the placement. If no member's node pulls from the author's in that time, the placement can never count, whatever happens later. Investigated on 2026-12-26, read from the code and the node tests, with no simulation.
+
+| Case | Signed at once, as 6.1 was written | As built |
+| --- | --- | --- |
+| A founder places the first post in a community with no other node yet | No witness exists. The 24 hours run out. She places it again, a day at a time, until two members' nodes are there. | She asks once. It waits, and is signed in her node's round after the first other node has read her list. |
+| Kim subscribes and places at once (with a sponsorship) | Her node introduced itself in its first round (corrected 2026-12-26), so a peer usually pulls within the hour. It works unless she's one of the next case. | Signed as she asks if a node has pulled from hers; otherwise in the round after one does. |
+| More than eight join through one node in a day | The four put off in `community_first_day` are heard after 33 to 36 hours. A placement of theirs in the first day gets no receipt in time. | It waits those hours instead of failing in them. |
+| A member's node that nobody has on its list of peers | The same: nobody pulls, nobody signs. Under today's rules 110 of 250 subscribers couldn't be heard after eight days ([the run](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25)). | It waits, and the owner is told why. |
+
+**What the code allows.**
+
+- **The window is the signed date's.** `in_time` reads the placement's and the receipt's dates and nothing else, which is what makes every node agree. So the only way to start the window later is to sign later. Nothing can be signed now and "begin" later without a second record.
+- **The post can exist first.** It's an ordinary post in Alice's profile, with its own date. A placement's date isn't tied to its post's, and a sponsorship names the post, not a placement. So Alice writes and publishes the post, followers see it, and the placement can be signed any time after, with that moment's date. Making the post discoverable *in the community* before its placement would need a new record kind there. I don't recommend it: it would be a thread that isn't one yet.
+- **"A peer took my introduction" is the wrong signal.** An accepted introduction makes the node a lead that the peer may try, up to three times, a day apart. The answers are kept in memory only, and the code says of them: "No answer is read as a sign that anyone pulls from this node". A node with four usable peers stops introducing itself at all.
+- **Waiting for witnesses would be circular; waiting to be heard isn't.** "Sign when two members' nodes will witness" can't be known without them seeing it. "Sign when some node has pulled this community's posts from mine" can: it's a fact about the past that the author's node sees itself. It doesn't promise a witness. It only says the placement won't sit unseen.
+
+**As built.**
+
+- **What's kept of a read:** one time for each community (`community_list_served`). It's written when the node answers a request for its list of posts that reaches the list's end, at most every 10 minutes. Nothing of who asked: pulls come from viewing endpoints, which name nobody, and the asker isn't passed to the store. Until now a pull left nothing at all in a node's store, and a node test held it to that (`community_asker_endpoints`: 100 pulls, every table's row count unchanged). That test now allows this one row, and only it.
+- **The request** (`community_placing`): the community, the post and when she asked. It's kept across restarts. Asked again, it's the same request. `CommunityPlaceCancel` (`osp community unplace`) takes it back, and unsubscribing forgets it.
+- **Checked when she asks,** so she's told at once why not: the post is hers, held, not deleted and an original post; the community is active here; she's a Writer with standing, or holds a sponsorship that stands; no placement of the post is confirmed, or less than 24 hours old.
+- **Checked again immediately before signing,** in the call that signs, by the node's records at that moment: all of the above. A deleted post's request is dropped. One that fails otherwise goes on waiting, and `CommunityPlacements` says why: the sponsorship was withdrawn, she's no longer a Writer, the subscription is paused. It's signed if that changes, or she takes it back.
+- **When:** as she asks, if a node has read the list in the last 24 hours; otherwise in the node's round after one does. The read itself signs nothing.
+- **Signed or taken back, never both** (corrected on the second review). A round read the waiting requests and then signed them, and the owner's cancel comes from another task. A cancel that landed between the two returned success, and the placement was signed all the same: shown by a node test that runs the cancel at that moment. Now asking, signing and taking back each hold one turn (`Core::placing`) from start to end. A cancel that succeeds means the node never signs that request. One that comes while its request is being signed waits for the round, and is told it's too late, as is one that comes after.
+- **A new subscription waits, rather than being refused** (a reading). Every member action is refused on a newly subscribed node until it has read a peer's membership list (ADR 0048, "Rejoining"). A node that subscribes where no other node is yet has no peer to read one from: a founder who moves to a second node, or the test worlds, where a community is founded by a key and then subscribed to. A placement asked for there is taken and waits for that as well, since it would wait for a reader anyway. Whether its author may place is checked once the list is read. The node that makes a community itself is settled from the start, and only waits for a reader.
+
+**What it doesn't do.** It doesn't promise a witness: the reader may be a visitor's node, or a member's that's behind. It only says the placement won't sit unseen. It doesn't shorten the 33 to 36 hours of the third case, and nothing in stage 6 should: that's the door's limit, [stage 9's](0047-community-subscriptions-and-hosting.md#decided-a-popular-door-goes-to-stage-9).
+
+**Not chosen:** a longer window (it's the bound on a backdated sponsorship), or counting a receipt by when it was received (nodes would disagree for good).
+
+#### Tests
+
+In the store (`db/community_placements.rs`), each of 6.1's list:
+
+- a placement counts with two members' receipts: not with one, with two of one member's, with its author's, with a stranger's, or with one dated outside the day; and it's taken only with its own post, never a reply;
+- a sponsored placement: the sponsor's receipt never counts; a wrong sponsor or a false claim to be a Writer waits and is dropped, never refused;
+- the race with a withdrawal: the placement first, the withdrawal first, and both receipts before the placement give the same answer; with one receipt it stands on neither;
+- a backdated sponsorship: no receipt on a node that holds the resignation, one on a node that doesn't;
+- whose receipt a node would sign, and that its lists must be an hour old at most in all four scopes;
+- unconfirmed for 72 hours it stops being shown and served and its file isn't wanted; a receipt a week late counts, and brings all three back;
+- a second placement is the same thread; the node refuses one inside 24 hours, one that names another post's placement, and one of a confirmed post;
+- a node that meets a placement a week later goes by the receipts, in either order of arrival, and takes an unconfirmed first placement with the second;
+- four receipts are kept, the lowest IDs, in either order of arrival;
+- two receipts a node can't check don't stand in for witnesses; four with lower IDs don't take a checked receipt's place, on a node that had the checked ones first or last, and a node that joins later still takes the placement from what the first serves (both failed before the correction);
+- what a node keeps of its list being read is the community and a time, at most every 10 minutes, and it goes with the subscription, as a waiting request does;
+- a receipt counts once its vouchers are walked, and essential bytes are the same with and without the placement and its receipts (6.0a).
+
+On a node (`community_placements.rs`): a node that hasn't read its peers' lists, or is catching up, signs nothing, and signs once when it has; an asker it has never seen is listed the placement and sent it with its post. A founder's placement waits unsigned through her node's rounds, a read 25 hours old, a read of another list and a restart, and is signed in the round after a node reads her list of posts, dated then. Of five that wait, the one taken back and the one whose post was deleted are never signed, the one whose sponsorship was withdrawn waits and says why until the post is sponsored again, and two are signed under the sponsorships they hold; leaving the community forgets what waits. A request taken back before the round is never signed; a cancel started from another thread as the round is about to sign gets no answer while the round holds its turn, and then is told it's too late (it returned success before the correction, and the test fails without the cancel's turn).
+
+On the simulated network (`tests/community_placements.rs`): Alice places the community's first post before any other node has subscribed, takes it back and asks again, and her node signs it in the round after Kim's and Jimmy's have read her lists; their nodes pull it with the post and each signs by itself, and it's confirmed on all three; a Reader can't place, and nobody places another's post; Jo's node, subscribing eight days later, takes it on the receipts and signs nothing; a post unseen for three days stops being shown, is placed again once a node has read her list again, and both placements reach the others as one thread.
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -754,6 +863,7 @@ The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Noth
 - **Deleted text can come back on a node that let its tombstone go.** A node forgets its oldest tombstones when they pass a tenth of discussion's room. A peer that's out of date, or dishonest, can then bring that text back to it when its thread is fetched again, and it stays until the delete arrives again. This is accepted for development only: closing it belongs to stage 12's history retention, before any public release. A node that never heard of a delete has no protection, as today. And no delete reaches a copy someone made outside the network.
 - **Emoji aren't harmless by being emoji.** Flag letters that don't make a flag are drawn as letters in boxes, and some pictographs are letters and signs, so a short word can be spelled in 128 bytes. The maintainer accepts that as the limit of talking in symbols; what a row of them means is for moderation, not for the check. An emoji Unicode adds outside its reserved places isn't taken until the table changes with the protocol.
 - **A community with fewer than three recognized members can't confirm a placement.**
+- **Someone who reaches a node first with receipts it can't check can keep a member's not-yet-checked receipt from it** ([6.1 as built](#corrected-on-review-receipts-a-node-cant-check-yet)). The node gets the receipt only if another peer offers it later, which isn't promised. Accepted for the prototype (2026-12-26).
 - **A node whose clock runs more than 10 minutes ahead has its replies passed by** until its clock is right.
 - **No node is promised the whole discussion,** and no reply is promised a place on every node (decision 36).
 

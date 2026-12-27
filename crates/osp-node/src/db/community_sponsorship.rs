@@ -151,7 +151,7 @@ fn issued_by(tx: &Transaction, community: &CommunityId, owner: &PublicKey) -> Re
 /// The Writer basis the owner's sponsorship names now: the founding record,
 /// or the latest recognition of them they accepted and haven't resigned
 /// that counts by what it names.
-fn owner_writer_basis(
+pub(super) fn owner_writer_basis(
     tx: &Transaction,
     community: &CommunityId,
     owner: &PublicKey,

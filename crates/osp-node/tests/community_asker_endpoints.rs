@@ -10,7 +10,10 @@
 //! - **What a pull sends makes no lead.** An endpoint asks Iris's node 100
 //!   times for the community's records, for its founding record and
 //!   whether it holds a file: what a node sends from a viewing endpoint.
-//!   Iris's node answers each, lists nobody and keeps nothing.
+//!   Iris's node answers each, lists nobody and keeps nothing of the
+//!   asker. One thing is kept, once: when its list of the community's
+//!   posts was last read to the end, a time and no name (ADR 0049, 6.1:
+//!   an author's node signs a placement only where one could be seen).
 //! - **A request for referrals does,** once: the endpoint is a lead. The
 //!   answer is the empty list, the same bytes as the answer to an endpoint
 //!   that isn't taken.
@@ -117,7 +120,15 @@ async fn only_a_request_for_referrals_makes_a_lead() {
         assert_eq!(ask(&viewer, iriss, &pull).await.len(), 3);
     }
     assert_eq!(lists(), (Vec::new(), Vec::new()));
-    assert_eq!(iris.community_table_rows().unwrap(), before);
+    // One row more, in all: the time the list of posts was last read.
+    let mut after = iris.community_table_rows().unwrap();
+    let read = after
+        .iter_mut()
+        .find(|(table, _)| table == "community_list_served")
+        .unwrap();
+    assert_eq!(read.1, 1);
+    read.1 = 0;
+    assert_eq!(after, before);
     assert_eq!(iris.community_diag().anchors.askers, 0);
 
     // A request for referrals: the same endpoint is a lead, and is told
