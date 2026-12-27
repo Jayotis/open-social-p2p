@@ -1139,7 +1139,7 @@ With real nodes on the simulated network, everything asked through the app's req
 - **An opened page skips two of a pull's rules:** the horizon, and not asking again for a record that waited out its time. The day's limits and every check stay.
 - **A thread can be opened only where the node holds a placement of the post,** and only while its subscription is active.
 - **A visitor names the node to read from,** by its media endpoint, as a subscriber's first contact is given. The node finds nobody for him.
-- **The cache** keeps a community for 24 hours from the first read and holds 32 MiB in all, the community read longest ago going first (both provisional). Its tables aren't the community's: nothing that serves, counts work or checks standing reads them.
+- **The cache** keeps a community for 24 hours from the first read and holds 32 MiB in all, the community read longest ago going first (both provisional). Past 32 MiB for one community, nothing more of it is read until it's forgotten. Its tables aren't the community's: nothing that serves, counts work or checks standing reads them.
 - **A record a visitor saw taken out stays out** while the cache lasts, whatever node he reads from next.
 - **Files aren't fetched for a visitor.** He's told how many a post has.
 - **A node that subscribes to a community doesn't visit it:** "this node subscribes to that community".
@@ -1156,6 +1156,7 @@ With real nodes on the simulated network, everything asked through the app's req
 
 - **A visitor sees a community as one node holds it,** with standing unchecked (the decision above).
 - **A viewing endpoint isn't anonymity.** The relay sees the node's IP address and which node it asks. A peer that Jo's node also pulls from can link the endpoint that opens a thread to the one that pulls by when they ask.
+- **A reply deleted after a visitor read it stays in his cache until the cache goes,** a day at most. His node reads a thread's list on from where it got to and doesn't list the discussion scope, where a later delete is. A post is different: a delete or withdrawal of a placement is in the list of posts, and his node fetches and checks it at the next read. The cache is private and served to nobody.
 - **A reply that came as context before its thread was opened isn't counted as opened,** though it's older than the horizon. It goes as any tip does.
 - **Where no peer holds the older part of a thread, opening it brings nothing,** and the thread goes on saying that earlier replies aren't kept here. A founder's node that's out of room is that case.
 

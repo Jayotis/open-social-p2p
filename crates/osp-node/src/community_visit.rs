@@ -200,6 +200,13 @@ impl Core {
                 .is_some(),
             "read the community's threads first"
         );
+        // The cache's bound holds for a thread's pages as for the list's.
+        self.db
+            .trim_visits(community, MAX_VISITED_BYTES, VISIT_KEEPS_MS, now)?;
+        ensure!(
+            self.db.visited_bytes(community)? <= MAX_VISITED_BYTES,
+            "this node has read as much of that community as it keeps for a visit"
+        );
         let thread = thread_id(community, post);
         let name = thread.to_string();
         ensure!(
