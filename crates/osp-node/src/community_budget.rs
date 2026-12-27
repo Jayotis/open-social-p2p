@@ -353,6 +353,12 @@ impl Gate {
 const PARTIAL_HISTORY: &str = "keeps only recent membership history: \
      raise the budget to keep all of it";
 
+/// What the owner of a founder's or moderator's node is told once the
+/// community's discussion no longer fits (ADR 0049, 6.0h): not a fault,
+/// and not "behind".
+const DISCUSSION_NO_LONGER_FITS: &str =
+    "this node keeps the community's discussion for others, and it no longer fits";
+
 /// Whether a listed record of `kind` is essential on arrival: a delete, or
 /// the community's founding record. Records others depend on come as what
 /// a waiting record needs, and are let in as essential too.
@@ -933,6 +939,13 @@ impl Core {
             problems.push(words);
             short_of_nodes = Some(seen);
         }
+        // What it keeps of the discussion (ADR 0049, 6.0h): never
+        // "behind", and a fault only for a node that kept all of it for
+        // others, whose owner may want to give it room.
+        let discussion = self.discussion_kept(&c)?;
+        if discussion.as_ref().is_some_and(|d| d.no_longer_fits) {
+            problems.push(DISCUSSION_NO_LONGER_FITS.to_string());
+        }
         Ok(CommunitySubscription {
             community: c,
             state: sub.state,
@@ -951,6 +964,7 @@ impl Core {
             check,
             contacts: self.db.contacts(&c)?,
             short_of_nodes,
+            discussion,
         })
     }
 

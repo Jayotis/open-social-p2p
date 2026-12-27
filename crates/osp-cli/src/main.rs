@@ -644,6 +644,28 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
     },
+    /// Read a community's posts without subscribing, from a node that
+    /// carries it, through a viewing endpoint: that node isn't shown who
+    /// you are. With --post, the replies under one post, 100 at a time.
+    /// Run it again to read on. What's read is kept privately for a day.
+    /// You're shown the community as that one node holds it: naming
+    /// another node reads it again from the start
+    Visit {
+        community: osp_proto::CommunityId,
+        /// The media endpoint of a node that carries it
+        #[arg(long)]
+        from: EndpointId,
+        #[arg(long)]
+        post: Option<osp_proto::ObjectId>,
+    },
+    /// Forget what `visit` read of a community
+    Unvisit { community: osp_proto::CommunityId },
+    /// Fetch a thread's earlier replies, 100 at a time: those older than
+    /// your node keeps. Run it again to read on
+    Open {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
     /// Take back a placement you asked for that your node hasn't signed
     /// yet
     Unplace {
@@ -1211,6 +1233,27 @@ async fn main() -> Result<()> {
             ClientRequest::CommunityThread { community, post }
         }
         #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Visit {
+            community,
+            from,
+            post,
+        }) => match post {
+            Some(post) => ClientRequest::CommunityVisitThread {
+                community,
+                post,
+                from,
+            },
+            None => ClientRequest::CommunityVisit { community, from },
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Unvisit { community }) => {
+            ClientRequest::CommunityVisitForget { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Open { community, post }) => {
+            ClientRequest::CommunityThreadOpen { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unplace { community, post }) => {
             ClientRequest::CommunityPlaceCancel { community, post }
         }
@@ -1583,6 +1626,12 @@ fn ask_carrying(config: &mut Config, answers: &Answers) -> Result<()> {
 }
 
 /// ADR 0017's words for setup, as the install guide has them.
+/// Said when the node's room for visits is used up.
+const VISITS_FULL: &str = "Your node keeps at most 32 MiB of what it reads on visits, and that's \
+                           used up: it read no further. To make room, forget a visit: osp \
+                           community unvisit <community>. A visit is forgotten after a day \
+                           anyway.";
+
 const CARRYING_TOLD: &[&str] = &[
     "Your node carries encrypted video between other nodes, under its machine name,",
     "within the limits you set. This uses some of your upload, and builds your node's",
@@ -2856,7 +2905,90 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Replied: {reply}. To take it back: osp community unreply <community> {reply}"
             );
         }
-        ClientResponse::CommunityThread { replies } => {
+        ClientResponse::CommunityVisited {
+            name,
+            threads,
+            more,
+            full,
+        } => {
+            println!(
+                "{}, as the node you named holds it. Your node checked who signed each post, \
+                 and not their standing there.",
+                name.as_deref().map_or("A community".to_string(), plain)
+            );
+            if threads.is_empty() {
+                println!("It read no posts placed there.");
+            }
+            for t in &threads {
+                let files = match t.files {
+                    0 => String::new(),
+                    n => format!(" [{n} files, not fetched]"),
+                };
+                println!(
+                    "{}  {}: {}{files}",
+                    t.post,
+                    t.author.fmt_short(),
+                    plain(&t.content)
+                );
+            }
+            if full {
+                println!("{VISITS_FULL}");
+            } else if more {
+                println!("There are more: run it again to read on.");
+            }
+        }
+        ClientResponse::CommunityVisitedThread {
+            replies,
+            more,
+            full,
+        } => {
+            use osp_proto::rpc::VisitedBasis;
+            if replies.is_empty() {
+                println!("It read no replies under that post.");
+            }
+            for r in &replies {
+                let under = match &r.parent {
+                    Some(parent) => format!(" under {}", parent.fmt_short()),
+                    None => String::new(),
+                };
+                let basis = match r.basis {
+                    VisitedBasis::None => "emoji",
+                    VisitedBasis::Founding => "founding member",
+                    VisitedBasis::Unchecked => "standing not checked",
+                };
+                println!(
+                    "{}  {} ({basis}){under}: {}",
+                    r.reply,
+                    r.author.fmt_short(),
+                    r.text.as_deref().map_or("[Deleted]".to_string(), plain)
+                );
+            }
+            if full {
+                println!("{VISITS_FULL}");
+            } else if more {
+                println!("There are more: run it again to read on.");
+            }
+        }
+        ClientResponse::CommunityThreadOpened {
+            stored,
+            not_kept,
+            reading,
+        } => {
+            println!("Fetched {stored} earlier records of that thread.");
+            if not_kept > 0 {
+                println!(
+                    "{not_kept} more weren't kept: no room for them, or they didn't pass your \
+                     node's checks."
+                );
+            }
+            for line in thread_reading_lines(&reading) {
+                println!("{line}");
+            }
+        }
+        ClientResponse::CommunityThread { replies, reading } => {
+            for line in thread_reading_lines(&reading) {
+                println!("{line}");
+            }
             if replies.is_empty() {
                 println!("Your node holds no replies under that post there.");
             }
@@ -3442,6 +3574,43 @@ async fn change_contact(
 }
 
 /// A subscription in one line: the community and its state.
+/// A date as its UTC day, `2026-11-16`.
+fn utc_day(ms: i64) -> String {
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = ms.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What a node keeps of one thread (ADR 0049, 6.0h), a line a fact. It
+/// never says a thread is complete.
+fn thread_reading_lines(reading: &osp_proto::rpc::ThreadReading) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(since) = reading.since_ms {
+        lines.push(format!("Your node keeps replies since {}.", utc_day(since)));
+    }
+    if reading.more {
+        lines.push(
+            "There are more earlier replies to fetch: osp community open <community> <post>"
+                .to_string(),
+        );
+    } else if reading.part_unkept {
+        lines.push(
+            "Earlier replies aren't kept on this node. To fetch them: osp community open \
+             <community> <post>"
+                .to_string(),
+        );
+    }
+    lines
+}
+
 fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     use osp_proto::rpc::{CatchUp, SubscriptionState};
     let state = match sub.state {
@@ -3469,6 +3638,9 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     ));
     if let Some(limit) = sub.limit_mb {
         line.push_str(&format!(", limit {limit} MB"));
+    }
+    if let Some(since) = sub.discussion.as_ref().and_then(|d| d.since_ms) {
+        line.push_str(&format!("\n    keeps replies since {}", utc_day(since)));
     }
     if sub.recognized_member {
         line.push_str("\n    you're a recognized member: unsubscribing signs a public withdrawal");
@@ -4324,6 +4496,7 @@ mod tests {
             check: None,
             contacts: vec![node(3), node(1)],
             short_of_nodes: None,
+            discussion: None,
         };
         let said = subscription_line(&sub);
         let lines: Vec<&str> = said.lines().map(str::trim).collect();

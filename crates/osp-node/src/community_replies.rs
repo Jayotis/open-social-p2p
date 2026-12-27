@@ -144,14 +144,14 @@ impl Core {
     }
 
     /// The replies this node holds in the thread `post` starts in
-    /// `community`, oldest first.
+    /// `community`, oldest first, and what it keeps of the thread (6.0h).
     pub(crate) fn community_thread(
         &self,
         community: &CommunityId,
         post: &ObjectId,
-    ) -> Result<Vec<ThreadReply>> {
+    ) -> Result<(Vec<ThreadReply>, osp_proto::rpc::ThreadReading)> {
         let thread = thread_id(community, post);
-        Ok(self
+        let replies = self
             .db
             .thread_replies(community, &thread)?
             .into_iter()
@@ -163,6 +163,7 @@ impl Core {
                 standing: r.standing,
                 text: r.text,
             })
-            .collect())
+            .collect();
+        Ok((replies, self.thread_reading(community, &thread)?))
     }
 }

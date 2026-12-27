@@ -35,9 +35,14 @@
 //! basis put it in.
 //!
 //! **Tips first.** A reply goes only when the node holds no reply to it
-//! ([`Discussion`]), the oldest first, in threads the owner wrote in
-//! last, and never one of the owner's own. A chain is let go from its
-//! last reply up, one read for each.
+//! ([`Discussion`]), the oldest first, in threads the owner opened or
+//! wrote in last, and never one of the owner's own. A chain is let go
+//! from its last reply up, one read for each.
+//!
+//! **Older replies the owner opened** (6.4, `community_reading`) take at
+//! most half of discussion's half. What's past it goes before anything
+//! else when room is wanted, and one more of them comes in past it only
+//! in the place of another opened thread's.
 //!
 //! **The horizon** is the date a node lists discussion after. It's 30
 //! days before the day it subscribes, and none on a founder's node. When
@@ -68,7 +73,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
-    community_standing,
+    community_reading, community_standing,
 };
 
 /// Whether `community_records r` is discussion's: a reply, a delete of
@@ -219,6 +224,9 @@ pub(crate) struct DiscussionBytes {
     pub evidence: u64,
     pub tombstones: u64,
     pub tombstones_newcomers: u64,
+    /// Of the replies, those that came because the owner opened their
+    /// thread (6.4): counted in `members` or `newcomers` too.
+    pub opened: u64,
 }
 
 impl DiscussionBytes {
@@ -243,7 +251,7 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
     let row = conn
         .prepare_cached(
             "SELECT members, newcomers, texts, deletes, evidence, tombstones,
-                    tombstones_newcomers
+                    tombstones_newcomers, opened
              FROM community_discussion WHERE community = ?1",
         )?
         .query_row(params![community], |r| {
@@ -256,6 +264,7 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
                 evidence: n(4)?,
                 tombstones: n(5)?,
                 tombstones_newcomers: n(6)?,
+                opened: n(7)?,
             })
         })
         .optional()?;
@@ -296,6 +305,10 @@ pub(super) fn summed(conn: &Connection, community: &str) -> Result<DiscussionByt
              WHERE community = ?1 AND NOT newcomer")?,
         tombstones_newcomers: n("/* check */ SELECT COUNT(*) FROM community_reply_tombstones
              WHERE community = ?1 AND newcomer")?,
+        opened: n(
+            "/* check */ SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
+             WHERE community = ?1 AND opened",
+        )?,
     })
 }
 
@@ -359,6 +372,7 @@ pub(crate) fn tenth(of: u64) -> u64 {
 
 /// Makes room for `size` bytes of discussion in `community`: a reply in
 /// `part` by `author`, a delete, or a declaration (the module's rules).
+/// `older`: the reply counts as opened, in this thread (6.4).
 /// What went for it, or none if it doesn't fit: then the caller stores
 /// nothing, and dropping its transaction undoes what went here.
 #[allow(clippy::too_many_arguments)]
@@ -371,6 +385,7 @@ pub(super) fn make_room(
     room: &DiscussionRoom,
     owner: Option<&str>,
     own: bool,
+    older: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
     let mut freed = Freed::default();
@@ -384,6 +399,29 @@ pub(super) fn make_room(
     let sure = tenth(room.half);
     // What waits counts with the newcomers' while it waits.
     let waiting = waiting_talk(tx, &c)?;
+    // Older replies the owner opened have half of discussion's half
+    // (6.0d). One more of them that doesn't fit inside it takes only the
+    // place of another opened thread's, the one opened least lately
+    // first: what she read last month never lets today's talk go, nor a
+    // copy.
+    let theirs = opened_room(room.half);
+    if let Some(thread) = older.filter(|_| !own)
+        && d.opened + size > theirs
+    {
+        let gave = give_opened(tx, &c, owner, Some(thread), need, now)?;
+        if gave < need {
+            return Ok(None);
+        }
+        freed.records.push((*community, gave));
+        return Ok(Some(freed));
+    }
+    // What they hold past it goes before anything else gives way. Not
+    // for a newcomer's reply past the newcomers' tenth, which lets
+    // nothing go but a newcomer's.
+    let level = !own && part != Part::Members && d.newcomers + waiting + size > sure;
+    if !level && d.opened > theirs {
+        gave += give_opened(tx, &c, owner, None, need.min(d.opened - theirs), now)?;
+    }
     let copies = |need: &mut u64, freed: &mut Freed| -> Result<()> {
         if *need > 0 {
             let gone = release_copies_in(tx, community, *need, room.media_room, true)?;
@@ -402,17 +440,19 @@ pub(super) fn make_room(
     };
     if own {
         // The owner's own comes before copies and before others' talk.
-        copies(&mut need, &mut freed)?;
+        let mut left = need.saturating_sub(gave);
+        copies(&mut left, &mut freed)?;
+        need = left + gave;
         let all = Tips { only: None, ..tips };
-        gave += all.give(tx, &c, need)?;
-    } else if part == Part::Members || d.newcomers + waiting + size <= sure {
+        gave += all.give(tx, &c, need.saturating_sub(gave))?;
+    } else if !level {
         if part == Part::Members && d.newcomers > sure {
             let over = Tips {
                 only: Some(Part::Newcomers),
                 moves_horizon: false,
                 ..tips
             };
-            gave += over.give(tx, &c, need.min(d.newcomers - sure))?;
+            gave += over.give(tx, &c, need.saturating_sub(gave).min(d.newcomers - sure))?;
         }
         if d.all().saturating_sub(gave) + size <= room.half {
             let mut left = need.saturating_sub(gave);
@@ -487,7 +527,42 @@ fn level_cut(
             .query_row(params![community, most], |r| r.get(0))
             .optional()?;
         let Some(tip) = tip else { break };
-        gave += let_go(tx, community, &tip, now)?.bytes;
+        gave += let_go_for_room(tx, community, &tip, now)?.bytes;
+    }
+    Ok(gave)
+}
+
+/// Half of discussion's half: the room of the older replies the owner
+/// opened (6.0d, provisional).
+pub(crate) fn opened_room(half: u64) -> u64 {
+    half / 2
+}
+
+/// Lets older replies the owner opened go until `need` bytes went or none
+/// is left that may: the thread opened least lately first, and in it the
+/// oldest tips first, never `owner`'s own, and none of `except`'s. The
+/// horizon stays: they're dated before it. Returns the bytes.
+fn give_opened(
+    tx: &Transaction,
+    community: &str,
+    owner: Option<&str>,
+    except: Option<&str>,
+    need: u64,
+    now: i64,
+) -> Result<u64> {
+    let owner = owner.unwrap_or_default();
+    let mut gave = 0u64;
+    for thread in community_reading::opened_least_lately(tx, community, except)? {
+        while gave < need {
+            let Some(tip) = community_reading::oldest_opened_tip(tx, community, &thread, owner)?
+            else {
+                break;
+            };
+            gave += let_go_for_room(tx, community, &tip, now)?.bytes;
+        }
+        if gave >= need {
+            break;
+        }
     }
     Ok(gave)
 }
@@ -497,18 +572,35 @@ struct Gone {
     bytes: u64,
     parent: Option<String>,
     published_ms: i64,
+    thread: String,
+}
+
+/// `let_go`, for room: the reply's thread is noted as not kept whole
+/// here (6.0h).
+fn let_go_for_room(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone> {
+    let gone = let_go(tx, community, id, now)?;
+    community_reading::note_let_go(tx, community, &gone.thread, now)?;
+    Ok(gone)
 }
 
 /// Lets the reply `id` go with its delete, leaving a tombstone if its
 /// author had taken it back (6.0g).
 fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone> {
-    let (bytes, parent, published_ms, author, part): (i64, Option<String>, i64, String, String) =
-        tx.prepare_cached(
-            "SELECT bytes + text_bytes, parent, published_ms, author, part
+    type Row = (i64, Option<String>, i64, String, String, String);
+    let (bytes, parent, published_ms, author, part, thread): Row = tx
+        .prepare_cached(
+            "SELECT bytes + text_bytes, parent, published_ms, author, part, thread
              FROM community_replies WHERE id = ?1",
         )?
         .query_row(params![id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?;
     let deletes: Vec<(String, i64, String)> = tx
         .prepare_cached(
@@ -532,6 +624,7 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
         bytes,
         parent,
         published_ms,
+        thread,
     })
 }
 
@@ -580,8 +673,8 @@ fn entomb(
 }
 
 /// Tips to let go: replies the node holds no reply to, the oldest first,
-/// those in threads the owner wrote in after the others, never the
-/// owner's own. `only`: of one part alone.
+/// those in threads the owner opened or wrote in after the others (6.0c),
+/// never the owner's own. `only`: of one part alone.
 #[derive(Clone, Copy)]
 struct Tips<'a> {
     owner: Option<&'a str>,
@@ -604,16 +697,19 @@ impl Tips<'_> {
         let part = self.only.map(Part::as_str);
         let mut freed = 0u64;
         let mut newest = None::<i64>;
-        for written_in in [false, true] {
+        for hers in [false, true] {
             let sql = format!(
                 "SELECT r.id FROM community_replies r INDEXED BY community_replies_by_age
                  WHERE r.community = ?1 AND r.author <> ?2 AND (?3 IS NULL OR r.part = ?3)
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
-                   AND {} EXISTS (SELECT 1 FROM community_replies mine
-                                  WHERE mine.community = r.community AND mine.thread = r.thread
-                                    AND mine.author = ?2)
+                   AND {} (EXISTS (SELECT 1 FROM community_replies mine
+                                   WHERE mine.community = r.community AND mine.thread = r.thread
+                                     AND mine.author = ?2)
+                           OR EXISTS (SELECT 1 FROM community_threads_read o
+                                      WHERE o.community = r.community AND o.thread = r.thread
+                                        AND o.opened_ms IS NOT NULL))
                  ORDER BY r.published_ms, r.id LIMIT 64",
-                if written_in { "" } else { "NOT" }
+                if hers { "" } else { "NOT" }
             );
             'tips: loop {
                 let batch: Vec<String> = tx
@@ -635,7 +731,7 @@ impl Tips<'_> {
                         if !self.may_go(tx, &id, owner)? {
                             break;
                         }
-                        let gone = let_go(tx, community, &id, self.now)?;
+                        let gone = let_go_for_room(tx, community, &id, self.now)?;
                         freed += gone.bytes;
                         newest = newest.max(Some(gone.published_ms));
                         next = gone.parent;
@@ -674,8 +770,9 @@ impl Tips<'_> {
 }
 
 /// A community's discussion, as a part the budget asks for room (6.0d:
-/// "the budget asks, discussion answers"): the newcomers' replies past
-/// their tenth of `half` first, then the oldest tips, never the owner's.
+/// "the budget asks, discussion answers"): the older replies the owner
+/// opened past their half of `half` first, then the newcomers' replies
+/// past their tenth of it, then the oldest tips, never the owner's.
 pub(crate) struct Discussion<'a> {
     pub owner: Option<&'a str>,
     pub half: u64,
@@ -709,13 +806,30 @@ impl GivesRoom for Discussion<'_> {
             moves_horizon: true,
         };
         let mut removed = 0;
+        // Older replies the owner opened, past their half of discussion's
+        // half (6.0d), before anything else.
+        let theirs = opened_room(self.half);
+        if d.opened > theirs {
+            removed += give_opened(
+                tx,
+                community,
+                self.owner,
+                None,
+                need.min(d.opened - theirs),
+                self.now,
+            )?;
+        }
         if d.newcomers > sure {
             let over = Tips {
                 only: Some(Part::Newcomers),
                 moves_horizon: false,
                 ..tips
             };
-            removed += over.give(tx, community, need.min(d.newcomers - sure))?;
+            removed += over.give(
+                tx,
+                community,
+                need.saturating_sub(removed).min(d.newcomers - sure),
+            )?;
         }
         removed += tips.give(tx, community, need.saturating_sub(removed))?;
         Ok(Given {
@@ -1027,7 +1141,7 @@ impl Db {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::db) mod tests {
     use iroh::SecretKey;
     use osp_proto::{BlobHash, community::thread_id, standing::IssuerBasis};
 
@@ -1046,16 +1160,16 @@ mod tests {
 
     const WALK: usize = osp_proto::standing::WALK_BATCH;
 
-    fn founding() -> Option<IssuerBasis> {
+    pub(in crate::db) fn founding() -> Option<IssuerBasis> {
         Some(IssuerBasis::Founding)
     }
 
     /// The bytes a reply takes: its record and its text.
-    fn size(said: &Said) -> u64 {
+    pub(in crate::db) fn size(said: &Said) -> u64 {
         (serde_json::to_string(&said.0).unwrap().len() + said.1.bytes()) as u64
     }
 
-    fn room(half: u64, free: u64) -> DiscussionRoom {
+    pub(in crate::db) fn room(half: u64, free: u64) -> DiscussionRoom {
         DiscussionRoom {
             half,
             free,
@@ -1065,7 +1179,7 @@ mod tests {
     }
 
     /// The reply comes through the budget's gate, which gave it `room`.
-    fn admit(db: &Db, said: &Said, room: DiscussionRoom, now: i64) -> Admitted {
+    pub(in crate::db) fn admit(db: &Db, said: &Said, room: DiscussionRoom, now: i64) -> Admitted {
         let admission = Admission {
             discussion: Some(room),
             ..Admission::default()
@@ -1081,7 +1195,7 @@ mod tests {
         .unwrap()
     }
 
-    fn taken(db: &Db, said: &Said, room: DiscussionRoom, now: i64) -> bool {
+    pub(in crate::db) fn taken(db: &Db, said: &Said, room: DiscussionRoom, now: i64) -> bool {
         matches!(admit(db, said, room, now).received, Received::Stored { .. })
     }
 
@@ -1107,7 +1221,7 @@ mod tests {
             .map_or(0, |g| g.removed)
     }
 
-    fn since(db: &Db, t: &Talk) -> Option<i64> {
+    pub(in crate::db) fn since(db: &Db, t: &Talk) -> Option<i64> {
         db.conn()
             .query_row(
                 "SELECT since_ms FROM community_discussion WHERE community = ?1",

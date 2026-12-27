@@ -39,6 +39,7 @@ pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
+pub(crate) mod community_reading;
 pub(crate) mod community_replies;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -66,6 +67,7 @@ pub(crate) mod statements;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
+pub(crate) mod visits;
 mod vouches;
 pub(crate) use carriers::{DAY_MS, Probationer, SUGGESTION_DAYS};
 pub use hide::Applied as HideApplied;
@@ -2062,6 +2064,12 @@ const MIGRATIONS: &[&str] = &[
     // bytes made again: a placement's delete stored with it isn't
     // essential.
     community_threads::THREADS_STEP,
+    // Stage 6.4 (ADR 0049): the threads the owner opened, the older
+    // replies that came for that, and their bytes.
+    community_reading::READING_STEP,
+    // A visitor's private cache (ADR 0049, 6.4): no part of the
+    // community store.
+    visits::VISITS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9776,6 +9784,9 @@ pub(crate) mod tests {
                      DROP TABLE community_replies; DROP TABLE community_discussion;
                      DROP TABLE community_reply_tombstones;
                      DROP TABLE community_closings;
+                     DROP TABLE community_threads_read;
+                     DROP TABLE visited_communities; DROP TABLE visited_records;
+                     DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

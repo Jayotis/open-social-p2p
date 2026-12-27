@@ -114,8 +114,12 @@ pub(crate) enum ViewingFor {
     Peer(iroh::EndpointId),
     /// The community files the owner opened, or asked for, from one node's
     /// media endpoint, and the `have` questions about them (ADR 0047,
-    /// amended 2026-12-17).
+    /// amended 2026-12-17). A thread she opened there is read through it
+    /// too (ADR 0049, 6.4).
     Opened(iroh::EndpointId),
+    /// Reading a community the owner doesn't subscribe to, from one
+    /// node's media endpoint (ADR 0049, 6.4).
+    Visit(iroh::EndpointId),
 }
 
 /// The node's viewing endpoints.

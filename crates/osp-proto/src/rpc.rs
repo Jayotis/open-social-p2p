@@ -289,6 +289,42 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// Read a community without subscribing to it (ADR 0049, 6.4): the
+    /// node asks the node at `from`, a media endpoint that carries it, for
+    /// its founding record and its placements with their posts, through
+    /// a viewing endpoint, and keeps them in a private cache that is
+    /// never served on. Each call reads on in that node's list. Naming
+    /// another node than the last call's begins again: what the cache
+    /// held of the first node's goes, but for what the node saw deleted
+    /// or withdrawn, which stays out. Answered with `CommunityVisited`:
+    /// what the cache holds of it.
+    CommunityVisit {
+        community: crate::community::CommunityId,
+        from: EndpointId,
+    },
+    /// A visitor opens the thread `post` starts in a community read with
+    /// `CommunityVisit`, or reads on in it: one page of at most 100
+    /// replies, from the node the community was read from; an error if
+    /// `from` is another. Answered with `CommunityVisitedThread`.
+    CommunityVisitThread {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        from: EndpointId,
+    },
+    /// Forget what a visit read of the community. Answered with `Ok`.
+    CommunityVisitForget {
+        community: crate::community::CommunityId,
+    },
+    /// The owner opens the thread `post` starts in the community to read
+    /// replies older than this node keeps, or reads on in it (ADR 0049,
+    /// 6.4): the node asks a peer for the thread's next page of at most
+    /// 100 records, through a viewing endpoint, and takes what it has room
+    /// for. Answered with `CommunityThreadOpened` once the page has come,
+    /// or with an error if no node answered.
+    CommunityThreadOpen {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -963,9 +999,47 @@ pub enum ClientResponse {
         reply: ObjectId,
     },
     /// The replies this node holds in a community's thread, oldest
-    /// first.
+    /// first, and what it keeps of the thread (ADR 0049, 6.0h).
     CommunityThread {
         replies: Vec<ThreadReply>,
+        #[serde(default)]
+        reading: ThreadReading,
+    },
+    /// A community as a visit read it (ADR 0049, 6.4): what the node's
+    /// private cache holds of it, as the node named in the request
+    /// listed it. The node checked each record's signature and what it
+    /// carries, and not its author's standing. Nothing another node gave
+    /// on an earlier visit is among them.
+    CommunityVisited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        threads: Vec<VisitedThread>,
+        /// The list its placements are read from goes on.
+        more: bool,
+        /// The node's room for visits is used up, and it read no
+        /// further: forgetting a visit makes room, and so does the day
+        /// each lasts.
+        #[serde(default)]
+        full: bool,
+    },
+    /// A thread as a visit read it, oldest first, from the node the
+    /// community was read from.
+    CommunityVisitedThread {
+        replies: Vec<VisitedReply>,
+        /// The list its replies are read from goes on.
+        more: bool,
+        /// As `CommunityVisited`'s.
+        #[serde(default)]
+        full: bool,
+    },
+    /// A page of an opened thread came (ADR 0049, 6.4).
+    CommunityThreadOpened {
+        /// Records the page brought that this node now holds.
+        stored: u32,
+        /// Records the page named that this node doesn't hold: no room
+        /// for them, or they didn't pass its checks.
+        not_kept: u32,
+        reading: ThreadReading,
     },
     Placements {
         placements: Vec<PlacementInfo>,
@@ -2143,6 +2217,10 @@ pub struct CommunitySubscription {
     /// list with a condition it doesn't know, and passes over a field.
     #[serde(default)]
     pub short_of_nodes: Option<ShortOfNodes>,
+    /// What the node keeps of its discussion (ADR 0049, 6.0h). Absent
+    /// until the node has listed it once.
+    #[serde(default)]
+    pub discussion: Option<DiscussionKept>,
 }
 
 /// What a node with no node to pull a community from, or one, saw (ADR
@@ -2316,6 +2394,92 @@ pub struct ThreadReply {
     /// Absent once its author took it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// A post placed in a community, as a visitor's node read it (ADR 0049,
+/// 6.4): the post is the one its placement names, by the placement's
+/// author. Whether that author had the authority to place it isn't
+/// checked by a visitor's node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitedThread {
+    pub post: ObjectId,
+    pub placement: ObjectId,
+    pub author: PublicKey,
+    /// The placement's signed date, in Unix milliseconds.
+    pub published_ms: i64,
+    /// The post's text.
+    pub content: String,
+    /// How many files the post has. A visit fetches none.
+    pub files: u32,
+}
+
+/// A reply as a visitor's node read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitedReply {
+    pub reply: ObjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ObjectId>,
+    pub author: PublicKey,
+    pub published_ms: i64,
+    pub basis: VisitedBasis,
+    /// Absent once its author took it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// What a reply a visitor's node read stands on, as far as that node
+/// could check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitedBasis {
+    /// It names none: an emoji reply, which anyone may send.
+    None,
+    /// Its author is a founding member, by the founding record.
+    Founding,
+    /// It names vouchers, which a visitor's node doesn't read: the node
+    /// it was read from took it, and that's all that's known here.
+    Unchecked,
+}
+
+/// What a node keeps of one thread's discussion (ADR 0049, 6.0h). It
+/// can't know of replies no peer listed to it, so nothing here says a
+/// thread is complete: only what the node holds, and since when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReading {
+    /// The node keeps replies dated after this, in Unix milliseconds:
+    /// "Keeps replies since 16 November". Absent on a node that lists
+    /// discussion from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// "Earlier replies aren't kept on this node": the thread began at or
+    /// before that date, or the node let part of it go for room, and it
+    /// hasn't since fetched all that a peer listed of it. Opening the
+    /// thread fetches them. Not a fault.
+    #[serde(default)]
+    pub part_unkept: bool,
+    /// When the owner last opened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_ms: Option<i64>,
+    /// The list its pages are read from goes on: reading on brings the
+    /// next page.
+    #[serde(default)]
+    pub more: bool,
+}
+
+/// What a node keeps of a community's discussion (ADR 0049, 6.0h).
+/// Neither is a fault, and neither means the community is out of date.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscussionKept {
+    /// It keeps replies dated after this, in Unix milliseconds. Absent on
+    /// a node that keeps the whole discussion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// "This node keeps the community's discussion for others, and it no
+    /// longer fits": a founder's or moderator's node that listed from the
+    /// start, and let replies go for room. Its owner may want to give the
+    /// community more.
+    #[serde(default)]
+    pub no_longer_fits: bool,
 }
 
 /// A placement of a post in a community, as this node holds it (ADR 0049,

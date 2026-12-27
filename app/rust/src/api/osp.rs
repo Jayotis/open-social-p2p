@@ -3221,6 +3221,7 @@ mod tests {
             }),
             contacts: vec![],
             short_of_nodes: None,
+            discussion: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
         assert!(sub.contacts.is_empty() && sub.short_of_nodes.is_none());
@@ -3260,6 +3261,7 @@ mod tests {
                 check: None,
                 contacts: contacts.clone(),
                 short_of_nodes,
+                discussion: None,
             })
         };
         let short = |nodes, tried| {
