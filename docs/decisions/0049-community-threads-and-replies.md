@@ -853,7 +853,7 @@ On the simulated network (`tests/community_placements.rs`): Alice places the com
 
 ### 6.2: replies (2026-12-27)
 
-**Reviewed, and waiting for approval to merge** (#634). The `reply` kind with changes 2, 8, 9, 10, 12, 13 and 15, in one PR as the [order of building](#order-of-building) has it. It brought two decisions to the maintainer: [what a node does with a delete of a reply it doesn't hold](#decided-1-a-delete-of-a-reply-the-node-doesnt-hold), and [what it does with a reply that names a voucher past its 60 days](#decided-2-a-reply-that-names-a-voucher-past-its-60-days). The external review accepted both as recommended and built, and the implementation readings reported with them (the maintainer, 2026-12-27). It made two findings, both [corrected here](#corrected-on-review-2026-12-27).
+**Accepted for the prototype** (the maintainer, 2026-12-27) and merged (#634, `f746612`). The `reply` kind with changes 2, 8, 9, 10, 12, 13 and 15, in one PR as the [order of building](#order-of-building) has it. It brought two decisions to the maintainer: [what a node does with a delete of a reply it doesn't hold](#decided-1-a-delete-of-a-reply-the-node-doesnt-hold), and [what it does with a reply that names a voucher past its 60 days](#decided-2-a-reply-that-names-a-voucher-past-its-60-days). The external review accepted both as recommended and built, and the implementation readings reported with them (the maintainer, 2026-12-27). It made two findings, both [corrected here](#corrected-on-review-2026-12-27).
 
 **What a node does now.** Kim answers Alice's post in Gardeners, or a reply under it (`osp community reply`). Her node signs a `reply`, a record of a few hundred bytes: the thread, what it answers, her declaration, what lets it carry text, and a hash of the text with a fresh salt. The text and the salt travel beside the record. Jo's node pulls it, puts it through the one checking path and keeps both. `osp community thread` reads a thread as the node holds it. `osp community unreply` takes a reply back: an ordinary delete, signed by its author. On every node that hears of it the text and the salt go and the record stays, so whatever was said under it keeps its place.
 
@@ -980,6 +980,106 @@ With real nodes on the simulated network, everything asked through the app's req
 | The same delete listed on one page with a newer reply under what it deletes, and the connection lost before the path is read: the tombstone is kept, and the reply from a peer that hasn't heard is held without its text | `community_reply_tombstone_under.rs` |
 | Ninety long replies on a node with room for a third: the newest kept inside the budget, nothing paused or behind, the horizon forward, nothing asked again, the owner's reply finds room, a new placement takes discussion's room, the essential records the same with and without the talk, and the whole thread back when room is given | `community_reply_room.rs` |
 
+### 6.3: deletion, withdrawal and closing (2026-12-27)
+
+**Built, and open as a draft for external review** (#635). The kinds `placement_withdrawal`, `thread_closure` and `thread_reopening`, with changes 14 and 16, change 2's half for placements, change 11's half for the moderation scope, and change 12's line for a carried delete. Four decisions are [brought to the maintainer](#decisions-brought-to-the-maintainer) below, each built as recommended so the work could go on, and each can change. No simulation was run.
+
+**What a node does now.**
+
+- **Alice takes her post out of Gardeners** (`osp community withdraw`). Her node signs a `placement_withdrawal` that names her last placement of it. Every node that hears stops keeping the post beside that placement and stops wanting its files. The placement, its receipts, the thread and every reply stay, and new replies are taken.
+- **She puts it back** by placing it again. The new placement names the withdrawal, comes with the post beside it, and needs two receipts of its own. It's the same thread, with the same replies under it.
+- **She deletes the post,** from her profile as always (ADR 0019). Her own node drops it from every community at once, and in its next round signs a community delete of each placement. A node that follows Alice and holds her signed delete does the same for her: it drops the post at once and writes a delete of the placement that carries hers as its `proof`, signed with a key made for that one record. Every node that takes either one marks the post deleted in that thread for good. The placement and the thread stay, and the discussion goes on.
+- **Alice, a founder, closes a thread** (`osp community close`) and reopens it (`reopen`). Every node keeps the replies dated before the closure and from the reopening on, and no others.
+
+`osp community placements` says where a post stands on a node: shown, not shown yet, withdrawn or deleted, and whether its thread is closed now.
+
+**Where it is.** The kinds and every rule read from the records alone: `osp-proto/src/placement.rs` (withdrawals, the proof, the chain of an author's placements and withdrawals) and `osp-proto/src/closing.rs`. The chain reader both use, and ADR 0048's leaving and rejoining with them: `chain_of` in `osp-proto/src/standing.rs` (change 16). What a node keeps and decides: `osp-node/src/db/community_threads.rs`, in the one checking path of `db/community.rs`. The owner's side and the round's work: `osp-node/src/community_placements.rs`. The requests `CommunityWithdraw`, `CommunityThreadClose` and `CommunityThreadReopen`, and `post` and `closed` in the answer to `CommunityPlacements`. The three commands are in builds with fixtures only, as `place` and `reply` are.
+
+#### What the maintainer asked to be looked at
+
+The assignment (2026-12-27) named five things and one requirement. Each rule below is read from the records a node holds, never from the order they came in.
+
+| Asked | What a node does | Shown by |
+| --- | --- | --- |
+| A placement withdrawn | The post and its files' holds go; the placement, receipts, thread and replies stay; no witness signs for it. A node that joins later is sent the placement without a post, with the withdrawal beside it | `a_post_taken_out_leaves_its_thread_and_is_put_back_by_a_new_placement`; `community_post_withdrawn.rs` |
+| The original post deleted | Every placement of it by its author in that thread is marked, at once and for good, whichever of them the delete names. The post goes; the records stay and are still served, with the delete beside the placement | `a_deleted_post_is_never_put_back_by_a_later_placement`; `the_posts_own_delete_takes_the_post_out_of_its_communities_at_once` |
+| The same post placed again | After a withdrawal: the post is back, beside the new placement only. After a delete: the new placement is stored, marked, without the post, whether it comes with the post, with receipts, or from the author's own node. The author's node refuses to sign one | the same two tests; `community_post_deleted.rs` |
+| Discussion history kept | A reply names its thread, never a placement. Nothing in 6.3 touches a reply except a closure. Replies stay, and new ones are taken, under a withdrawn, a deleted and a returned post | every test above; `community_post_withdrawn.rs` holds the same thread on four nodes at the end |
+| Different orders of arrival | The chain is read again from all held links whenever one comes. Seven records (a placement, its two receipts, a withdrawal, a second placement, its two receipts), then the same with a carried delete, reach a late node in 24 orders each: the same thread every time. Three closing links and four replies in 12 orders: the same replies | `nodes_given_the_same_records_in_any_order_hold_the_same_thread`; `closures_and_replies_in_any_order_leave_the_same_replies`; in `osp-proto`, every order of four thread links and of three closing links |
+| A late node never restores a post it has checked was deleted | See next | `a_node_that_joins_late_never_restores_a_post_it_checked_was_deleted`; `community_post_deleted.rs` |
+
+**What "checked" means, and what holds from then on.** A node has checked a deletion when it holds a signed delete and the placement it's about: the author's own community delete, a carried one whose proof is the author's signed delete of that post, or the author's ordinary delete of the post. From that moment:
+
+- **While it holds any placement of the post by that author,** the mark is on it. Nothing takes the mark off, and a placement stored later in that thread by that author is stored marked.
+- **When it can't take the placement yet,** it keeps a tombstone for the thread under that author at once. This is the late node's case: Jo's node is offered the placement without its post and the delete beside it, a week after the fact, and can't confirm the placement until its receipts come. Both wait 20 minutes and go. Without the tombstone, a peer that hasn't heard could bring the placement with its post and receipts the next day, and Jo's node would show a post it had already checked was deleted. The store test does exactly that, and a second node that was never offered the delete shows the post: the control.
+- **When a marked placement is removed,** by any path, a trigger leaves the same tombstone.
+
+**What it doesn't cover,** all three stated in the record before 6.3:
+
+- **A node that has heard nothing shows the post a peer brings it,** until any peer brings the delete: Bob's node in `community_post_deleted.rs`, for one pull. No node can refuse what it has no reason to refuse.
+- **A node paused for room forgets,** as it forgets every tombstone: a pause leaves only essential records (6.0a). When it resumes it fetches again, and honest peers send the delete beside the placement.
+- **Tombstones are bounded by room** (6.0g). A deleted post's goes after every reply's. [Limits 6.3 leaves](#limits-63-leaves) has the one case this opens.
+
+#### Decisions brought to the maintainer
+
+Each is built as recommended. None is settled by building it.
+
+1. **A deletion is remembered against the post in its thread and under its author, not against one placement.** ADR 0049 says "once a placement of it is deleted, no placement in that thread shows it". A placement that comes without its post can't be held against the post: the node can't tell whose post the ID is. So what a node keeps is keyed by community, thread and author. Alice's delete of any of her placements marks all of hers there. A placement of the same post ID signed by someone else is a chain of its own and touches nothing of hers. With the post beside it that placement is refused, as in 6.1, since nobody places someone else's post. *Alternative:* key by thread alone, which lets anyone who can sign a placement and its delete mark Alice's post deleted.
+2. **A placement that comes without its post is taken only when the node can tell why, and is otherwise passed by, not refused.** 6.1 refused it as bad data. Now an honest peer holds placements without posts: withdrawn ones, deleted ones, and one whose author placed the post again. The node takes one when the post is deleted by what it has checked, or when a withdrawal of it or a later placement naming it waits here. Anything else is passed by with nothing held against the peer, whose reason may not have reached it. A placement without its post is never taken on its authority alone: it needs two receipts, or to be named by a link that is taken. *Consequence:* a thread withdrawn or deleted before it was ever confirmed isn't carried to nodes that join later. *Alternative:* keep 6.1's refusal and have peers stop serving placements without posts, which loses the thread's top, and with it the deletion, for every late node.
+3. **Deleted posts' tombstones go at a pause, with all the others.** 6.0a says stage 6 adds nothing that outlasts a pause, and [stated limits](#stated-limits) accepts that deleted text can come back on a node that let its tombstone go, for development only, to be closed by stage 12. Built that way. *Alternative:* keep posts' tombstones through a pause, 192 bytes each, counted as essential. It would close the second gap above. It is the first thing stage 6 would make essential, and a paused community would hold records about threads it holds nothing else of. Recommended against for now. It needs the maintainer's word because the assignment's requirement can be read to ask for it.
+4. **Who may close.** A founder, by the founding record, at any date. The rights table says "the moderator's office", and stage 6 has no office but founder. A closure isn't checked against who was a founder at its date, and a later change of founders (stage 7) will need that. Left for stage 10 with the rest of moderation.
+
+#### Departures from 6.3 as written
+
+1. **6.1's refusal of a placement without its post is gone** (decision 2 above). The 6.1 store test that expected the refusal now expects the placement to be passed by.
+2. **Only a placement's delete stored with its placement is not essential** (change 2). A founder's or member's delete that comes before its record is still stored at once, as the safeguard of 6.0g has it, and stays essential when the placement then comes: a stored record's part in the totals is fixed. An honest peer sends a placement's delete beside the placement, so this is the order a lying or unlucky list gives. Bounded by one delete for each placement.
+
+#### Readings, where 6.3 left the how to the code
+
+- **Four answers for a post:** shown; not shown yet (placed, not confirmed, past its 72 hours); withdrawn; deleted. Read from the author's chain: the placements after her last withdrawal are the ones that can show it.
+- **The post is kept beside the placements the chain ends in, and beside no other.** After a return it's beside the second placement. A record's size in the community's totals is fixed when it's stored, so a placement whose post has gone still counts the post's length. The room is the node's again, and the totals overstate by that much until the record goes.
+- **A `get` sends a withdrawal beside its placement,** and the delete that counts beside a deleted one. The asking node takes what's beside first, so the placement has its reason when it comes.
+- **A witness signs for nothing withdrawn, deleted, or held without its post.**
+- **Forks.** Two placements that name nothing, or two links that name the same one: the lowest ID counts, and the other counts for nothing with whatever names it. Only the author can make one. Where a fork's later link changes which placement the chain ends in, nodes that took the links in different orders may keep the post beside different placements of the same chain. They give the same answer for the post.
+- **A chain holds 16 links.** Past that it stays as it is.
+- **The owner's side.** A withdrawal is signed at once: nothing waits for a witness to take something out. Placing again after a withdrawal has no 24 hours to wait. "Already placed" is said only for a confirmed placement since the last withdrawal. A deleted post is refused: "nothing puts a deleted post back".
+- **A node writes the community's deletes by itself, each round,** for every placement whose post it knows was deleted and that has no delete here. Its owner's own placements: signed by the owner, no proof. Anyone else's: carried, with the author's ordinary delete as proof, or with the proof from a carried delete it holds for another placement of the same post.
+- **An ordinary delete is kept by a node that holds a placement of the post,** whether or not it follows the author. That's what lets it carry.
+- **The first delete of a placement is kept.** A second, the author's own or carried, is passed by as not needed.
+- **Carrying a carried delete is nobody's work** (change 12). Carrying the author's own delete of her placement is, as carrying the placement is.
+- **A delete that came before its placement and waited out its 20 minutes was never checked.** The node can't tell what a carried delete's proof is about until it holds the placement.
+- **Closures and reopenings of a thread are one chain, whoever signed each.** A reply let go for a closure goes with what's under it. A closure isn't removed when the thread's placements are.
+- **A reopening starts the node's lists of the community's discussion again,** from every peer. Where a closure reaches a node before its reopening does, the node lets go of what was said after the closure and fetches it again after the reopening. Nodes hold the same replies once they've listed.
+- **The owner is told "that thread is closed"** before her node signs a reply every node would let go.
+- **A deleted post's tombstone is a member's or a newcomer's by its author's standing on that node then,** as a reply's is, and is counted in that part.
+
+#### What isn't built
+
+- Reading a thread through the viewing endpoint, opening a thread, a visitor's cache (6.4).
+- The app (6.6). What it needs is in the node's answers: where a post stands and whether its thread is closed.
+- Moderators other than founders; hiding and removing (stage 10).
+- The measured run (6.5). No simulation was run for this PR.
+
+#### Limits 6.3 leaves
+
+- **A newcomer author's deleted post can come back on a node that never held its placement,** where Mallory spends free identities to do it. The tombstone a late node keeps (above) is in the newcomers' tenth of the tombstones' room when the post's author was no recognized member there. Replies' tombstones can't push it out: they go first. Other posts' tombstones can. Mallory signs a placement and a delete of it under a free identity; a node that can't take the placement keeps a tombstone for it, as it does for an honest one; enough of them, and the oldest in the newcomers' tenth go. A peer that hasn't heard, or Mallory herself, can then bring the first post with its receipts, and it stays until a peer brings its delete again. It needs a post by a sponsored newcomer, a node that couldn't take the placement, and someone who kept the post and its receipts. A member's post isn't exposed to free identities: its tombstone isn't in their tenth. A node that holds the placement isn't exposed at all: the mark is on the record.
+- **Files.** That a withdrawn or deleted post's files are no longer wanted is tested in the store, by the rows that hold them. No node test fetches a file and sees it let go.
+- **A closure can be dated back, and a reply dated into a closed thread** ([stated limits](#stated-limits), unchanged).
+- **A member's delete that comes before its placement stays essential** (departure 2).
+
+#### Tests
+
+In `osp-proto`: an author's chain of placements, withdrawals and returns in every order of four links; the lowest ID at a fork; 16 links; a carried delete counts by its proof alone, whoever signs the record; closures and reopenings in every order of three links, the lowest ID where two closures start a chain, and what follows what.
+
+In the store (`db/community_threads.rs`): the tests named in the table above, and these: a carried delete with another identity's proof, a proof for another post and a proof with a broken signature each refused, a second delete passed by, one that comes before its placement taken with it, and no work for carrying one; a placement without its post taken when what waits says why; another author's placement of the same post touches nothing; a closed thread takes replies dated before the closure a week later and lets go of one taken after it, with its answer; only a founder closes; a placement's delete isn't essential, and a post's tombstone outlasts replies' under the bound.
+
+With real nodes on the simulated network, everything asked through the app's requests:
+
+| What | Where |
+| --- | --- |
+| Alice deletes her post from her profile and her node goes off. Sam's node, a newcomer's, carries her delete in under a key of its own, written once. Kim's and Jimmy's nodes drop the post and keep the thread; a reply under it is taken. Jo's node joins two days later, takes the placement with the delete and never the post, and is then offered the post by Lee's node, which hasn't heard: nothing comes back. Bob's node hears only Lee's and shows the post, until one pull from Kim's | `community_post_deleted.rs` |
+| Alice takes her post out; three nodes drop it and keep the thread; Jo's node joins a day later and takes the placement with its withdrawal. She puts it back: two placements, one thread, the same replies on four nodes. She closes the thread; Kim, a member, can't; Kim's reply taken before her node heard goes when it hears, and Alice's node never takes it. She reopens it, and Kim's next reply is on all four | `community_post_withdrawn.rs` |
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -995,6 +1095,8 @@ With real nodes on the simulated network, everything asked through the app's req
 - **Someone who reaches a node first with receipts it can't check can keep a member's not-yet-checked receipt from it** ([6.1 as built](#corrected-on-review-receipts-a-node-cant-check-yet)). The node gets the receipt only if another peer offers it later, which isn't promised. Accepted for the prototype (2026-12-26).
 - **A reply taken from a node that hasn't heard of its delete isn't passed on by a node that has,** until the signed delete reaches that node again ([6.2 as built](#limits-it-leaves)). The text is never shown there meanwhile.
 - **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing.
+- **A newcomer author's deleted post can come back on a node that never held its placement,** if tombstones made with free identities push its own out of the newcomers' tenth ([6.3 as built](#limits-63-leaves)). A member's post, and any node that holds the placement, aren't exposed to it.
+- **A node that has heard nothing of a delete shows the post a peer brings it,** until any peer brings the delete, and a node paused for room forgets what it had checked ([6.3 as built](#what-the-maintainer-asked-to-be-looked-at)).
 - **A node whose clock runs more than 10 minutes ahead has its replies passed by** until its clock is right.
 - **No node is promised the whole discussion,** and no reply is promised a place on every node (decision 36).
 

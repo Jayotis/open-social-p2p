@@ -619,7 +619,7 @@ pub(super) fn post_deleted(
                             WHERE community = ?1 AND thread = ?2 AND author = ?3
                               AND gone_ms IS NOT NULL)
                  OR EXISTS (SELECT 1 FROM community_reply_tombstones
-                            WHERE target = ?2 AND actor = ?3 AND community = ?1)
+                            WHERE target = ?2 AND actor = ?3 AND community = ?1 AND post)
                  OR EXISTS (SELECT 1 FROM tombstones WHERE id = ?4 AND actor = ?3)
                  OR EXISTS (SELECT 1 FROM community_records
                             WHERE kind = 'delete' AND target = ?5 AND actor = ?3
