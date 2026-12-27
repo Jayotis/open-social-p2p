@@ -418,7 +418,7 @@ The first draft cut by when a node had held the closure for 72 hours, which made
 
 ### 6.5 The measured run
 
-Report: [`docs/testing/p12-threads.md`](../testing/p12-threads.md), which holds a validation plan proposed for review on 2026-12-27; nothing has run. Its marks are written after exploratory small worlds have sized the provisional numbers here, and before the formal run, as [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation) asks. The tiers are the usual ones: node tests, small worlds of 20 to 50, scaling worlds of 100 to 250, and one formal run. The simulator and the tests keep the fixture note, and read files from it until placements exist. Each aim above gets at least one part:
+Report: [`docs/testing/p12-threads.md`](../testing/p12-threads.md), which holds the validation plan the maintainer accepted with amendments on 2026-12-27; nothing has run. Its marks are written after exploratory small worlds have sized the provisional numbers here, and before the formal run, as [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation) asks. The tiers are the usual ones: node tests, small worlds of 20 to 50, scaling worlds of 100 to 250, and one formal run. The simulator and the tests keep the fixture note, and read files from it until placements exist. Each aim above gets at least one part:
 
 | Aim | Part |
 | --- | --- |

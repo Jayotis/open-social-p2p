@@ -1,8 +1,13 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, proposed for the maintainer's review on 2026-12-27. Nothing here has run. No harness is built, no mark is in force, and every number called provisional is a proposal. The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). Nothing here has run. No mark is in force, and every number called provisional is a proposal until the exploratory worlds have sized it.
 
-When the plan is approved this file becomes the run's report, as `p12-standing.md` did: the marks are written into it after the exploratory worlds and before the formal runs, and the results follow.
+- **Authorized now:** the five tests, and the harness with its small world in CI. The harness and the simulator's instrumentation come forward as a draft PR for external review.
+- **Not authorized yet:** the exploratory worlds, the formal runs, the measurement on a single-board computer, and stage 6.6.
+
+The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
+
+This file becomes the run's report, as `p12-standing.md` did: the marks are written into it after the exploratory worlds and before the formal runs, and the results follow.
 
 ## In short
 
@@ -10,23 +15,26 @@ When the plan is approved this file becomes the run's report, as `p12-standing.m
 
 **What isn't.** Nothing has yet run stage 6 as a community: dozens of nodes pulling from peers they choose themselves, for weeks, with people posting, answering, deleting and reading at once. So nothing is measured: how long a reply takes to get round, how long a delete takes, what a day of talk costs a node, whether files still arrive as they did, how long a newcomer waits for words.
 
-**The campaign I recommend** is five new tests in CI, two of them on generated histories, and four worlds:
+**The campaign** is five new tests in CI, two of them on generated histories, four worlds, and one measurement on a single-board computer:
 
 | | World | Size | What it's for |
 | --- | --- | --- | --- |
-| A | **Ordinary talk,** a quiet community and a busy one | 50 nodes, 45 test days | Aims 1, 2, 3, 5, 6 and 8, and what talk costs. The main world |
+| A | **Ordinary talk,** a quiet community and a busy one | 50 subscribers' nodes and 4 visitors', 45 test days | Aims 1, 2, 3, 5, 6 and 8, and what talk costs. The main world |
 | A′ | **Three short copies of A:** the author's and every founder's node off; a fifth of the nodes gone for good; little room | 50 nodes, 2 to 5 days each | Talk without its author, what's still available after a loss, the horizon under pressure |
-| C | **Hostile talk,** with its control | 21 nodes, 8 days, twice | Aim 4: floods, a thousand free identities, deep and wide trees |
-| D | **At size:** stage 4.6's world with talk, at 100 beside a control without talk, and at 250 | 100 and 250 nodes, 5 days | Aim 7, and whether a node's cost grows with the community |
+| C | **Hostile talk,** with its control | 20 honest nodes and Mallory's 3; the control is the 20 alone. 8 days each | Aim 4: floods, a thousand free identities, deep and wide trees |
+| D | **At size:** stage 4.6's world with talk, at 100 beside a control without talk, and at 250 | 100 and 250 subscribers, 5 days | Aim 7; whether a node's cost grows with the community; and whether ordinary subscribers' replies get round, those few nodes list among them |
+| E | **One node on a single-board computer** taking in a generated month of a busy community's talk | 1 node, minutes | What talk costs the node most owners will have. After the device checks, when that machine is free |
 
 - **Every node stays online from the time it joins,** in every world. Two of A's short copies are otherwise and say so: one is the interruption aim 1 itself names, the other a fault scenario.
 - **Rules are shown below the worlds.** That every node derives the same thread in any order of arrival, that nothing deleted is shown again, and that a flood stays inside its bounds are claims about any node. Tests that build thousands of cases carry those marks, as [the tiers adopted on 2026-12-19](README.md#which-tier-carries-a-mark) say, and the worlds confirm them in ordinary traffic. The worlds carry what only a community shows: how long things take, what's available, what it costs.
 - **Twice over, once each.** A, A′ and C run once as exploratory worlds to size the provisional numbers. The marks are then written. A, A′, C and D then run once each as the formal runs, on a new seed.
 - **About 16 to 30 hours of the desktop in all,** one world at a time, within 10 GiB of memory. The world at 250 is the heavy one: 6 to 12 hours and about 50 GB of disk while it runs. Everything else stays under 20 GB. These are estimates from stages 4.6 and 5.6 ([below](#what-it-takes)); a two-day trial of world A replaces them before anything long runs.
 - **The formal run is at 250 subscribers, not 1,000,** and its control without talk runs at 100, not at 250. [Why](#why-250-and-not-1000).
+- **One seed a world.** A second only where a numerical result lands near its line. An integrity mark that fails has failed, whatever another seed shows.
+- **Today's distribution rules, as they are.** Today's rules are the ones the comparison of 2026-12-21 calls variant A. Neither experimental change to a node's list of peers is switched on in any world: variant D is experimental and not selected.
 - **Not in it:** a second and third seed for every world, a world for dishonest placements, two closures made against each other, and anything stages 7, 10 and 12 own ([below](#not-in-this-campaign)).
 
-Six decisions are asked of the maintainer, [at the end](#decisions-asked).
+What the maintainer decided on the plan is [at the end](#decided-2026-12-27).
 
 ## Words used here
 
@@ -84,9 +92,10 @@ Each has the same five parts: what's established, what isn't, which tier it need
 **Needs.** One node test (the whole path, with the author's and founders' nodes off). World A for the times. A copy of A for two days without the author and the founders.
 
 **Workload, measurements, marks.**
-- World A: newcomers join both communities over the first 30 days and react from their first hour. In the copy, Alice's node and every founder's node go off for 48 hours on day 20.
+- World A, [as specified below](#world-as-two-communities): newcomers join both communities over the first 32 days and react from their first hour. In the copy, Alice's node and every founder's node go off for 48 hours on day 20.
 - Marked: every emoji reply signed within the day's limit is held by *95% of the subscribers online within 1 hour*, with the founders' nodes on and off. No node holds a text reply whose author had no valid voucher at its signed date: zero. No record that approves anything is made: zero.
 - Marked: from the hour her first voucher reaches her node, a newcomer's text replies are held by *95% within 1 hour*.
+- Both delivery marks are read with [who lists the author's node](#replies-from-nodes-that-few-others-list): a newcomer's node is the likeliest to be on nobody's list.
 - Reported, not marked: days from subscribing to the first voucher, median, 90th percentile and most, in each community, with how many never got one; the same from stage 5.6's saved runs, which have no talk, set beside it.
 
 **Cost.** In world A and its copy.
@@ -106,10 +115,11 @@ Each has the same five parts: what's established, what isn't, which tier it need
 **Needs.** One generated node test, which carries this aim's rule: random threads of replies, reactions, deletes, closures, reopenings and withdrawals, fed to two nodes in different orders, some records twice, with a restart in the middle. Both nodes must show the same thread. The same kind of test found two defects in voucher intake on the day it was written. World A confirms it, with the harness comparing every pair of nodes.
 
 **Workload, measurements, marks.**
-- World A restarts two nodes a day, as stage 5.6's part 9 does, closes a thread a week and reopens one.
-- Marked: at each day's end, for every reply two nodes both hold, they agree on what it's under, its thread, whether its text is there, and whether the thread is closed: zero disagreements.
-- Marked: nodes that had room for everything hold the same replies of honest authors, *3 hours old or more*: zero differences. A node that let replies go for room is compared on what it holds, and what it lacks is counted under aim 5.
-- Marked: a reply dated after a closure is held by no node *an hour* after the closure reached that node.
+- World A restarts two nodes a day, as stage 5.6's part 9 does, and closes and reopens threads as [its workload](#world-as-two-communities) says.
+- **Agreement is judged between nodes that hold the same relevant evidence.** For a reply, that is: the reply, every reply above it up to the post, any delete of one of them, the thread's placements and withdrawals, its closures and reopenings, and the vouchers the reply names. Two nodes that don't hold the same of these aren't compared: that one has heard something the other hasn't is propagation, measured below, and no disagreement.
+- Marked, agreement: at each day's end, for every reply and every pair of nodes holding the same relevant evidence, both give the same answer on whether the reply is kept, what it's under, its thread, whether its text is there, and whether the thread is closed now: zero disagreements.
+- Marked, closing: **a closure restricts replies during its closed interval, and no others.** On every node that holds a thread's closures and reopenings, no reply is kept whose signed date falls from a closure's date up to its reopening's (or after a closure with no reopening): zero. Every reply the node holds that is dated before a closure, or from a reopening on, is kept: zero let go for the closure.
+- **Propagation is measured apart,** and no agreement mark rests on it. Reported for each kind of record (a reply, a delete, a closure, a reopening): minutes to reach half and 95% of the online subscribers with room for it, and the share after 1, 6 and 24 hours. Marked: *95% within 1 hour* for a member's reply and for a closure, read with [who lists the author's node](#replies-from-nodes-that-few-others-list).
 - Reported: the pending table's size at each hour, and replies that waited out their 20 minutes.
 
 **Cost.** In world A.
@@ -157,7 +167,7 @@ Each has the same five parts: what's established, what isn't, which tier it need
 - World C and its control, for what only a community shows: that honest members' talk and files get round as before while it happens. The trees are records the harness signs with keys of its own and Mallory's nodes serve, as stage 5.6 generated a membership history: a thousand identities don't need a thousand nodes.
 
 **Workload, measurements, marks.**
-- World C: one busy community of 20 honest nodes, and Mallory's three nodes. Two calm days; then a day each of one identity signing *1,000 replies*, *1,000 free identities signing 10 emoji replies each*, a chain *2,000 deep*, and *5,000 replies under one reply*; then two days after. The control is the same seed without Mallory.
+- World C: one community of 20 honest nodes with [world A's busy workload](#world-as-two-communities), and Mallory's three nodes, 23 in all. Two calm days; then a day each of one identity signing *1,000 replies*, *1,000 free identities signing 10 emoji replies each*, a chain *2,000 deep*, and *5,000 replies under one reply*; then two days after. The control is the same seed and the same 20 nodes, without Mallory's three.
 - Marked: no honest node lets a member's reply, a file or a copy go to make room for a newcomer's reply: zero, from the event each removal logs.
 - Marked: every member's reply reaches *95% within 1 hour*, as under aim 1, on the hostile days too. Every new post's file reaches 95% of the subscribers within 6 hours, stage 4.6's mark, as in the control.
 - Marked: no community is paused. Essential bytes at each day's end are the control's, to the byte, on nodes that hold the same essential records.
@@ -211,7 +221,10 @@ Each has the same five parts: what's established, what isn't, which tier it need
 
 **Workload, measurements, marks.**
 - World A: every post is placed by a Writer or a sponsored author. On day 25 a Writer resigns after placing.
-- Marked: every placement by an author with authority at its date is confirmed on *95% of the online nodes within 24 hours* where three or more members' nodes are online, and none stops being shown. Every node gives the same answer for every placement at each day's end: zero disagreements.
+- **A placement is confirmed by two eligible, independent witnesses, and by nothing less.** Eligible: a recognized member at the placement's date, whose node took the placement within 24 hours of that date and had read its peers' lists to their end. Independent: neither the author nor the sponsor, and two different members.
+- Marked, integrity: no node counts a placement as confirmed without two receipts from two such witnesses: zero. Every node holding the same receipts gives the same answer for a placement: zero disagreements.
+- Marked, delivery: of the placements by an author with authority at their date for which two eligible independent witnesses were online, each is confirmed on *95% of the online nodes within 24 hours*, and none stops being shown.
+- A placement that had fewer than two such witnesses stays unconfirmed, which is the rule's answer and no miss. Each is counted and named with how many witnesses it had, and the delivery mark reads inconclusive for it.
 - Marked: the resigned Writer's earlier threads stay on every node, and nothing she places after is confirmed anywhere: zero.
 - Reported: hours from the owner's request to her node's signature, and from signature to confirmation, in each community.
 
@@ -230,13 +243,34 @@ Each has the same five parts: what's established, what isn't, which tier it need
 **Needs.** World D. No node test.
 
 **Workload, measurements, marks.**
-- World D is stage 4.6's world as its validation at 100 and 250 ran it: 5 days, every node's upload capped at 20 Mbit/s, files of 4 MiB, every node online. With talk: per 100 subscribers a day *300 replies*, by the same mix as world A's busy community.
+- World D is stage 4.6's world as its validation at 100 and 250 ran it: 5 days, every node's upload capped at 20 Mbit/s, files of 4 MiB, every node online. It runs on **today's distribution rules** (variant A of the comparison of 2026-12-21). Neither experimental change to a node's list of peers is switched on: main has neither, and the harness doesn't bring one in.
+- With talk: per 100 subscribers a day *300 replies*, by the same mix as [world A's busy community](#world-as-two-communities). The replies' authors are drawn from every subscriber, not from the posts' authors: members write text, newcomers react.
 - It runs three times: at 100 with talk, at 100 without (the control: the same build and seed, no replies, reactions or reading), and at 250 with talk.
 - Marked, at 100 and at 250: from day 3, every new post's file is held within 6 hours by 95% of the subscribers online for them. No file is lost. Failed asks average at most 1,100 a subscriber a day. These are stage 4.6's marks as written.
 - Marked, at 100: the median and 90th percentile of the time a new post takes to reach 95% are *within 10% or 15 minutes of the control's, whichever is larger*, the measure stage 4.6 used for its own comparisons.
 - Marked: no day's work wrongly credited: zero.
-- Reported: hours to membership and to the first voucher against the control; what a node holds of files and of talk at the end; at 250, the same figures beside the saved run of today's distribution rules at 250 (variant D, 2026-12-25), which is a reference and not a control: it's another build and 8 days.
+- **Ordinary subscribers' replies, at both sizes:** measured and judged as [the next section](#replies-from-nodes-that-few-others-list) says.
+- Reported: hours to membership and to the first voucher against the control; what a node holds of files and of talk at the end; at 250, the same figures beside the saved run of today's rules at 250 ([variant A](p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25)), which is a reference and not a control: it's an earlier build, without the asker rule, and 8 days.
 - **A control at 250 is not in the campaign.** It would double the heaviest run. It runs only if the world at 250 misses a mark the pair at 100 met, since then size is the question and only a control at that size answers it.
+
+#### Replies from nodes that few others list
+
+**The known problem.** Records travel by pulls only, so what Kim writes leaves her node only when a node that has hers on its list of the community's peers pulls from it. Under today's rules at 250 subscribers, 94 of 250 were on 5 lists or fewer after 8 days, and of 50 notes by subscribers who aren't authors, 22 didn't get round: 14 reached nobody ([variant A](p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25)). It is recorded in Doc 43 as a defect of peer retention, with two experimental changes drafted and neither selected. A reply is a record like any other, so replies will meet it. Stage 6.5 must not mistake that for a fault of stage 6, nor a fault of stage 6 for that.
+
+**What is recorded,** in world D at both sizes and in the control, and in worlds A and C too:
+
+- **Each hour, for every node:** how many other online nodes have it on their list of the community's peers (the lists it is on), and how many it has on its own.
+- **For every reply and reaction, when it's signed:** the lists its author's node is on.
+- **For every pull of discussion:** who asked whom, which replies the answerer held and the asker lacked, and for each of those what became of it: taken, or not taken with the reason (no room, older than the horizon, the day's limit, its parent waiting, refused).
+- **In the control,** which has no replies: the same subscribers each write one text note, as variant A's world had them do, so that what today's lists do to an ordinary subscriber's record is seen without stage 6 in it.
+
+**How delivery is read.**
+
+- **Reported, by the lists the author's node was on** (none, 1 or 2, 3 to 5, more than 5): how many replies there were, the share of online subscribers each reached after 1, 6 and 24 hours, and how many reached nobody. The same for replies taken in by nodes that are themselves on few lists, since they still pull.
+- **Marked, stage 6's own part: a reply offered is a reply taken.** For every pull in which the answerer held a reply the asker lacked, the asker holds it within *2 rounds*, or logged one of the reasons above: zero without a reason. This doesn't depend on who lists whom. A miss here is a stage 6 regression.
+- **Marked, delivery as aims 1 and 2 give it:** *95% of the online subscribers within 1 hour*. The mark is judged on every reply, whoever wrote it, and a miss stays a miss.
+- **Each miss is put down to one of two causes from the records above.** Where no online node that lacked the reply pulled from a holder in that hour, the lists kept it in: the known problem, counted under it and compared with the control's notes from nodes on as many lists. Where such pulls were made and the reply wasn't taken without a stated reason, it is stage 6's. A miss with both is counted under both.
+- **Not done:** no rule about lists is changed, tuned or switched on to make a delivery mark pass.
 
 **Cost.** World D, three runs: two at 100 and one at 250.
 
@@ -262,17 +296,54 @@ Each has the same five parts: what's established, what isn't, which tier it need
 
 **Cost.** In world A. The search of the homes is minutes.
 
+## World A's two communities
+
+Two communities on nodes of their own, 25 subscribers each, named as stage 5.6's part 1 named them. That part is [to be measured again with real posts by members of every kind](p12-standing.md#part-1-a-quiet-community-and-a-busy-one-aims-1-2-4-and-8) once stage 6 exists, and world A is where. Every figure in *italics* is provisional.
+
+**The same in both.**
+
+- **Who is there.** Founded on day 0 with 14 founding members, Alice among the founders, as part 1's were. Two of them are Writers. 2 more subscribers join on day 0, and 8 newcomers one at a time on days 4, 8 and so on to day 32, each through a member's contact picked by the seed. Ken joins on day 35. Nobody leaves.
+- **Who posts.** A Writer places four posts in five, and a subscriber a member sponsors places the fifth. One Writer resigns on day 25.
+- **Who answers.** A reply's author is picked by the seed among the subscribers online. She answers something her own node shows her at that moment, so nobody answers what hasn't reached her. Members write text. Newcomers react with emoji until one member's node has vouched for theirs, then write text as well.
+- **Where a reply goes.** To the post or to another reply, by the shares below. The reply answered is picked among the thread's last 20, so chains grow from the newest talk.
+- **When.** At times spread evenly over the day by the seed. Every node is online, and 2 nodes a day restart in the middle of a round.
+- **Reading.** From day 30, each owner opens one thread older than her node's horizon a week. Four visitors, on nodes of their own subscribed to nothing, read each community once a day from a node the seed picks, and open one thread there.
+
+**What differs.**
+
+| | Philosophy, quiet | Film, busy |
+| --- | --- | --- |
+| **Posts placed a day** | *2*, text of 200 bytes to 4 KiB | *10*: 4 of text and 6 with a file of 2 MiB, as in part 1 |
+| **Text replies a day,** all members together | *10* | *300* |
+| **A text reply's length** | *200 to 1,000 bytes* | *50 to 4,000 bytes, 300 at the median* |
+| **Reactions a day, each newcomer** | *1* | *5* |
+| **Answering the post, or another reply** | *7 in 10 the post* | *half and half* |
+| **Where the replies go** | spread over the last 3 days' threads, so many threads have one reply or none | *a third of a day's replies go to one thread of that day*; the rest are spread over the last 3 days' threads |
+| **Replies taken back by their author** within a day | *1 in 30* | *3 in 100* |
+| **Posts deleted by their author** | one, on day 20 | *one a week* |
+| **Posts withdrawn, and placed again 2 days later** | one, on day 12 | *one a week* |
+| **Threads closed** | one, on day 15, reopened on day 22 | *one a week*; every second one is reopened after 2 days |
+| **Over the 45 days** | about 90 posts and 450 replies | about 450 posts and 13,500 replies |
+
+**What each is for.** Film has the "thousands of replies" Doc 42 asks for, threads both wide and deep, and a member near enough to her day's hundred to show the limit at work. Philosophy shows what a community where little is said gives a newcomer's node to do, and whether a lone reply to a three-day-old post gets round as well as one in a crowd. Nobody makes activity in Philosophy to help it pass: if it misses where Film meets a mark, that is a finding for the maintainer, as in part 1.
+
+**The copies** start from world A's nodes as they stand at the start of a day:
+
+- **Author and founders off** (from day 20, 2 days): Alice's node and every founder's node stop for 48 hours and come back. A newcomer's node carries Alice's delete of a post while hers is off.
+- **A fifth gone** (from day 30, 3 days): 5 nodes of each community, picked by the seed and no founder among them, unsubscribe and don't come back.
+- **Little room** (from day 30, 5 days): every subscriber's budget is set so that the last 30 days of talk are about *three times* discussion's half, and one post's file is then wanted by every node.
+
 ## Measured in every world
 
 Doc 25 G's list, and ADR 0049's "measured alongside". Reported for each world, by day:
 
 - **A reply's cost:** bytes a node receives and stores for a new text reply and for a reaction, lists included.
-- **Getting round:** minutes for a reply to reach half and 95% of the subscribers online.
+- **Getting round:** minutes for a reply to reach half and 95% of the subscribers online, and [who lists its author's node](#replies-from-nodes-that-few-others-list).
 - **A node's work:** processor time and wall time a round; rounds cut short; pulls that timed out.
 - **A node's store:** bytes of records, discussion, tombstones and files against its budget; the database's size against the signed size of what it holds, which is the first of the [scaling concerns](p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha) already recorded.
 - **The run itself:** wall time, processor time, the process's most memory, disk at the most.
 
-**The check that the machine kept up.** Variant D's eight days at 250 found pulls timing out once the simulator needed about 2,000 seconds of processor time for an hour of test clock. A day on which more than *2%* of pulls time out has its time marks read as inconclusive, and the report says so.
+**The check that the machine kept up.** The eight-day worlds at 250, variants A and D, found pulls timing out once the simulator needed about 2,000 seconds of processor time for an hour of test clock. A day on which more than *2%* of pulls time out has its time marks read as inconclusive, and the report says so.
 
 **Every mark is explained from recorded events.** A node logs, for each reply, placement, receipt, delete and tombstone, what became of it and why, as stage 5.6's event log does for work. Counters, not debug text.
 
@@ -298,9 +369,10 @@ Two things in it matter for what follows. A subscriber's room in these worlds ho
 | --- | --- | --- | --- | --- | --- |
 | A, ordinary talk | 50, 45 | 1 to 2 h | 8 to 15 h | 3 to 5 GiB | 5 to 10 GB |
 | A′, three copies | 50, 2 to 5 each | 0.5 h together | 3 h | as A | 3 GB each, one at a time |
-| C, hostile, with its control | 21 to 23, 8, twice | 1 to 2 h together | 5 to 15 h | 2 to 4 GiB | 2 GB each |
+| C, hostile, and its control | 23 and 20, 8 each | 1 to 2 h together | 5 to 15 h | 2 to 4 GiB | 2 GB each |
 | D at 100, with talk and without | 100, 5, twice | 1.5 to 3 h each | 5 to 15 h each | 2 to 4 GiB | 17 to 20 GB each |
 | D at 250, with talk | 250, 5 | 6 to 12 h | 50 to 120 h | 6 to 10 GiB | 45 to 55 GB |
+| E, one node on a single-board computer | 1 node, a generated month | minutes | | under 1 GiB | under 1 GB |
 
 - **Exploratory round** (A, A′, C): 3 to 5 hours.
 - **Formal round** (A, A′, C, D at 100 twice, D at 250): 13 to 25 hours.
@@ -311,7 +383,7 @@ Two things in it matter for what follows. A subscriber's room in these worlds ho
 
 ## Why 250 and not 1,000
 
-ADR 0049 asks for "one formal run" and doesn't give its size. I recommend 250.
+ADR 0049 asks for "one formal run" and doesn't give its size. It is 250, approved by the maintainer on 2026-12-27, for these reasons.
 
 - **What stage 6 adds to a node is bounded by the node's own limits and room,** not by how many subscribe: a hundred replies a member a day, a tenth for newcomers, half the room for talk. The question a larger run answers is whether a node's cost grows with the community. D at 100 and at 250 answers that first, in about half the time and a third of the disk.
 - **File distribution at 1,000 was measured in stage 4.6** and its code isn't changed. The maintainer's rule from that acceptance: no run at 1,000 again without a material regression.
@@ -320,7 +392,7 @@ ADR 0049 asks for "one formal run" and doesn't give its size. I recommend 250.
 
 ## Not in this campaign
 
-- **Three seeds a world.** One seed each. A mark that lands within a tenth of its line is run once more on a second seed before it's read. Stage 5.6 planned 66 runs and its findings came from the first of each.
+- **Three seeds a world.** One seed each. A numerical result that lands within a tenth of its line is run once more on a second seed before it's read. An integrity mark that fails has failed, whatever a second seed shows. Stage 5.6 planned 66 runs and its findings came from the first of each.
 - **A world for dishonest placements** ([aim 6](#aim-6-a-placement-legitimately-made-stands)).
 - **Two closures made against each other.** Deferred by the maintainer; named in the report.
 - **A moderator's removal, restrictions, appeals:** stage 10. **Roster anchors and old voucher chains:** stage 7.3. **Deleted text coming back after a tombstone is let go:** counted here, closed in stage 12.2.
@@ -328,14 +400,18 @@ ADR 0049 asks for "one formal run" and doesn't give its size. I recommend 250.
 - **Routine outages and prolonged time offline.** Nodes stay online once joined ([the permanent assumption](README.md#nodes-stay-online)). The copy with Alice's and the founders' nodes off for 48 hours is an ordinary interruption and the one aim 1 names, so it carries aim 1's marks. The copy that loses a fifth of its nodes for good is the fault each stage must test: its integrity marks are judged, and what stays available is reported and gates nothing. No node is away for weeks in any world.
 - **Processor time as a mark.** Reported, not judged, as the maintainer decided for stage 5.6. Only the bound on a round is a mark.
 
-## Order of work, once approved
+## Order of work
 
-1. The five tests, each its own small PR, in CI.
-2. The harness and the node's events for it, with one small world in CI (a few nodes, two test days) that checks the harness counts what it says it counts.
+1. The five tests, each its own small PR, merged once green. **Authorized.**
+2. The harness and the node's events for it, with one small world in CI (a few nodes, two test days) that checks the harness counts what it says it counts. It comes forward as a draft PR for external review. **Authorized.** What the simulator needs of the node stays behind the simulator's own feature, so a built node has none of it.
+
+Not authorized yet, each waiting for the maintainer's word:
+
 3. The size trial, then the exploratory round: A, its copies, C.
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review.
 5. The formal round, one world at a time, each started when ready.
-6. The report here, with every miss explained; then stage 6's end-of-stage review.
+6. World E, once the device checks are over and that machine is free.
+7. The report here, with every miss explained; then stage 6's end-of-stage review.
 
 Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27) before stage 7.
 
@@ -351,11 +427,27 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 
 **What they add to CI.** A few minutes of the Rust tests' parts between them, and the small world a few more on the runners the standing worlds use. That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
 
-## Decisions asked
+## Decided (2026-12-27)
 
-1. **The formal run at 250, with no run at 1,000** unless cost is found to grow with size. Recommended.
-2. **The control without talk at 100 only,** and one at 250 only if the world at 250 misses a mark the pair at 100 met. Recommended: it saves 6 to 12 hours and keeps the comparison on one build and seed. The cost is that a difference which shows only at 250 is seen against stage 4.6's marks and a saved run, not against a control.
-3. **One seed a world,** a second only for a mark within a tenth of its line. Recommended.
-4. **How the two copies with nodes away are read.** The 48 hours without the author's and the founders' nodes carry aim 1's marks, since that is what the aim asks. The fifth of the nodes gone for good is a fault scenario: integrity judged, availability reported, nothing gated. Recommended; it is how fault scenarios have been read since 2026-12-14.
-5. **Simulator-only settings in the node** for this harness, as stage 5.6 had: the event log's new events, and nodes of Mallory's that serve records the harness signed. Recommended. Nothing a built node does changes.
-6. **One node's cost on the usual hardware.** Not in the campaign above. A generated month of a busy community's talk, taken in by one node on the single-board computer stage 5.6's part 11 used: minutes to run, and it says what talk costs the node most owners will have, in time, database size and writes. I'd add it, after the device check has ended and that machine is free. It needs the generator world C already needs.
+The maintainer accepted the plan with these decisions and amendments. Each is in the text above.
+
+**Approved as proposed:**
+
+1. **The formal size is 250.** No run at 1,000 unless a node's cost is found to grow with the community.
+2. **The control without talk runs at 100,** paired with the world with talk there.
+3. **One seed a world,** and a second for a numerical result near its line. **Integrity failures remain failures regardless of subsequent seeds.**
+4. **Interruption and permanent loss are read apart:** the 48 hours without the author's and the founders' nodes carry aim 1's marks; the fifth of the nodes gone for good is a fault scenario.
+5. **Simulator-only instrumentation in the node.**
+6. **The single-board computer measurement is included** (world E), once the device checks are finished and the machine is available.
+
+**Amended:**
+
+- **Variant A is today's distribution implementation.** Variant D remains experimental and unselected. The plan as first written named D as today's rules, which was wrong.
+- **World D measures ordinary subscribers' reply delivery at both sizes,** those with few or no nodes listing them included, and records enough to tell the known peer-retention problem from a stage 6 regression ([how](#replies-from-nodes-that-few-others-list)). Neither experimental peer-retention change is enabled.
+- **Agreement marks apply to nodes holding the same relevant evidence,** and propagation is measured separately ([aim 2](#aim-2-every-node-shows-the-same-conversation-from-the-same-records)).
+- **Closure restrictions apply during closed intervals** (aim 2).
+- **Placement confirmation requires two eligible independent witnesses** ([aim 6](#aim-6-a-placement-legitimately-made-stands)).
+- **World C's node count is reconciled:** 20 honest nodes and Mallory's 3, with the 20 alone as the control.
+- **The quiet and busy workloads are specified** ([world A's two communities](#world-as-two-communities)).
+
+**What follows from it.** The five tests and the harness, with its small world in CI, go ahead. Routine test-only PRs merge once green. The finished harness and the simulator's instrumentation come forward as a draft PR for external review. Behavioural coverage is preserved, and simulation stays apart from production. No exploratory campaign, formal run, single-board computer measurement or stage 6.6 work yet. The [consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27) stays where it was put: after 6.6 and before stage 7.
