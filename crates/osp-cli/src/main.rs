@@ -647,7 +647,9 @@ enum CommunityCommand {
     /// Read a community's posts without subscribing, from a node that
     /// carries it, through a viewing endpoint: that node isn't shown who
     /// you are. With --post, the replies under one post, 100 at a time.
-    /// Run it again to read on. What's read is kept privately for a day
+    /// Run it again to read on. What's read is kept privately for a day.
+    /// You're shown the community as that one node holds it: naming
+    /// another node reads it again from the start
     Visit {
         community: osp_proto::CommunityId,
         /// The media endpoint of a node that carries it
@@ -1624,6 +1626,12 @@ fn ask_carrying(config: &mut Config, answers: &Answers) -> Result<()> {
 }
 
 /// ADR 0017's words for setup, as the install guide has them.
+/// Said when the node's room for visits is used up.
+const VISITS_FULL: &str = "Your node keeps at most 32 MiB of what it reads on visits, and that's \
+                           used up: it read no further. To make room, forget a visit: osp \
+                           community unvisit <community>. A visit is forgotten after a day \
+                           anyway.";
+
 const CARRYING_TOLD: &[&str] = &[
     "Your node carries encrypted video between other nodes, under its machine name,",
     "within the limits you set. This uses some of your upload, and builds your node's",
@@ -2901,10 +2909,11 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             name,
             threads,
             more,
+            full,
         } => {
             println!(
-                "{}, as one node holds it. Your node checked who signed each post, and not \
-                 their standing there.",
+                "{}, as the node you named holds it. Your node checked who signed each post, \
+                 and not their standing there.",
                 name.as_deref().map_or("A community".to_string(), plain)
             );
             if threads.is_empty() {
@@ -2922,11 +2931,17 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                     plain(&t.content)
                 );
             }
-            if more {
+            if full {
+                println!("{VISITS_FULL}");
+            } else if more {
                 println!("There are more: run it again to read on.");
             }
         }
-        ClientResponse::CommunityVisitedThread { replies, more } => {
+        ClientResponse::CommunityVisitedThread {
+            replies,
+            more,
+            full,
+        } => {
             use osp_proto::rpc::VisitedBasis;
             if replies.is_empty() {
                 println!("It read no replies under that post.");
@@ -2948,7 +2963,9 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                     r.text.as_deref().map_or("[Deleted]".to_string(), plain)
                 );
             }
-            if more {
+            if full {
+                println!("{VISITS_FULL}");
+            } else if more {
                 println!("There are more: run it again to read on.");
             }
         }

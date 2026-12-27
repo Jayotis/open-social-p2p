@@ -293,15 +293,19 @@ pub enum ClientRequest {
     /// node asks the node at `from`, a media endpoint that carries it, for
     /// its founding record and its placements with their posts, through
     /// a viewing endpoint, and keeps them in a private cache that is
-    /// never served on. Each call reads on in that node's list. Answered
-    /// with `CommunityVisited`: what the cache holds of it.
+    /// never served on. Each call reads on in that node's list. Naming
+    /// another node than the last call's begins again: what the cache
+    /// held of the first node's goes, but for what the node saw deleted
+    /// or withdrawn, which stays out. Answered with `CommunityVisited`:
+    /// what the cache holds of it.
     CommunityVisit {
         community: crate::community::CommunityId,
         from: EndpointId,
     },
     /// A visitor opens the thread `post` starts in a community read with
     /// `CommunityVisit`, or reads on in it: one page of at most 100
-    /// replies. Answered with `CommunityVisitedThread`.
+    /// replies, from the node the community was read from; an error if
+    /// `from` is another. Answered with `CommunityVisitedThread`.
     CommunityVisitThread {
         community: crate::community::CommunityId,
         post: ObjectId,
@@ -1002,20 +1006,31 @@ pub enum ClientResponse {
         reading: ThreadReading,
     },
     /// A community as a visit read it (ADR 0049, 6.4): what the node's
-    /// private cache holds of it. The node checked each record's
-    /// signature and what it carries, and not its author's standing.
+    /// private cache holds of it, as the node named in the request
+    /// listed it. The node checked each record's signature and what it
+    /// carries, and not its author's standing. Nothing another node gave
+    /// on an earlier visit is among them.
     CommunityVisited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         threads: Vec<VisitedThread>,
         /// The list its placements are read from goes on.
         more: bool,
+        /// The node's room for visits is used up, and it read no
+        /// further: forgetting a visit makes room, and so does the day
+        /// each lasts.
+        #[serde(default)]
+        full: bool,
     },
-    /// A thread as a visit read it, oldest first.
+    /// A thread as a visit read it, oldest first, from the node the
+    /// community was read from.
     CommunityVisitedThread {
         replies: Vec<VisitedReply>,
         /// The list its replies are read from goes on.
         more: bool,
+        /// As `CommunityVisited`'s.
+        #[serde(default)]
+        full: bool,
     },
     /// A page of an opened thread came (ADR 0049, 6.4).
     CommunityThreadOpened {

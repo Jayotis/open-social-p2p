@@ -229,6 +229,7 @@ impl Core {
                     name: visited.name,
                     threads: visited.threads,
                     more: visited.more,
+                    full: visited.full,
                 }
             }
             ClientRequest::CommunityVisitThread {
@@ -236,8 +237,12 @@ impl Core {
                 post,
                 from,
             } => {
-                let (replies, more) = self.visit_thread(&community, &post, from).await?;
-                ClientResponse::CommunityVisitedThread { replies, more }
+                let (replies, more, full) = self.visit_thread(&community, &post, from).await?;
+                ClientResponse::CommunityVisitedThread {
+                    replies,
+                    more,
+                    full,
+                }
             }
             ClientRequest::CommunityVisitForget { community } => {
                 self.forget_visit(&community)?;

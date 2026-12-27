@@ -64,9 +64,10 @@ async fn visit(node: &Node, community: CommunityId, from: EndpointId) -> Vec<Vis
             name,
             threads,
             more,
+            full,
         } => {
             assert_eq!(name.as_deref(), Some("Gardeners"));
-            assert!(!more);
+            assert!(!more && !full);
             threads
         }
         other => panic!("{other:?}"),
@@ -85,8 +86,12 @@ async fn visit_thread(
         from,
     };
     match node.handle(req).await {
-        ClientResponse::CommunityVisitedThread { replies, more } => {
-            assert!(!more);
+        ClientResponse::CommunityVisitedThread {
+            replies,
+            more,
+            full,
+        } => {
+            assert!(!more && !full);
             replies
         }
         other => panic!("{other:?}"),
@@ -262,6 +267,19 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
     for (obj, text) in [&founding, &bare, &swapped, &unchecked, &sprout] {
         liar.adds(obj.clone(), text.clone());
     }
+    // Lee reads the community from her node, then the thread: a thread is
+    // read from the node the community was read from.
+    refused(
+        &lee,
+        ClientRequest::CommunityVisitThread {
+            community,
+            post: tomatoes,
+            from: liar.id(),
+        },
+        "from another node",
+    )
+    .await;
+    assert_eq!(visit(&lee, community, liar.id()).await.len(), 1);
     let read = visit_thread(&lee, community, tomatoes, liar.id()).await;
     let has = |id: ObjectId| read.iter().find(|r| r.reply == id).map(|r| r.basis);
     assert_eq!(

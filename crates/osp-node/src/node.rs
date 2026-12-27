@@ -1189,6 +1189,7 @@ impl Node {
             }
         });
         let opened = tokio::spawn(crate::opened::sweep_loop(core.clone()));
+        let visits = tokio::spawn(crate::community_visit::sweep_loop(core.clone()));
         let hide_list = tokio::spawn(crate::hide_list::fetch_loop(core.clone()));
         let tag_groups = tokio::spawn(crate::groups::pass_loop(core.clone()));
         let mut tasks = vec![
@@ -1204,6 +1205,7 @@ impl Node {
             vouches,
             side,
             opened,
+            visits,
             hide_list,
             communities,
             checks,

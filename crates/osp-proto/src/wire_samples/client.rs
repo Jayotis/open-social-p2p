@@ -1075,6 +1075,7 @@ fn answers() -> Vec<Sample> {
                     files: 0,
                 }],
                 more: false,
+                full: false,
             },
         ),
         sent(
@@ -1099,6 +1100,7 @@ fn answers() -> Vec<Sample> {
                     },
                 ],
                 more: true,
+                full: false,
             },
         ),
         sent(

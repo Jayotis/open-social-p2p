@@ -406,11 +406,11 @@ table trust on trust: CREATE TABLE trust ( node TEXT PRIMARY KEY, actor TEXT NOT
 table universe_places on universe_places: CREATE TABLE universe_places ( id INTEGER PRIMARY KEY CHECK (id = 0), saved BLOB NOT NULL )
 table uploads on uploads: CREATE TABLE uploads ( device TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, files TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, updated_ms INTEGER NOT NULL, PRIMARY KEY (device, id) )
   index sqlite_autoindex_uploads_1 unique=1 origin=pk partial=0: device asc BINARY, id asc BINARY
-table visited_communities on visited_communities: CREATE TABLE visited_communities ( community TEXT PRIMARY KEY, founding TEXT NOT NULL, began_ms INTEGER NOT NULL, read_ms INTEGER NOT NULL ) WITHOUT ROWID
+table visited_communities on visited_communities: CREATE TABLE visited_communities ( community TEXT PRIMARY KEY, founding TEXT NOT NULL, source TEXT NOT NULL, began_ms INTEGER NOT NULL, read_ms INTEGER NOT NULL, bytes INTEGER NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_visited_communities_1 unique=1 origin=pk partial=0: community asc BINARY
-table visited_lists on visited_lists: CREATE TABLE visited_lists ( community TEXT NOT NULL, list TEXT NOT NULL, peer TEXT NOT NULL, after INTEGER NOT NULL, epoch TEXT NOT NULL, more INTEGER NOT NULL, PRIMARY KEY (community, list) ) WITHOUT ROWID
+table visited_lists on visited_lists: CREATE TABLE visited_lists ( community TEXT NOT NULL, list TEXT NOT NULL, after INTEGER NOT NULL, epoch TEXT NOT NULL, more INTEGER NOT NULL, PRIMARY KEY (community, list) ) WITHOUT ROWID
   index sqlite_autoindex_visited_lists_1 unique=1 origin=pk partial=0: community asc BINARY, list asc BINARY
-table visited_records on visited_records: CREATE TABLE visited_records ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, thread TEXT NOT NULL, parent TEXT, author TEXT NOT NULL, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, beside TEXT, basis TEXT, gone INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL ) WITHOUT ROWID
+table visited_records on visited_records: CREATE TABLE visited_records ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, thread TEXT NOT NULL, parent TEXT, author TEXT NOT NULL, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, beside TEXT, basis TEXT, gone INTEGER NOT NULL DEFAULT 0, listed INTEGER NOT NULL DEFAULT 1, bytes INTEGER NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_visited_records_1 unique=1 origin=pk partial=0: id asc BINARY
 table voucher_profiles on voucher_profiles: CREATE TABLE voucher_profiles ( actor TEXT PRIMARY KEY, profile TEXT NOT NULL, published_ms INTEGER NOT NULL )
   index sqlite_autoindex_voucher_profiles_1 unique=1 origin=pk partial=0: actor asc BINARY

@@ -234,6 +234,9 @@ pub enum Lie {
     /// No lie: everything comes as the node behind it gives it. A peer
     /// the test can watch (`Liar::asked`).
     Watches,
+    /// No lie: it lists a community's content this many records to a
+    /// page, as a node may, and says the list goes on.
+    Pages(usize),
 }
 
 /// A peer that lies in its lists, in front of a real node (module docs).
@@ -333,6 +336,19 @@ impl ProtocolHandler for Liar {
                 | CommunityRequest::Path { .. }
                 | CommunityRequest::Thread { .. } => {
                     let mut answer = self.pass_on(&req).await;
+                    if let (
+                        Lie::Pages(page),
+                        CommunityRequest::Ids {
+                            scope: Scope::Content,
+                            ..
+                        },
+                        CommunityResponse::Ids { records, more, .. },
+                    ) = (self.lie, &req, &mut answer)
+                        && records.len() > page
+                    {
+                        records.truncate(page);
+                        *more = true;
+                    }
                     if discussion && let CommunityResponse::Ids { records, .. } = &mut answer {
                         for r in records.iter_mut() {
                             let delete = r.kind == "delete";
@@ -346,6 +362,7 @@ impl ProtocolHandler for Liar {
                                 | Lie::OldBuild
                                 | Lie::Deletes(_)
                                 | Lie::LosesPaths
+                                | Lie::Pages(_)
                                 | Lie::Watches => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {

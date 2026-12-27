@@ -44,11 +44,24 @@
 //! lies can show a visitor signed replies the community's nodes didn't
 //! take, or leave records out; it can't put words in anyone's mouth.
 //!
+//! **One node's view.** What he's shown of a community is what the node
+//! he reads it from listed. Reading it from another node begins again:
+//! what the first gave goes from the cache, so a reply only Mallory's
+//! node gave isn't shown as Alice's node's. What his node saw taken out,
+//! by a signed delete or withdrawal it checked, stays out whichever node
+//! he reads from next. A thread is read from the node the community was
+//! read from.
+//!
 //! **Bounds.** One request of the visitor's reads at most
 //! `VISIT_LIST_PAGES` pages of the content list, or one page of a
-//! thread, and takes at most `VISIT_TIME`. Files aren't fetched.
+//! thread, and takes at most `VISIT_TIME`. Files aren't fetched. The
+//! caches hold `MAX_VISITED_BYTES` together and never more: a record is
+//! kept only if it fits, after the caches of other communities, read
+//! longest ago, have gone for it. When one doesn't fit, the node reads
+//! no further and says so. A cache goes a day after it was begun,
+//! whether he visits again or not (`sweep_loop`).
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{EndpointId, PublicKey, endpoint::Connection};
@@ -63,14 +76,14 @@ use osp_proto::{
     rpc::{VisitedBasis, VisitedReply, VisitedThread},
     standing::IssuerBasis,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::{
     community::ask,
     community_diag::ConnKind,
     db::{
         now_ms,
-        visits::{PLACEMENT, REPLY, Visited, VisitedList, VisitedRecord},
+        visits::{Kept, PLACEMENT, REPLY, Visited, VisitedList, VisitedRecord},
     },
     node::Core,
     viewing::ViewingFor,
@@ -87,8 +100,68 @@ pub(crate) const VISIT_KEEPS_MS: i64 = 24 * 60 * 60 * 1000;
 /// What a visitor's caches hold together, and at most one of them
 /// (provisional).
 pub(crate) const MAX_VISITED_BYTES: u64 = 32 << 20;
+/// How often the caches past their day are dropped.
+const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The content list's name among a visit's lists.
 const CONTENT: &str = "content";
+
+/// With the `sim` feature, a test may set what a visitor's caches hold
+/// together, for every node in the process (`set_visit_room`): filling
+/// 32 MiB with real records would take a test minutes. Zero: the real
+/// room.
+static VISIT_ROOM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What a visitor's caches hold together: `MAX_VISITED_BYTES`, or what a
+/// test set.
+fn visit_room() -> u64 {
+    match VISIT_ROOM.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => MAX_VISITED_BYTES,
+        bytes => bytes,
+    }
+}
+
+/// Sets what a visitor's caches hold together, for every node in this
+/// process (`visit_room`). For tests.
+#[cfg(feature = "sim")]
+pub fn set_visit_room(bytes: u64) {
+    VISIT_ROOM.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What a node's visits hold, in all. For tests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VisitCache {
+    /// Communities with a cache.
+    pub communities: u64,
+    /// Placements and replies kept, those taken out among them.
+    pub records: u64,
+    /// The bytes counted against the caches' room.
+    pub bytes: u64,
+}
+
+impl crate::Node {
+    /// What this node's visits hold, in all. For tests.
+    pub fn visit_cache(&self) -> Result<VisitCache> {
+        self.core.db.visit_cache()
+    }
+
+    /// Drops the visits past their day, as the node does every ten
+    /// minutes. For tests.
+    pub fn sweep_visits(&self) -> Result<usize> {
+        self.core.sweep_visits()
+    }
+}
+
+/// Drops the visits past their day, when the node starts and every
+/// `SWEEP_EVERY`: nothing a visit read stays on the node for want of
+/// another visit.
+pub(crate) async fn sweep_loop(core: Arc<Core>) {
+    loop {
+        if let Err(e) = core.sweep_visits() {
+            warn!("dropping old visits: {e:#}");
+        }
+        tokio::time::sleep(SWEEP_EVERY).await;
+    }
+}
 
 /// A community as a visitor's node read it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,6 +170,8 @@ pub struct VisitedCommunity {
     pub threads: Vec<VisitedThread>,
     /// The list its threads were read from goes on.
     pub more: bool,
+    /// The node's room for visits is used up: it read no further.
+    pub full: bool,
 }
 
 /// A founding record's name and founding members.
@@ -163,9 +238,7 @@ impl Core {
         from: EndpointId,
     ) -> Result<VisitedCommunity> {
         self.may_visit(community)?;
-        let now = now_ms();
-        self.db
-            .trim_visits(community, MAX_VISITED_BYTES, VISIT_KEEPS_MS, now)?;
+        self.sweep_visits()?;
         let reading = async {
             let (_lease, conn) = self
                 .connect_viewing_as(ViewingFor::Visit(from), from, ConnKind::Pull)
@@ -175,37 +248,46 @@ impl Core {
             conn.close(0u32.into(), b"done");
             read
         };
-        let more = tokio::time::timeout(VISIT_TIME, reading)
+        let (more, full) = tokio::time::timeout(VISIT_TIME, reading)
             .await
             .map_err(|_| anyhow!("that node didn't answer in time"))??;
         self.db.visit_read(community, now_ms())?;
-        self.visited_community(community, more)
+        self.visited_community(community, more, full)
+    }
+
+    /// Drops the visits past their day. How many went.
+    pub(crate) fn sweep_visits(&self) -> Result<usize> {
+        let gone = self.db.expire_visits(VISIT_KEEPS_MS, now_ms())?;
+        if gone > 0 {
+            debug!(gone, "dropped visits past their day");
+        }
+        Ok(gone)
     }
 
     /// Lee opens the thread `post` starts in `community`, or reads on in
-    /// it: one page of its replies from the node at `from`. The replies
-    /// his node holds of it after, oldest first, and whether the list
-    /// goes on.
+    /// it: one page of its replies from the node at `from`, which is the
+    /// node the community was read from. The replies his node holds of
+    /// it after, oldest first, whether the list goes on, and whether the
+    /// node's room for visits is used up.
     pub(crate) async fn visit_thread(
         &self,
         community: &CommunityId,
         post: &ObjectId,
         from: EndpointId,
-    ) -> Result<(Vec<VisitedReply>, bool)> {
+    ) -> Result<(Vec<VisitedReply>, bool, bool)> {
         self.may_visit(community)?;
-        let now = now_ms();
+        self.sweep_visits()?;
         ensure!(
             self.db
-                .visited_founding(community, VISIT_KEEPS_MS, now)?
+                .visited_founding(community, VISIT_KEEPS_MS, now_ms())?
                 .is_some(),
             "read the community's threads first"
         );
-        // The cache's bound holds for a thread's pages as for the list's.
-        self.db
-            .trim_visits(community, MAX_VISITED_BYTES, VISIT_KEEPS_MS, now)?;
+        // One node's view: a thread isn't read from another node into it.
         ensure!(
-            self.db.visited_bytes(community)? <= MAX_VISITED_BYTES,
-            "this node has read as much of that community as it keeps for a visit"
+            self.db.visit_source(community)? == Some(from),
+            "this node read that community from another node: read its threads from this \
+             one first"
         );
         let thread = thread_id(community, post);
         let name = thread.to_string();
@@ -221,10 +303,7 @@ impl Core {
                 .connect_viewing_as(ViewingFor::Visit(from), from, ConnKind::Pull)
                 .await
                 .context("no connection to that node")?;
-            let at = self
-                .db
-                .visited_list(community, &name)?
-                .filter(|l| l.peer == from);
+            let at = self.db.visited_list(community, &name)?;
             let after = at.map_or(0, |l| l.after);
             let req = CommunityRequest::Thread {
                 community: *community,
@@ -244,28 +323,33 @@ impl Core {
                 for r in &records {
                     ensure!(r.seq > last, "it listed records out of order");
                     last = r.seq;
-                    if r.kind == REPLY && self.db.visited(&r.id)?.is_none() {
+                    // One the cache holds is this node's too, now that
+                    // it lists it.
+                    if r.kind == REPLY && !self.db.visit_listed(community, &r.id)? {
                         wanted.push(r.id);
                     }
                 }
-                self.fetch_for_visit(&conn, community, &wanted).await?;
+                // A page with a record there was no room for is read
+                // again from its start, once there's room.
+                if !self.fetch_for_visit(&conn, community, &wanted).await? {
+                    return Ok((true, true));
+                }
                 self.db.set_visited_list(
                     community,
                     &name,
                     &VisitedList {
-                        peer: from,
                         after: last,
                         epoch: String::new(),
                         more,
                     },
                 )?;
-                Ok(more)
+                Ok((more, false))
             }
             .await;
             conn.close(0u32.into(), b"done");
             read
         };
-        let more = tokio::time::timeout(VISIT_TIME, reading)
+        let (more, full) = tokio::time::timeout(VISIT_TIME, reading)
             .await
             .map_err(|_| anyhow!("that node didn't answer in time"))??;
         self.db.visit_read(community, now_ms())?;
@@ -289,7 +373,7 @@ impl Core {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok((replies, more))
+        Ok((replies, more, full))
     }
 
     /// Lee's node forgets what it read of `community`.
@@ -306,9 +390,15 @@ impl Core {
         Ok(())
     }
 
-    /// What the cache holds of `community`: its name, and the posts
-    /// placed in it that weren't taken out, newest first, a post once.
-    fn visited_community(&self, community: &CommunityId, more: bool) -> Result<VisitedCommunity> {
+    /// What the cache holds of `community`, as the node it's read from
+    /// listed it: its name, and the posts placed in it that weren't taken
+    /// out, newest first, a post once.
+    fn visited_community(
+        &self,
+        community: &CommunityId,
+        more: bool,
+        full: bool,
+    ) -> Result<VisitedCommunity> {
         let founding = self
             .db
             .visited_founding(community, VISIT_KEEPS_MS, now_ms())?;
@@ -338,18 +428,21 @@ impl Core {
             name,
             threads,
             more,
+            full,
         })
     }
 
     /// Reads the founding record, if the cache has none, and the content
-    /// list from where the last reading of this node's got to. Whether
-    /// the list goes on.
+    /// list from where the last reading of this node's got to: from its
+    /// start, if the community was read from another node before.
+    /// Whether the list goes on, and whether the node's room for visits
+    /// is used up.
     async fn read_placements(
         &self,
         conn: &Connection,
         community: &CommunityId,
         from: EndpointId,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool)> {
         let now = now_ms();
         if self
             .db
@@ -372,12 +465,15 @@ impl Core {
                 Payload::Community(record) if record.body.is_founding()
             );
             ensure!(founded, "what it sent isn't a founding record");
-            self.db.visit_began(community, &founding, now)?;
+            ensure!(
+                self.db
+                    .visit_began(community, &founding, from, now, visit_room())?,
+                "this node has no room for another visit"
+            );
+        } else if self.db.visit_reads_from(community, from)? {
+            debug!(%community, "a visit reads from another node: begun again");
         }
-        let at = self
-            .db
-            .visited_list(community, CONTENT)?
-            .filter(|l| l.peer == from);
+        let at = self.db.visited_list(community, CONTENT)?;
         let (mut after, mut epoch) = at.map(|l| (l.after, l.epoch)).unwrap_or_default();
         let mut more = true;
         let mut pages = 0;
@@ -412,44 +508,49 @@ impl Core {
                 ensure!(r.seq > after, "it listed records out of order");
                 after = r.seq;
                 match r.kind.as_str() {
-                    PLACEMENT if self.db.visited(&r.id)?.is_none() => wanted.push(r.id),
+                    // One the cache holds is this node's too, now that
+                    // it lists it.
+                    PLACEMENT if !self.db.visit_listed(community, &r.id)? => wanted.push(r.id),
+                    PLACEMENT => {}
                     // What may take a placement out: fetched and checked,
                     // never taken on the list's word.
                     "placement_withdrawal" | "delete" => wanted.push(r.id),
                     _ => {}
                 }
             }
-            self.fetch_for_visit(conn, community, &wanted).await?;
+            // A page with a record there was no room for is read again
+            // from its start, once there's room.
+            if !self.fetch_for_visit(conn, community, &wanted).await? {
+                debug!(%community, "the visits' room is used up: no more is read");
+                return Ok((true, true));
+            }
             more = goes_on;
             self.db.set_visited_list(
                 community,
                 CONTENT,
                 &VisitedList {
-                    peer: from,
                     after,
                     epoch: epoch.clone(),
                     more,
                 },
             )?;
-            if self.db.visited_bytes(community)? > MAX_VISITED_BYTES {
-                debug!(%community, "a visit's cache is full: no more is read");
-                break;
-            }
         }
-        Ok(more)
+        Ok((more, false))
     }
 
     /// Asks for `ids`, a `get` at a time, and keeps what passes the
     /// visitor's checks, in the order asked for, so a reply finds the one
-    /// it's under.
+    /// it's under. False: the caches' room didn't take one of them, and
+    /// no more was asked for after the `get` it came in.
     async fn fetch_for_visit(
         &self,
         conn: &Connection,
         community: &CommunityId,
         ids: &[ObjectId],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut left = ids;
-        while !left.is_empty() {
+        let mut room = true;
+        while room && !left.is_empty() {
             let asked = &left[..left.len().min(MAX_GET_IDS)];
             let req = CommunityRequest::Get {
                 community: *community,
@@ -474,23 +575,29 @@ impl Core {
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
                 let beside = besides.remove(id);
-                if let Err(e) = self.keep_visited(community, obj, beside) {
-                    debug!(id = %id.fmt_short(), "a record a visit read isn't kept: {e:#}");
+                // The rest of what this `get` brought is still looked
+                // at: a delete among it takes its record out.
+                match self.keep_visited(community, obj, beside) {
+                    Ok(kept) => room &= kept,
+                    Err(e) => {
+                        debug!(id = %id.fmt_short(), "a record a visit read isn't kept: {e:#}")
+                    }
                 }
             }
             left = &left[settled..];
         }
-        Ok(())
+        Ok(room)
     }
 
     /// Checks one record a visit read, with what came beside it, and
     /// keeps it (the module's "What is checked"). An error keeps nothing.
+    /// False: it passed, and the caches' room doesn't take it.
     fn keep_visited(
         &self,
         community: &CommunityId,
         obj: &SignedObject,
         beside: Option<osp_proto::community::Beside>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let id = obj.id();
         let record = record_of(obj, community).context("not a signed record of this community")?;
         match &record.body {
@@ -514,17 +621,21 @@ impl Core {
                     placement::post_fits(&facts, &post)?;
                     Some(serde_json::to_string(&post)?)
                 };
-                self.db.visit_keep(&VisitedRecord {
-                    community,
-                    kind: PLACEMENT,
-                    thread: facts.thread().to_string(),
-                    parent: None,
-                    author: facts.author,
-                    published_ms: facts.published_ms,
-                    obj,
-                    beside: post,
-                    basis: None,
-                })?;
+                let kept = self.db.visit_keep(
+                    &VisitedRecord {
+                        community,
+                        kind: PLACEMENT,
+                        thread: facts.thread().to_string(),
+                        parent: None,
+                        author: facts.author,
+                        published_ms: facts.published_ms,
+                        obj,
+                        beside: post,
+                        basis: None,
+                    },
+                    visit_room(),
+                )?;
+                return Ok(kept != Kept::NoRoom);
             }
             CommunityBody::PlacementWithdrawal(_) => {
                 let w = WithdrawalFacts::of(id, &record).context("a withdrawal without a date")?;
@@ -537,7 +648,7 @@ impl Core {
             }
             CommunityBody::Delete(d) => {
                 let Some(row) = self.db.visited(&d.object)? else {
-                    return Ok(());
+                    return Ok(true);
                 };
                 let cached = cached_record(&row)?;
                 let takes_out = match PlacementFacts::of(row.id, &cached) {
@@ -560,10 +671,13 @@ impl Core {
                     "a reply of a thread this node read no placement of"
                 );
                 if let Some(parent) = facts.parent {
+                    // Under one this node listed: not under one only
+                    // another node gave.
                     let above = self
                         .db
                         .visited(&parent)?
-                        .context("the reply it answers wasn't read")?;
+                        .filter(|above| above.listed)
+                        .context("the reply it answers wasn't read from this node")?;
                     let above = ReplyFacts::of(parent, &cached_record(&above)?)
                         .context("the record it answers isn't a reply")?;
                     ensure!(
@@ -604,20 +718,24 @@ impl Core {
                     facts.carries(&text, standing)?;
                     Some(serde_json::to_string(&text)?)
                 };
-                self.db.visit_keep(&VisitedRecord {
-                    community,
-                    kind: REPLY,
-                    thread,
-                    parent: facts.parent,
-                    author: facts.author,
-                    published_ms: facts.published_ms,
-                    obj,
-                    beside: text,
-                    basis: Some(basis),
-                })?;
+                let kept = self.db.visit_keep(
+                    &VisitedRecord {
+                        community,
+                        kind: REPLY,
+                        thread,
+                        parent: facts.parent,
+                        author: facts.author,
+                        published_ms: facts.published_ms,
+                        obj,
+                        beside: text,
+                        basis: Some(basis),
+                    },
+                    visit_room(),
+                )?;
+                return Ok(kept != Kept::NoRoom);
             }
             _ => bail!("not a kind a visit keeps"),
         }
-        Ok(())
+        Ok(true)
     }
 }
