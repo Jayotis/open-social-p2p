@@ -451,9 +451,21 @@ pub(crate) struct Share {
 
 impl Share {
     /// Discussion's side of the split with files: half of what the share
-    /// has left after the community's other records (ADR 0049, 6.0d).
+    /// has left after the community's other records (ADR 0049, 6.0d). The
+    /// share is this round's, so it's what discussion gives way down to
+    /// when the community wants more than its share.
     pub(crate) fn discussion_half(&self) -> u64 {
         self.share
+            .saturating_sub(self.records.all.saturating_sub(self.discussion))
+            / 2
+    }
+
+    /// The same half of what the community may grow to, its ceiling: what
+    /// a reply that comes is given room within, and what the tombstones'
+    /// tenth is of. A share is no more than the community holds and would
+    /// fetch, so a quiet community's is all in use.
+    pub(crate) fn discussion_room(&self) -> u64 {
+        self.ceiling
             .saturating_sub(self.records.all.saturating_sub(self.discussion))
             / 2
     }

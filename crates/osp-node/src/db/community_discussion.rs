@@ -27,6 +27,13 @@
 //!   of whichever newcomer holds the most there, which is its own author
 //!   if that's who floods, and lets nothing else go.
 //!
+//! **What waits is a newcomer's.** A reply left waiting for its author's
+//! declaration, the reply above it or a voucher takes room as a
+//! newcomer's reply would, whatever basis it names, and so does a
+//! declaration that comes for it: nothing has shown yet whose they are.
+//! Once the reply is checked it's stored in that room, in the part its
+//! basis put it in.
+//!
 //! **Tips first.** A reply goes only when the node holds no reply to it
 //! ([`Discussion`]), the oldest first, in threads the owner wrote in
 //! last, and never one of the owner's own. A chain is let go from its
@@ -327,10 +334,8 @@ pub(crate) struct DiscussionRoom {
     /// The community's room for media, for the files the owner opened to
     /// keep their place in.
     pub media_room: u64,
-    /// The record waited in the pending table and is checked again: this
-    /// is the room it was given when it came. No copy goes for it now,
-    /// only discussion's own tips: what a woken record frees isn't told
-    /// to the budget until the next round, and a file let go must be.
+    /// The record waited in the pending table and is checked again: its
+    /// room was made when it was left to wait, and none is made again.
     #[serde(default)]
     pub woken: bool,
 }
@@ -376,8 +381,10 @@ pub(super) fn make_room(
     let mut gave = 0u64;
     let d = held(tx, &c)?;
     let sure = tenth(room.half);
+    // What waits counts with the newcomers' while it waits.
+    let waiting = waiting_talk(tx, &c)?;
     let copies = |need: &mut u64, freed: &mut Freed| -> Result<()> {
-        if *need > 0 && !room.woken {
+        if *need > 0 {
             let gone = release_copies_in(tx, community, *need, room.media_room, true)?;
             *need = need.saturating_sub(gone.bytes);
             if gone.count > 0 {
@@ -397,7 +404,7 @@ pub(super) fn make_room(
         copies(&mut need, &mut freed)?;
         let all = Tips { only: None, ..tips };
         gave += all.give(tx, &c, need)?;
-    } else if part == Part::Members || d.newcomers + size <= sure {
+    } else if part == Part::Members || d.newcomers + waiting + size <= sure {
         if part == Part::Members && d.newcomers > sure {
             let over = Tips {
                 only: Some(Part::Newcomers),
@@ -422,6 +429,20 @@ pub(super) fn make_room(
         freed.records.push((*community, gave));
     }
     Ok(Some(freed))
+}
+
+/// The bytes of `community`'s discussion that wait in the pending table:
+/// replies whose declaration, parent or vouchers haven't come. Until one
+/// is checked nothing shows whose it is, so it takes room as a newcomer's
+/// reply would, whatever basis it names (`make_room`'s callers).
+pub(super) fn waiting_talk(conn: &Connection, community: &str) -> Result<u64> {
+    let bytes: i64 = conn
+        .prepare_cached(
+            "SELECT COALESCE(SUM(bytes), 0) FROM community_pending
+             WHERE community = ?1 AND room IS NOT NULL",
+        )?
+        .query_row(params![community], |r| r.get(0))?;
+    Ok(bytes.max(0) as u64)
 }
 
 /// Room for a newcomer's reply once the newcomers' tenth is full: the
@@ -845,6 +866,25 @@ impl Db {
         let gone = bound_tombstones(&tx, &community.to_string(), half)?;
         tx.commit()?;
         Ok(gone)
+    }
+
+    /// Whether this node holds a reply by `author` in `community`, and so
+    /// their declaration with it.
+    pub(crate) fn discussion_heard(
+        &self,
+        community: &CommunityId,
+        author: &iroh::PublicKey,
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT 1 FROM community_replies WHERE community = ?1 AND author = ?2 LIMIT 1",
+            )?
+            .query_row(params![community.to_string(), author.to_string()], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
     }
 
     /// Whether a listed reply by `author` dated `published_ms` would find

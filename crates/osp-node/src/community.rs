@@ -3097,9 +3097,9 @@ impl Pull<'_> {
     /// Some it passes by without fetching, and the cursor moves past them
     /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
     /// minutes after this peer sent it; in discussion, one the list dates
-    /// at or before `since`, this node's horizon, any while there's no
-    /// room for another ordinary record, and a delete of a record this
-    /// node doesn't hold. Only a record with no room, in the other scopes,
+    /// at or before `since`, this node's horizon, any while discussion
+    /// has no room and none of its own to give, and a delete of a record
+    /// this node doesn't hold. Only a record with no room, in the other scopes,
     /// marks the community behind.
     async fn fetch_lacking(
         &self,
@@ -3113,7 +3113,12 @@ impl Pull<'_> {
         let discussion = scope == Scope::Discussion;
         // With no room for another ordinary record, only essential ones
         // are fetched; the rest are passed over until room comes (§4.5).
-        let full = self.core.ordinary_full(self.community);
+        // Discussion makes its own room from what it holds past its half
+        // (ADR 0049, 6.0d), and is passed by only when it couldn't.
+        let full = match discussion {
+            true => self.core.discussion_full(self.community)?,
+            false => self.core.ordinary_full(self.community),
+        };
         let now = now_ms();
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
@@ -3185,9 +3190,19 @@ impl Pull<'_> {
         if passed_over {
             db.set_behind(self.community, true)?;
         }
-        // Stable: oldest first within each.
-        lacking.sort_by_key(|r| r.kind != "delete");
-        let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
+        // Stable: deletes first, and the rest as listed. Discussion by
+        // the dates its entries give, the oldest first: with room short,
+        // each that comes takes the place of an older reply, never of a
+        // newer one (ADR 0049, 6.0d). A reply is dated no earlier than
+        // the one it answers, so that one still comes before it.
+        lacking.sort_by_key(|r| {
+            let dated = match discussion {
+                true => r.published_ms.unwrap_or(0),
+                false => 0,
+            };
+            (r.kind != "delete", dated)
+        });
+        let mut ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
         // What the list said of each, to hold what comes against.
         let hints: HashMap<ObjectId, &HeldRecord> = lacking
             .iter()
@@ -3196,6 +3211,52 @@ impl Pull<'_> {
             .collect();
         let mut held_back = HashSet::new();
         let mut missing = Vec::new();
+        // A reply waits for its author's declaration, which a node asks
+        // for once the reply has named it (6.2). So that a pull's replies
+        // by an author this node holds nothing from don't all wait at
+        // once, in room that waiting replies may not have (6.0d), the
+        // oldest of each such author is fetched first, with what it waits
+        // for. The rest then find the declaration here.
+        if discussion {
+            let mut heard: HashMap<iroh::PublicKey, bool> = HashMap::new();
+            let mut first = Vec::new();
+            for r in lacking.iter().filter(|r| r.kind == "reply") {
+                let Some(author) = r.author else { continue };
+                if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author) {
+                    if !*new.insert(db.discussion_heard(self.community, &author)?) {
+                        first.push(r.id);
+                    }
+                }
+            }
+            if !first.is_empty() {
+                if let Err(e) = self
+                    .fetch(&first, &hints, pulled, &mut held_back, &mut missing)
+                    .await
+                {
+                    return Ok((held_back, Some(e)));
+                }
+                let mut seen = HashSet::new();
+                let mut early = Vec::new();
+                for id in std::mem::take(&mut missing) {
+                    if seen.insert(id) && !db.community_has(&id)? {
+                        early.push(id);
+                    }
+                }
+                if let Err(e) = self
+                    .fetch(
+                        &early,
+                        &HashMap::new(),
+                        pulled,
+                        &mut HashSet::new(),
+                        &mut missing,
+                    )
+                    .await
+                {
+                    return Ok((held_back, Some(e)));
+                }
+                ids.retain(|id| !first.contains(id) && !early.contains(id));
+            }
+        }
         if let Err(e) = self
             .fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
             .await
@@ -3301,7 +3362,8 @@ impl Pull<'_> {
     /// first, until a record this node holds or the path's end. Then
     /// fetches the ones it lacks from that end down, so each is stored
     /// with its parent already there and only `record` waits; it's woken
-    /// when the last of them is stored. The entries' hints pass nothing
+    /// when the last of them is stored. What they wait for besides each
+    /// other is fetched after them. The entries' hints pass nothing
     /// by: context is taken whatever its date. A path not read to a held
     /// record or its end within the pull's pages isn't fetched: `record`
     /// waits on, and is tried again next round, until its 20 minutes end.
@@ -3354,8 +3416,28 @@ impl Pull<'_> {
         lacking.reverse();
         let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
         let hints: HashMap<ObjectId, &HeldRecord> = lacking.iter().map(|r| (r.id, r)).collect();
-        self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut Vec::new())
-            .await
+        let mut missing = Vec::new();
+        self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut missing)
+            .await?;
+        // What the path's records wait for besides each other (6.2): a
+        // reply's author's declaration, and the vouchers its basis names.
+        // Without them the context would wait out its 20 minutes, and
+        // `record` with it.
+        let mut seen = HashSet::new();
+        let mut wanted = Vec::new();
+        for id in missing {
+            if seen.insert(id) && id != record && !ids.contains(&id) && !db.community_has(&id)? {
+                wanted.push(id);
+            }
+        }
+        self.fetch(
+            &wanted,
+            &HashMap::new(),
+            pulled,
+            &mut HashSet::new(),
+            &mut Vec::new(),
+        )
+        .await
     }
 
     /// Asks for `ids`, a `get` at a time, until each has come or been
@@ -4405,10 +4487,34 @@ impl Node {
         self.core.db.new_community_epoch()
     }
 
-    /// Sets `community`'s horizon for discussion on this node, or takes it
-    /// away (ADR 0049, 6.0c): its pulls ask for discussion dated after it
-    /// and pass by what a list dates at or before it. Replies bring the
-    /// rule that sets it (6.2); until then only tests do.
+    /// One pull of `community` from the peer at `peer`, outside a round's
+    /// places, which are drawn at random among a node's peers: for a test
+    /// that says which node hears from which.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn pull_community_from(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+    ) -> Result<Pulled> {
+        let _one = self.core.pulling_communities.lock().await;
+        let mut pulled = Pulled::default();
+        self.core
+            .pull_community(community, peer, &mut pulled)
+            .await?;
+        Ok(pulled)
+    }
+
+    /// `community`'s horizon for discussion on this node, if it has one
+    /// (`Core::discussion_since`). For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn discussion_horizon(&self, community: &CommunityId) -> Option<i64> {
+        self.core.discussion_since(community)
+    }
+
+    /// Sets `community`'s horizon for discussion on this node in place of
+    /// the one it keeps (ADR 0049, 6.0c), or takes that setting away: its
+    /// pulls ask for discussion dated after it and pass by what a list
+    /// dates at or before it. For tests.
     #[cfg(feature = "community-fixtures")]
     pub fn set_discussion_horizon(&self, community: &CommunityId, since_ms: Option<i64>) {
         let mut horizons = self

@@ -20,7 +20,7 @@ use osp_proto::{
     placement::{self, PlacementFacts, ReceiptFacts},
     reply::{ReplyFacts, ReplyText},
     sponsorship::{self, SponsorshipFacts, SponsorshipWithdrawalFacts},
-    standing::{self, BasisCheck, IssuerBasis, LinkFacts, VoucherFacts},
+    standing::{self, BasisCheck, LinkFacts, VoucherFacts},
     writer::{self, AnswerFacts, ModeratorBasis, NominationFacts, RecognitionFacts},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -255,6 +255,7 @@ impl Db {
             return Ok(Admitted {
                 received,
                 freed: freed.records,
+                talk: freed.talk,
                 copies: freed.copies,
             });
         }
@@ -302,6 +303,7 @@ impl Db {
         Ok(Admitted {
             received,
             freed: freed.records,
+            talk: freed.talk,
             copies: freed.copies,
         })
     }
@@ -730,18 +732,32 @@ impl Db {
                 }
                 freed.copies.push(gone);
             }
-            // The community's ordinary records are asked for the room, as
-            // the round's fit asks them (`GivesRoom`).
+            // The community's records are asked for the room, as the
+            // round's fit asks them (`GivesRoom`): discussion first, which
+            // gives way to every other record (ADR 0049, 6.0d), then the
+            // ordinary records, unless only discussion is asked.
             let ordinary = OrdinaryRecords {
                 owner: a.owner.as_deref(),
                 keep_owner: a.own,
             };
             for (c, need) in &a.removals {
-                let gone = ordinary.give(&tx, &c.to_string(), *need)?.removed;
+                let talk = community_discussion::Discussion {
+                    owner: a.owner.as_deref(),
+                    half: a.halves.iter().find(|(h, _)| h == c).map_or(0, |(_, h)| *h),
+                    now,
+                };
+                let said = talk.give(&tx, &c.to_string(), *need)?.removed;
+                let mut gone = said;
+                if gone < *need && !a.only_discussion {
+                    gone += ordinary.give(&tx, &c.to_string(), *need - gone)?.removed;
+                }
                 if gone < *need {
                     return Ok((no_room, Freed::default()));
                 }
                 freed.records.push((*c, gone));
+                if said > 0 {
+                    freed.talk.push((*c, said));
+                }
             }
         }
 
@@ -761,11 +777,16 @@ impl Db {
                 let (part, frees) = community_replies::part_and_text(&tx, t)?;
                 (frees < signed.len() as u64).then(|| (part, signed.len() as u64 - frees))
             } else if evidence {
-                Some((claimed_part(&tx, &id)?, signed.len() as u64))
+                // Whatever the reply waiting for it claims (the module's
+                // "What waits is a newcomer's").
+                Some((Part::Newcomers, signed.len() as u64))
             } else {
                 None
             };
-            if let Some((part, size)) = talk {
+            // One that waited has the room it was left to wait in.
+            if let Some((part, size)) = talk
+                && !room.woken
+            {
                 let made = community_discussion::make_room(
                     &tx,
                     &community,
@@ -1712,8 +1733,33 @@ impl Waiting<'_> {
         }
         let signed = serde_json::to_string(self.obj)?;
         let bytes = signed.len() + self.beside.map_or(0, str::len);
-        // The room a record of discussion was given goes with it, so it's
-        // stored by discussion's rules when what it waits for comes.
+        // A record of discussion waits in room made for it as a
+        // newcomer's reply: nothing has shown yet whose it is (ADR 0049,
+        // 6.0d). One woken that waits again has that room already.
+        let mut freed = Freed::default();
+        if let Some(a) = admission
+            && let Some(room) = &a.discussion
+            && !room.woken
+        {
+            let made = community_discussion::make_room(
+                &tx,
+                self.community,
+                Part::Newcomers,
+                &self.record.actor.to_string(),
+                bytes as u64,
+                room,
+                a.owner.as_deref(),
+                a.own,
+                self.arrived,
+            )?;
+            match made {
+                Some(gone) => freed = gone,
+                // Dropping `tx` undoes what went.
+                None => return Ok((no_room, Freed::default())),
+            }
+        }
+        // That room goes with it, so no more is made when what it waits
+        // for comes.
         let room = admission
             .and_then(|a| {
                 a.discussion.map(|room| Parked {
@@ -1760,7 +1806,7 @@ impl Waiting<'_> {
             )?;
         }
         tx.commit()?;
-        Ok((Received::Waiting { missing }, Freed::default()))
+        Ok((Received::Waiting { missing }, freed))
     }
 }
 
@@ -1774,34 +1820,6 @@ fn awaited(conn: &Connection, id: &ObjectId) -> Result<bool> {
         )
         .optional()?
         .is_some())
-}
-
-/// The part a declaration that came as evidence is given room in: the
-/// members' if a reply waiting for it names a basis that could show a
-/// member, founding standing or two vouchers, and the newcomers' if none
-/// does. The reply's own check decides what it stands on; this only says
-/// whose room its declaration may take meanwhile.
-fn claimed_part(tx: &Transaction, id: &ObjectId) -> Result<Part> {
-    let waiting: Vec<String> = tx
-        .prepare_cached(
-            "SELECT p.signed FROM community_waits w JOIN community_pending p ON p.id = w.waiting
-             WHERE w.missing = ?1",
-        )?
-        .query_map(params![id.to_string()], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for signed in waiting {
-        let obj: SignedObject = serde_json::from_str(&signed).context("corrupt pending record")?;
-        if let Ok(Payload::Community(record)) = obj.stored_payload()
-            && let CommunityBody::Reply(r) = &record.body
-            && r.basis.as_ref().is_some_and(|b| match b {
-                IssuerBasis::Founding => true,
-                IssuerBasis::Vouchers { vouchers } => vouchers.len() >= 2,
-            })
-        {
-            return Ok(Part::Members);
-        }
-    }
-    Ok(Part::Newcomers)
 }
 
 fn has_record(conn: &Connection, id: &ObjectId) -> Result<bool> {

@@ -33,6 +33,11 @@ use crate::{
 const EMOJI_ONLY: &str = "your reply can be emoji for now: text opens once a member's node \
      has vouched for yours";
 
+/// What the owner is told at the day's limit: every node holds ten of a
+/// day's replies from one identity, or a hundred from a recognized member.
+const DAY_FULL: &str = "that's today's replies in this community: ten a day, or a hundred \
+     once you're a recognized member";
+
 impl Core {
     /// The owner answers in the thread `post` starts in `community`: the
     /// post itself, or the reply `parent`. Everything a receiving node
@@ -68,6 +73,10 @@ impl Core {
             );
             published_ms = published_ms.max(above.published_ms);
         }
+        ensure!(
+            !self.db.discussion_day_full(community, &me, published_ms)?,
+            "{DAY_FULL}"
+        );
         let basis = self.db.reply_basis(community, &me, published_ms)?;
         let standing = match &basis {
             None => Standing::Newcomer,

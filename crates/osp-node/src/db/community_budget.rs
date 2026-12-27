@@ -58,9 +58,18 @@ pub(crate) const TOMBSTONE_BYTES: u64 = 192;
 /// The room the node gave a record before checking it (ADR 0047 §4.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Admission {
-    /// Bytes of ordinary records to remove first, by community, in the
-    /// record's own transaction once it has passed every check.
+    /// Bytes of records to remove first, by community, in the record's
+    /// own transaction once it has passed every check: discussion is
+    /// asked before the ordinary records, which come before it in the
+    /// order of room (ADR 0049, 6.0d).
     pub removals: Vec<(CommunityId, u64)>,
+    /// Only discussion is asked for `removals`: an ordinary record takes
+    /// discussion's room and never another ordinary record's.
+    pub only_discussion: bool,
+    /// Discussion's half in each community of `removals`, which the
+    /// newcomers' sure tenth is reckoned from. One not given counts as
+    /// nothing: every newcomer's reply goes before a member's.
+    pub halves: Vec<(CommunityId, u64)>,
     /// Former subscriptions whose remains go first, the same way.
     pub former: Vec<CommunityId>,
     /// Bytes of copies to let go, the same way: records come before copies
@@ -78,6 +87,10 @@ pub(crate) struct Admission {
     pub owner: Option<String>,
     /// The record is the owner's own: her records aren't removed for it.
     pub own: bool,
+    /// Bytes of the record the budget didn't have when room was taken for
+    /// it, which what's removed for it makes up. The node's count of the
+    /// budget left settles by it; the store doesn't read it.
+    pub short: u64,
     /// No room at all: check it, store nothing, and say whether it passed.
     pub check_only: bool,
     /// The record is discussion's, and this is its community's room
@@ -179,6 +192,8 @@ impl GivesRoom for OrdinaryRecords<'_> {
 pub(crate) struct Admitted {
     pub received: crate::community::Received,
     pub freed: Vec<(CommunityId, u64)>,
+    /// Of `freed`, what discussion gave to a record that isn't its own.
+    pub talk: Vec<(CommunityId, u64)>,
     /// The copies let go for it.
     pub copies: Vec<LetGo>,
 }
@@ -202,6 +217,8 @@ pub(crate) struct LetGo {
 #[derive(Debug, Default)]
 pub(crate) struct Freed {
     pub records: Vec<(CommunityId, u64)>,
+    /// Of `records`, what discussion gave to a record that isn't its own.
+    pub talk: Vec<(CommunityId, u64)>,
     pub copies: Vec<LetGo>,
 }
 
