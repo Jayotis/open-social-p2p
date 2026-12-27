@@ -229,7 +229,9 @@ pub enum ClientRequest {
         post: ObjectId,
     },
     /// Takes back a placement of `post` the owner asked for that the node
-    /// hasn't signed yet. One that's signed isn't taken back here.
+    /// hasn't signed yet. Answered with `Ok` only if the node will never
+    /// sign it; if it has signed it, or is signing it as this comes, with
+    /// an error that says it's too late.
     CommunityPlaceCancel {
         community: crate::community::CommunityId,
         post: ObjectId,

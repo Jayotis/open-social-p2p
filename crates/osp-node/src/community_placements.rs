@@ -22,6 +22,13 @@
 //! when it's signed: the post isn't deleted, the community is active
 //! here, the owner is still a Writer or the sponsorship still stands.
 //!
+//! **Signed or taken back, never both.** A round and the owner's own
+//! requests come from different tasks. Asking, signing and taking back
+//! each hold `Core::placing` for their whole turn, so a round chooses the
+//! requests it signs and signs them with nothing between. A request taken
+//! back is never signed after; a cancel that comes while its request is
+//! being signed waits, and is told it's too late.
+//!
 //! **Witnessing.** Each round, after the community's lists are pulled, the
 //! node signs a receipt for each placement it could have refused: one it
 //! holds with its post, dated in the last 24 hours, whose authority is
@@ -52,6 +59,15 @@ const NO_NODE_HAS_READ: &str = "no node has read your node's list of this commun
     the last 24 hours. Your node signs the placement once one does, so that members' nodes have \
     their day to see it";
 
+#[cfg(test)]
+thread_local! {
+    /// Called on this thread by `sign_waiting` once it has chosen a
+    /// request and checked it, immediately before it signs: a test's place
+    /// to have another task act at that moment.
+    static BEFORE_SIGNING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Core {
     /// The owner asks for their `post` to be placed in `community` as a
     /// thread. Everything is checked now, so the owner is told at once
@@ -70,6 +86,7 @@ impl Core {
         community: &CommunityId,
         post: ObjectId,
     ) -> Result<Option<ObjectId>> {
+        let turn = self.placing_turn();
         let now = now_ms();
         self.placeable(&post)?;
         self.writer_ready(community)?;
@@ -78,20 +95,40 @@ impl Core {
                 .check_place(community, &self.signer.identity(), &post, now)?;
         }
         self.db.ask_placing(community, &post, now)?;
-        let signed = self.sign_waiting(community, now)?;
+        let signed = self.sign_waiting_in(&turn, community, now)?;
         Ok(signed
             .into_iter()
             .find(|(p, _)| *p == post)
             .map(|(_, id)| id))
     }
 
+    /// The turn in which the owner's placements are asked for, signed or
+    /// taken back (`Core::placing`).
+    fn placing_turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.placing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Takes back a placement of `post` the owner asked for that isn't
-    /// signed yet.
+    /// signed yet. From when this succeeds the node never signs it. One
+    /// the node has signed, or is signing as this comes, isn't taken back:
+    /// the owner is told it's too late.
     pub(crate) fn cancel_placing(&self, community: &CommunityId, post: &ObjectId) -> Result<()> {
-        ensure!(
-            self.db.forget_placing(community, post)?,
-            "no placement of that post is waiting to be signed there"
-        );
+        let _turn = self.placing_turn();
+        if !self.db.forget_placing(community, post)? {
+            let owner = self.signer.identity();
+            let signed = self
+                .db
+                .placements_of(community, post)?
+                .iter()
+                .any(|p| p.author == owner);
+            ensure!(
+                !signed,
+                "too late: your node has signed the placement of that post there"
+            );
+            anyhow::bail!("no placement of that post is waiting to be signed there");
+        }
         info!(%community, post = %post.fmt_short(), "a waiting placement was taken back");
         Ok(())
     }
@@ -145,7 +182,20 @@ impl Core {
     /// it's signed, as when it was asked for. One whose post is gone is
     /// forgotten; one the owner may not place now goes on waiting, and
     /// `placements` says why. Returns each post with its placement.
+    ///
+    /// In one turn, from reading what waits to the last signature: the
+    /// owner can't take a request back between the two.
     fn sign_waiting(&self, community: &CommunityId, now: i64) -> Result<Vec<(ObjectId, ObjectId)>> {
+        self.sign_waiting_in(&self.placing_turn(), community, now)
+    }
+
+    /// `sign_waiting`, in a turn its caller holds.
+    fn sign_waiting_in(
+        &self,
+        _turn: &std::sync::MutexGuard<'_, ()>,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<Vec<(ObjectId, ObjectId)>> {
         let mut waiting = Vec::new();
         for post in self.db.placing_asked(community)? {
             match self.placeable(&post) {
@@ -176,6 +226,12 @@ impl Core {
                     continue;
                 }
             };
+            #[cfg(test)]
+            BEFORE_SIGNING.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook()
+                }
+            });
             match self.sign_placement(community, post, &signed, media, placing) {
                 Ok(id) => {
                     self.db.forget_placing(community, &post)?;
@@ -705,6 +761,89 @@ mod tests {
         core.unsubscribe(&c).await.unwrap();
         assert_eq!(core.db.placing_asked(&c).unwrap(), Vec::new());
         assert!(!core.db.list_served_since(&c, 0).unwrap());
+        kim.shutdown().await.unwrap();
+    }
+
+    /// Kim asks for two posts to be placed, and a node reads her list.
+    /// She takes the first back before her node's round: it's never
+    /// signed, in that round or after. Her cancel of the second comes
+    /// from another task at the worst moment, when the round has chosen
+    /// the request and checked it and is about to sign. It doesn't return
+    /// while the round holds its turn. The round signs, and then the
+    /// cancel is told it's too late. Before the turn was held, that cancel
+    /// returned success and the placement was signed all the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_is_signed_or_taken_back_and_never_both() {
+        use std::{sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(616);
+        let mut config = Config::local_test("Kim");
+        config.endpoints.enabled = true;
+        Node::init(dir.path(), &config).unwrap();
+        let kim = spawn(dir.path(), &net).await;
+        let me = kim.identity();
+        let c = founded(
+            &kim,
+            &SecretKey::generate(),
+            "Gardeners",
+            vec![me],
+            vec![me],
+        )
+        .await;
+        let weeds = posted(&kim, "Weeds").await;
+        let tomatoes = posted(&kim, "Tomatoes").await;
+        assert_eq!(kim.core.place(&c, weeds).unwrap(), None);
+        assert_eq!(kim.core.place(&c, tomatoes).unwrap(), None);
+        list_is_read(&kim, c, Scope::Content);
+        kim.core.cancel_placing(&c, &weeds).unwrap();
+
+        // Her cancel of the second, from another thread, as the round is
+        // about to sign: the thread says when it's about to ask, and what
+        // it was told.
+        let (started, starts) = mpsc::channel();
+        let (answered, answers) = mpsc::channel::<Result<(), String>>();
+        let answers = std::sync::Arc::new(std::sync::Mutex::new(answers));
+        let (core, waits) = (kim.core.clone(), answers.clone());
+        let mut asked = false;
+        BEFORE_SIGNING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(!asked, "one request is left to sign");
+                asked = true;
+                let (core, started, answered) = (core.clone(), started.clone(), answered.clone());
+                std::thread::spawn(move || {
+                    started.send(()).unwrap();
+                    let told = core.cancel_placing(&c, &tomatoes);
+                    answered.send(told.map_err(|e| format!("{e:#}"))).unwrap();
+                });
+                starts.recv().unwrap();
+                // It has no answer while the round holds its turn.
+                let early = waits
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(100));
+                assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+            }))
+        });
+        kim.core.placements_round(&c).unwrap();
+        BEFORE_SIGNING.with(|hook| *hook.borrow_mut() = None);
+
+        let told = answers.lock().unwrap().recv().unwrap();
+        assert!(
+            told.as_ref().is_err_and(|e| e.contains("too late")),
+            "{told:?}"
+        );
+        let (held, why) = stands(&kim, &c, &tomatoes);
+        assert!(held.len() == 1 && why.is_none(), "{held:?} {why:?}");
+        // Asked again once it's signed: too late, as before.
+        let err = kim.core.cancel_placing(&c, &tomatoes).unwrap_err();
+        assert!(format!("{err:#}").contains("too late"), "{err:#}");
+
+        // The one taken back in time was never signed, and isn't later.
+        kim.core.placements_round(&c).unwrap();
+        assert_eq!(stands(&kim, &c, &weeds), (Vec::new(), None));
+        let err = kim.core.cancel_placing(&c, &weeds).unwrap_err();
+        assert!(format!("{err:#}").contains("no placement of that post is waiting"));
         kim.shutdown().await.unwrap();
     }
 
