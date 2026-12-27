@@ -50,8 +50,9 @@
 //! heard. One is only ever made from a delete this node checked the
 //! signature of, and applies only to a record by the identity that signed
 //! it: what a peer's list says of a delete makes none. They have no end
-//! date, and are bounded by a tenth of discussion's half, newcomers'
-//! inside a tenth of that, the oldest going first.
+//! date, and are bounded by a tenth of discussion's half, the oldest
+//! going first. The newcomers' are bounded by a tenth of that, by
+//! itself: they don't use room the members' leave free.
 
 use anyhow::{Result, bail};
 use osp_proto::{
@@ -734,30 +735,38 @@ pub(super) fn disentomb(conn: &Connection, target: &str, author: &str) -> Result
     Ok(())
 }
 
-/// Removes `community`'s tombstones past their room, a tenth of `half`:
-/// newcomers' past a tenth of that first, then the oldest of any.
+/// Removes `community`'s tombstones past their room, the oldest first.
+/// Two limits, each kept by itself (6.0g):
+///
+/// - the newcomers' have a tenth of the tombstones' room and no more,
+///   whether or not the rest of it is in use: identities are free, and
+///   any of them can sign deletes of replies nobody holds;
+/// - all of them together have a tenth of `half`.
 fn bound_tombstones(tx: &Transaction, community: &str, half: u64) -> Result<usize> {
     let room = tenth(half) / TOMBSTONE_BYTES;
     let d = held(tx, community)?;
-    let over = (d.tombstones + d.tombstones_newcomers).saturating_sub(room);
-    if over == 0 {
-        return Ok(0);
+    let newcomers_over = d.tombstones_newcomers.saturating_sub(tenth(room));
+    let mut gone = 0;
+    if newcomers_over > 0 {
+        gone += tx
+            .prepare_cached(
+                "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
+                     SELECT target, actor FROM community_reply_tombstones
+                     WHERE community = ?1 AND newcomer ORDER BY made_ms, target LIMIT ?2)",
+            )?
+            .execute(params![community, newcomers_over as i64])?;
     }
-    let newcomers_over = d.tombstones_newcomers.saturating_sub(room / 10).min(over);
-    let mut gone = tx
-        .prepare_cached(
-            "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
-                 SELECT target, actor FROM community_reply_tombstones
-                 WHERE community = ?1 AND newcomer ORDER BY made_ms, target LIMIT ?2)",
-        )?
-        .execute(params![community, newcomers_over as i64])?;
-    gone += tx
-        .prepare_cached(
-            "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
-                 SELECT target, actor FROM community_reply_tombstones
-                 WHERE community = ?1 ORDER BY made_ms, target LIMIT ?2)",
-        )?
-        .execute(params![community, (over - newcomers_over) as i64])?;
+    let left = d.tombstones + d.tombstones_newcomers - newcomers_over;
+    let over = left.saturating_sub(room);
+    if over > 0 {
+        gone += tx
+            .prepare_cached(
+                "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
+                     SELECT target, actor FROM community_reply_tombstones
+                     WHERE community = ?1 ORDER BY made_ms, target LIMIT ?2)",
+            )?
+            .execute(params![community, over as i64])?;
+    }
     Ok(gone)
 }
 
@@ -933,9 +942,14 @@ impl Db {
     /// record to hold the signer against. So the tombstone is under the
     /// signer's identity and applies only to a record that identity
     /// wrote. Mallory's delete of Kim's reply makes a tombstone that
-    /// never matches anything. False if the record it deletes is here or
-    /// waited for, which the checking path handles, or the community
-    /// isn't subscribed to.
+    /// never matches anything.
+    ///
+    /// False if the record it deletes is here, stored or in the pending
+    /// table, where the checking path takes its delete; or the community
+    /// isn't subscribed to. A record that waits for the one it deletes
+    /// doesn't make it false: a newer reply under it, fetched from the
+    /// page that listed the delete, waits for it, and the reply may then
+    /// come from a peer that hasn't heard, with its text.
     pub(crate) fn entomb_unheld(
         &self,
         delete: &SignedObject,
@@ -954,8 +968,7 @@ impl Db {
         let here: bool = tx
             .query_row(
                 "SELECT 1 FROM community_records WHERE id = ?1
-                 UNION ALL SELECT 1 FROM community_pending WHERE id = ?1
-                 UNION ALL SELECT 1 FROM community_waits WHERE missing = ?1 LIMIT 1",
+                 UNION ALL SELECT 1 FROM community_pending WHERE id = ?1 LIMIT 1",
                 params![t],
                 |_| Ok(()),
             )
@@ -1401,6 +1414,20 @@ mod tests {
         }
     }
 
+    /// The tombstones a node keeps, the oldest first: the reply each is
+    /// of, and whether it's a newcomer's.
+    fn tombstones(db: &Db) -> Vec<(String, bool)> {
+        let conn = db.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT target, newcomer FROM community_reply_tombstones
+                 ORDER BY made_ms, target",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
     /// 6.0g, change 10: tombstones, and the rule they keep: only a delete
     /// this node checked keeps a reply's text out, and only its author's.
     ///
@@ -1416,8 +1443,9 @@ mod tests {
     /// whose signature doesn't hold makes nothing.
     ///
     /// A reply its author took back leaves a tombstone when the node lets
-    /// it go for room. Past their room, a tenth of discussion's half, the
-    /// newcomers' go before the members', and of each the oldest first.
+    /// it go for room. The newcomers' are kept inside a tenth of the
+    /// tombstones' room, whether or not the rest of it is free. Past the
+    /// whole room, a tenth of discussion's half, the oldest go first.
     #[test]
     fn a_tombstone_keeps_text_out_only_under_the_identity_that_signed_the_delete() {
         let t = talk();
@@ -1428,17 +1456,6 @@ mod tests {
         let his = say(jo, &t, None, &jo_s, founding(), "Aren't they", at(2));
         let gone = take_back(kim, &t, &hers, at(3));
         let forged = take_back(&t.w.mallory, &t, &his, at(3));
-        let tombstones = |db: &Db| -> Vec<(String, bool)> {
-            let conn = db.conn();
-            let mut stmt = conn
-                .prepare(
-                    "SELECT target, newcomer FROM community_reply_tombstones
-                     ORDER BY made_ms, target",
-                )
-                .unwrap();
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-            rows.collect::<rusqlite::Result<_>>().unwrap()
-        };
         let verify = |o: &SignedObject| o.verify();
 
         let unsigned =
@@ -1495,15 +1512,110 @@ mod tests {
             assert!(db.entomb_unheld(&unsaid, later + n as i64, verify).unwrap());
         }
         assert_eq!(tombstones(&db).len(), 4);
-        // Room for 20: nothing goes. For 2: the newcomers' go, the
-        // oldest first, and Kim's stays. For none: all go.
+        // Room for 30, so for three of newcomers': nothing goes. For 20,
+        // so for two of theirs: the oldest of the newcomers' goes, with
+        // 16 places free. For 2, so for none of theirs: Jimmy's go and
+        // Kim's stays. For none: hers too.
         let half = |n: u64| n * TOMBSTONE_BYTES * 10;
-        assert_eq!(db.discussion_round(&c, half(20)).unwrap(), 0);
-        assert_eq!(db.discussion_round(&c, half(2)).unwrap(), 2);
+        assert_eq!(db.discussion_round(&c, half(30)).unwrap(), 0);
+        assert_eq!(db.discussion_round(&c, half(20)).unwrap(), 1);
         let left = tombstones(&db);
-        assert_eq!(left.len(), 2);
-        assert!(left.contains(&(hers.0.id().to_string(), false)));
-        assert_eq!(db.discussion_round(&c, 0).unwrap(), 2);
+        assert_eq!(left.len(), 3);
+        assert!(!left.contains(&(his.0.id().to_string(), true)));
+        assert_eq!(db.discussion_round(&c, half(2)).unwrap(), 2);
+        assert_eq!(tombstones(&db), vec![(hers.0.id().to_string(), false)]);
+        assert_eq!(db.discussion_round(&c, 0).unwrap(), 1);
         db.discussion_bytes(&c).unwrap();
+    }
+
+    /// The tombstones' two limits, each kept by itself (6.0g, made exact
+    /// on review). Jimmy, a newcomer, and Kim, a member, each took back
+    /// three replies this node never held. The newcomers' are kept to a
+    /// tenth of the tombstones' room though the rest of it is free, and
+    /// the members' don't give way to them. Past the whole room the
+    /// oldest go first.
+    #[test]
+    fn newcomers_tombstones_keep_to_their_tenth_with_room_free() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jimmy) = (t.w.c, &t.w.kim, &t.w.jimmy);
+        let [kim_s, jimmy_s] = [kim, jimmy].map(|k| declare(k, &t, at(1)));
+        let verify = |o: &SignedObject| o.verify();
+        // A tombstone for a reply never held is a member's if its signer
+        // is a recognized member here now: as a round last found it.
+        db.refresh_standing(&c, at(3)).unwrap();
+        // In the order made: Jimmy's, Kim's, Jimmy's, Kim's, and again.
+        let mut made = Vec::new();
+        for n in 1..=3 {
+            for (by, declared, basis, newcomer) in [
+                (jimmy, &jimmy_s, None, true),
+                (kim, &kim_s, founding(), false),
+            ] {
+                let said = say(by, &t, None, declared, basis, &"🌱".repeat(n), at(2));
+                let unsaid = take_back(by, &t, &said, at(3));
+                let now = at(3) + made.len() as i64;
+                assert!(db.entomb_unheld(&unsaid, now, verify).unwrap());
+                made.push((said.0.id().to_string(), newcomer));
+            }
+        }
+        assert_eq!(tombstones(&db), made);
+
+        // Room for 30, so for three of newcomers': nothing goes.
+        let half = |n: u64| n * TOMBSTONE_BYTES * 10;
+        assert_eq!(db.discussion_round(&c, half(30)).unwrap(), 0);
+        // Room for 20, so for two of newcomers': Jimmy's oldest goes,
+        // with 14 places free.
+        assert_eq!(db.discussion_round(&c, half(20)).unwrap(), 1);
+        made.remove(0);
+        assert_eq!(tombstones(&db), made);
+        // Room for 4, so for none of newcomers': Jimmy's other two go,
+        // and Kim's three fit.
+        assert_eq!(db.discussion_round(&c, half(4)).unwrap(), 2);
+        made.retain(|(_, newcomer)| !newcomer);
+        assert_eq!(tombstones(&db), made);
+        // Room for 2: the oldest of hers goes.
+        assert_eq!(db.discussion_round(&c, half(2)).unwrap(), 1);
+        assert_eq!(tombstones(&db), made[1..]);
+        db.discussion_bytes(&c).unwrap();
+    }
+
+    /// A delete listed beside a reply under what it deletes (6.2,
+    /// corrected on review). Jo's answer to Kim's reply is here first and
+    /// waits for it. Kim's signed delete still makes a tombstone: a
+    /// record that waits for her reply isn't her reply. When the reply
+    /// comes with its text, from a peer that hasn't heard, the record is
+    /// kept and the text never, and Jo's answer has its place.
+    #[test]
+    fn a_tombstone_is_kept_while_a_reply_waits_for_what_it_deletes() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (kim, jo) = (&t.w.kim, &t.w.jo);
+        let [kim_s, jo_s] = [kim, jo].map(|k| declare(k, &t, at(1)));
+        let hers = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
+        let answer = say(jo, &t, Some(&hers), &jo_s, founding(), "Aren't they", at(2));
+        let gone = take_back(kim, &t, &hers, at(3));
+        let verify = |o: &SignedObject| o.verify();
+        let text = |said: &Said| {
+            db.community_text_beside(&said.0.id())
+                .unwrap()
+                .map(|t| t.text)
+        };
+
+        assert!(matches!(
+            hear_with(&db, &answer, &jo_s, at(3)).unwrap(),
+            Received::Waiting { .. }
+        ));
+        assert!(db.entomb_unheld(&gone, at(3), verify).unwrap());
+        assert!(matches!(
+            hear_with(&db, &hers, &kim_s, at(3) + 1).unwrap(),
+            Received::Stored { .. }
+        ));
+        assert_eq!(text(&hers), None);
+        assert!(held(&db, &answer.0));
+        assert_eq!(text(&answer).as_deref(), Some("Aren't they"));
+        // With the reply here its delete goes through the checking path,
+        // not this one.
+        assert!(!db.entomb_unheld(&gone, at(3) + 2, verify).unwrap());
+        db.discussion_bytes(&t.w.c).unwrap();
     }
 }
