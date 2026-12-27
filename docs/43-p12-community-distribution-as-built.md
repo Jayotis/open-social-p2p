@@ -790,7 +790,7 @@ An earlier sign fits it: in a small simulated community on 2026-12-17 ([#522](ht
 
 **To settle with 6.1:** whether a placement should wait until a peer has taken the node's introduction, so that its 24 hours don't begin before anyone can hear of it.
 
-**Investigated with 6.1's draft on 2026-12-26,** and for the maintainer to decide ([ADR 0049](decisions/0049-community-threads-and-replies.md#open-when-a-placement-is-signed)). An accepted introduction isn't a sign that anyone pulls, so it's the wrong thing to wait for. What's recommended instead: the author's node signs the placement once some node has read the community's list of posts from it in the last 24 hours. Until that's decided a placement is signed at once.
+**Settled with 6.1's draft on 2026-12-26** ([ADR 0049](decisions/0049-community-threads-and-replies.md#decided-when-a-placement-is-signed)). An accepted introduction isn't a sign that anyone pulls, so it's the wrong thing to wait for. Instead the author's node holds the placement, unsigned, until some node has read the community's list of posts from it in the last 24 hours, and signs it then. So a placement by someone not yet heard waits, where it would have failed after a day. Alone in a community, Alice's request waits too, for a peer's membership list as well as for a reader.
 
 ### Discovery isn't read from a node built before discussion (2026-12-25, to resolve before the discovery scope gains records)
 
