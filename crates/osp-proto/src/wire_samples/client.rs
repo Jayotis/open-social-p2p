@@ -321,6 +321,7 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         check: None,
         contacts: Vec::new(),
         short_of_nodes: None,
+        discussion: None,
     }
 }
 
@@ -499,6 +500,32 @@ fn requests() -> Vec<Sample> {
         sent(
             "App CommunityWithdraw",
             &Q::CommunityWithdraw {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityVisit",
+            &Q::CommunityVisit {
+                community: c,
+                from: endpoint(14),
+            },
+        ),
+        sent(
+            "App CommunityVisitThread",
+            &Q::CommunityVisitThread {
+                community: c,
+                post: id(49),
+                from: endpoint(14),
+            },
+        ),
+        sent(
+            "App CommunityVisitForget",
+            &Q::CommunityVisitForget { community: c },
+        ),
+        sent(
+            "App CommunityThreadOpen",
+            &Q::CommunityThreadOpen {
                 community: c,
                 post: id(49),
             },
@@ -1002,6 +1029,90 @@ fn answers() -> Vec<Sample> {
                 }),
                 ..subscription(SubscriptionState::Active, None)
             }),
+        ),
+        sent(
+            "App answer Subscription, what it keeps of the discussion",
+            &A::Subscription(CommunitySubscription {
+                discussion: Some(crate::rpc::DiscussionKept {
+                    since_ms: Some(1_764_633_600_000),
+                    no_longer_fits: false,
+                }),
+                ..subscription(SubscriptionState::Active, None)
+            }),
+        ),
+        sent(
+            "App answer Subscription, the whole discussion no longer fits",
+            &A::Subscription(CommunitySubscription {
+                discussion: Some(crate::rpc::DiscussionKept {
+                    since_ms: Some(1_764_633_600_000),
+                    no_longer_fits: true,
+                }),
+                ..subscription(SubscriptionState::Active, None)
+            }),
+        ),
+        sent(
+            "App answer CommunityThread, earlier replies not kept",
+            &A::CommunityThread {
+                replies: Vec::new(),
+                reading: crate::rpc::ThreadReading {
+                    since_ms: Some(1_764_633_600_000),
+                    part_unkept: true,
+                    opened_ms: None,
+                    more: false,
+                },
+            },
+        ),
+        sent(
+            "App answer CommunityVisited",
+            &A::CommunityVisited {
+                name: Some("Gardeners".into()),
+                threads: vec![crate::rpc::VisitedThread {
+                    post: id(49),
+                    placement: id(52),
+                    author: kim,
+                    published_ms: 1_767_225_600_000,
+                    content: "Tomatoes are in".into(),
+                    files: 0,
+                }],
+                more: false,
+            },
+        ),
+        sent(
+            "App answer CommunityVisitedThread",
+            &A::CommunityVisitedThread {
+                replies: vec![
+                    crate::rpc::VisitedReply {
+                        reply: id(53),
+                        parent: None,
+                        author: kim,
+                        published_ms: 1_767_225_600_000,
+                        basis: crate::rpc::VisitedBasis::Founding,
+                        text: Some("Lovely".into()),
+                    },
+                    crate::rpc::VisitedReply {
+                        reply: id(54),
+                        parent: Some(id(53)),
+                        author: kim,
+                        published_ms: 1_767_225_600_000,
+                        basis: crate::rpc::VisitedBasis::Unchecked,
+                        text: None,
+                    },
+                ],
+                more: true,
+            },
+        ),
+        sent(
+            "App answer CommunityThreadOpened",
+            &A::CommunityThreadOpened {
+                stored: 100,
+                not_kept: 0,
+                reading: crate::rpc::ThreadReading {
+                    since_ms: Some(1_764_633_600_000),
+                    part_unkept: true,
+                    opened_ms: Some(1_767_225_600_000),
+                    more: true,
+                },
+            },
         ),
         sent(
             "App answer CommunityCheck",

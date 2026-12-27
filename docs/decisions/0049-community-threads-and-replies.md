@@ -1090,6 +1090,87 @@ With real nodes on the simulated network, everything asked through the app's req
 | Alice deletes her post from her profile and her node goes off. Sam's node, a newcomer's, carries her delete in under a key of its own, written once. Kim's and Jimmy's nodes drop the post and keep the thread; a reply under it is taken. Jo's node joins two days later, takes the placement with the delete and never the post, and is then offered the post by Lee's node, which hasn't heard: nothing comes back. Bob's node hears only Lee's and shows the post, until one pull from Kim's | `community_post_deleted.rs` |
 | Alice takes her post out; three nodes drop it and keep the thread; Jo's node joins a day later and takes the placement with its withdrawal. She puts it back: two placements, one thread, the same replies on four nodes. She closes the thread; Kim, a member, can't; Kim's reply taken before her node heard goes when it hears, and Alice's node never takes it. She reopens it, and Kim's next reply is on all four | `community_post_withdrawn.rs` |
 
+### 6.4: reading (2026-12-27)
+
+**Built as a draft** (#636), not reviewed. Opening an older thread a page at a time, the half of discussion's room that older threads keep to, what the owner is told about what her node keeps (6.0h), and a visitor's reading with its private cache. One decision is [brought to the maintainer](#decision-brought-to-the-maintainer-what-a-visitors-node-checks): what a visitor's node checks. No simulation was run.
+
+**What a node does now.**
+
+- **Jo is told what his node keeps.** His subscription says "keeps replies since 27 November". A thread that began before that date, or one his node let a reply of go for room, says "Earlier replies aren't kept on this node", with the way to fetch them. Nothing says a thread is complete, and nothing here says "behind".
+- **Jo opens an older thread** (`osp community open`). His node asks a peer for the thread's list, whatever the replies' dates, and fetches the first page of it: at most 100 records, each checked as any reply is and taken only if there's room for it. Asking again brings the next page. The questions go from the viewing endpoint his node uses for what he opens from that peer, not from the one its automatic pulls use.
+- **What he opened keeps to its half.** Replies older than his node's horizon, in threads he opened, hold at most half of discussion's side of the room once room is wanted. Past that, the thread he opened least lately loses its oldest tips first.
+- **A founder's node whose discussion no longer fits says so:** "This node keeps the community's discussion for others, and it no longer fits".
+- **Lee, who isn't subscribed, reads Gardeners** (`osp community visit --from <a node that carries it>`). His node reads the founding record, the list of posts, and the replies of a thread he asks for, 100 at a time, from the node he named. It asks from a viewing endpoint made for that visit. What it reads goes to a cache of its own, apart from every community's store. It subscribes to nothing, tells that node nothing about itself, and serves none of what it read to anyone. `osp community unvisit` forgets it; a day does too.
+
+**Where it is.** What a node keeps about a thread its owner opened, and the room rule: `osp-node/src/db/community_reading.rs`, with the changes it needed in `db/community_discussion.rs` (making room, and which tips go first). Asking for a page: `osp-node/src/community_reading.rs`, over `Pull::thread_page` in `community.rs`. The visitor: `osp-node/src/community_visit.rs` and its cache in `db/visits.rs`. The requests `CommunityThreadOpen`, `CommunityVisit`, `CommunityVisitThread` and `CommunityVisitForget`; `reading` in the answer to `CommunityThread`; `discussion` in a subscription's answer. The commands are in builds with fixtures only, as `place` and `reply` are.
+
+#### Decision brought to the maintainer: what a visitor's node checks
+
+6.4 says a visitor reads the content and discussion scopes "and nothing else". Whether a placement or a reply counts in a community is decided from the other three: administration, moderation and membership. A visitor's node that reads only content and discussion can't decide it.
+
+**Built:** Lee's node checks everything a record shows by itself, and says plainly that it didn't check standing.
+
+- Checked: the founding record is the one the community's ID names. Every record's signature, and that it's of this community. A placement's post is the post it names, signed by the placement's author. A reply sits under a reply his node read, in the same thread, dated no earlier than the one it answers. A reply's text is the text its record commits to. A reply that names no standing carries emoji only. A reply that claims a founder's standing is by one of the founding record's members. A post or reply is taken out only by its author's signed delete or withdrawal, or by the post's own signed delete carried in.
+- Not checked: whether a placement's author had the right to place, and whether it was confirmed by two receipts. Whether the vouchers a reply names hold. Whether the thread was closed. The day's limits. For these Lee's node has the word of the node he named, and an honest node lists only what it took itself.
+- What Lee is shown: each reply as "emoji", "founding member" or "standing not checked", and one line above the posts: "as one node holds it. Your node checked who signed each post, and not their standing there."
+
+**What a lying node can do to a visitor.** Show him signed posts and replies the community's nodes never took, for example a reply by an identity Mallory made, with vouchers that prove nothing. Leave records out. Keep showing a post after its author deleted it, as a node that hasn't heard does. It can't put words in anyone's mouth, change a text, or pass a reply off as a founder's. It costs Mallory a node that Lee chooses to read from, and what she gains is that one visitor sees what she wrote under her own keys.
+
+**Alternative:** Lee's node also reads administration, moderation and membership into a private second store and checks standing as a subscriber's node does. Then a visitor is shown only what the community would show. It reads three scopes 6.4 says a visitor doesn't read, which is why it's brought here and not built. It is larger: the checking path writes to the community's tables, and a second copy of it for a cache is a second place for every later rule. It also costs a first visit the whole of the community's membership history, where today it costs one record and a page.
+
+**Recommended:** keep what's built for the prototype. A visitor looks before subscribing, and subscribing is how he gets the checked view. If visiting becomes a way people read communities day to day, the alternative is the next step.
+
+#### Departures from 6.4 as written
+
+1. **A visitor's node asks for one record outside the two scopes: the founding record,** by `get`. Without it the node can't tell that the community's ID names anything, or who its founders are. It lists nothing of the administration scope.
+2. **A visitor's node doesn't ask `path`.** It takes a reply only under one it has read, and a thread's list gives parents before their replies.
+3. **Nothing was added on the serving side.** 6.4 says the viewing endpoint "answers `ids`, `get`, `path` and `thread` for the content and discussion scopes … and nothing else". A serving node can't tell a visitor from a subscriber: both ask from viewing endpoints, as [6.1 found](#readings-where-61-left-the-how-to-the-code). It answers what it answers any asker and keeps nothing of who asked. "Nothing else" is what the visitor's node asks, not what the other node would refuse.
+4. **A page is of the list, not of what's taken.** 6.4 says the node "takes the first 100 records if there's room". The node reads the peer's list of the thread to the first page that names a record it lacks, and fetches that page. Each record is taken if there's room for it, and the owner is told how many weren't.
+5. **No preference for a founder's node** when choosing whom to ask. The node asks the peer whose list it is reading, then those that answered it most lately, three at most.
+
+#### Readings, where 6.4 left the how to the code
+
+- **What "counts as opened".** A reply dated at or before the node's horizon, in a thread the owner has opened, decided as it's stored. It's there only because she asked, by the page or as the context of a newer reply. The mark stays while the reply is held. A reply taken before she opened the thread isn't marked afterwards, and a founder's node, which has no horizon, marks none.
+- **Their half is half of discussion's half.** While room is free they may hold more, as every part may. When any other record wants room, what's past their half goes first: the thread opened least lately, its oldest tips, never the owner's own replies.
+- **One more opened reply that doesn't fit inside their half takes only the place of another opened thread's reply.** It never lets go of talk since the horizon, or of a copy of a file. If no other opened thread has a tip to give, it isn't taken, and the owner is told it wasn't kept.
+- **Which tips go first, otherwise:** those in threads the owner neither opened nor wrote in, then the rest. 6.2 built "wrote in"; this adds "opened".
+- **"Earlier replies aren't kept on this node" is said** when the thread's first placement is dated at or before the horizon, or the node let a reply of it go for room. It stops being said when the node has read one peer's list of the thread from its start to its end and holds everything that list named, and starts again if a reply of the thread goes for room. That isn't "complete": it's that the node knows of nothing it lacks.
+- **One request of the owner's is one page.** At most three peers are asked, ten pages of a list are read past records the node holds, and the whole takes at most 60 seconds (provisional). The node fetches nothing of an older thread on its own account.
+- **An opened page skips two of a pull's rules:** the horizon, and not asking again for a record that waited out its time. The day's limits and every check stay.
+- **A thread can be opened only where the node holds a placement of the post,** and only while its subscription is active.
+- **A visitor names the node to read from,** by its media endpoint, as a subscriber's first contact is given. The node finds nobody for him.
+- **The cache** keeps a community for 24 hours from the first read and holds 32 MiB in all, the community read longest ago going first (both provisional). Its tables aren't the community's: nothing that serves, counts work or checks standing reads them.
+- **A record a visitor saw taken out stays out** while the cache lasts, whatever node he reads from next.
+- **Files aren't fetched for a visitor.** He's told how many a post has.
+- **A node that subscribes to a community doesn't visit it:** "this node subscribes to that community".
+- **Joining order and no pushes** needed nothing new: the order is `Scope::SYNC_ORDER` since 6.0f, and a reply spreads by pulls.
+
+#### What isn't built
+
+- The app (6.6). What it needs is in the node's answers.
+- Checking standing for a visitor (the decision above).
+- A visitor's files, and finding a node to visit without being given one.
+- The measured run (6.5). No simulation was run for this PR.
+
+#### Limits 6.4 leaves
+
+- **A visitor sees a community as one node holds it,** with standing unchecked (the decision above).
+- **A viewing endpoint isn't anonymity.** The relay sees the node's IP address and which node it asks. A peer that Jo's node also pulls from can link the endpoint that opens a thread to the one that pulls by when they ask.
+- **A reply that came as context before its thread was opened isn't counted as opened,** though it's older than the horizon. It goes as any tip does.
+- **Where no peer holds the older part of a thread, opening it brings nothing,** and the thread goes on saying that earlier replies aren't kept here. A founder's node that's out of room is that case.
+
+#### Tests
+
+In the store (`db/community_reading.rs`): an older reply counts as opened only in a thread the owner opened, and a founder's node marks none; opened replies keep to their half, and the thread opened least lately gives first, never today's talk; part of a thread is unkept until a peer's list of it is read whole, and again after a reply goes for room; a reply counts as opened from the horizon back once the thread is opened. In `db/visits.rs`: a visitor's cache is kept apart from the community's tables, and what was taken out stays out; the cache read longest ago goes first, and never the one being read.
+
+With real nodes on the simulated network, everything asked through the app's requests:
+
+| What | Where |
+| --- | --- |
+| Alice's thread holds 120 replies older than Jo's node keeps. Jo is told since when his node keeps replies and that earlier ones aren't kept, and never "behind". He opens the thread: 100 come, and he's told there are more. He reads on: 20 come, and the line about earlier replies goes. The pages were asked from an endpoint that is neither one of his node's own nor the one its pulls use. Alice's node kept nothing of it. Opening again brings nothing. A post with no placement is refused | `community_thread_opened.rs` |
+| Lee visits Gardeners through a node that records every request it's sent. He sees Alice's post and the four replies under it, a deleted one without its text. That node was asked `get`, `ids` and `thread` only, from endpoints that aren't Lee's own. Alice's node's tables and Lee's community tables are as they were; Lee has no subscription and answers `ids` and `get` for Gardeners with nothing. A lying node adds a reply that claims a founder's standing, a text reply with no standing, and a text that isn't the one committed to: none is shown. It adds a text reply that names vouchers: shown as "standing not checked". After Alice withdraws the post, Lee doesn't see it again, even from Kim's node, which hasn't heard. A subscriber is refused a visit. After forgetting, a thread can't be read before the list | `community_visitor.rs` |
+| An endpoint Iris's node never saw asks it 100 times for what a visitor's node asks, a thread and a path among them: it lists nobody and keeps nothing of the asker (mark 8) | `community_asker_endpoints.rs` |
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -1107,6 +1188,7 @@ With real nodes on the simulated network, everything asked through the app's req
 - **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing.
 - **A newcomer author's deleted post can come back on a node that never held its placement,** if tombstones made with free identities push its own out of the newcomers' tenth ([6.3 as built](#limits-63-leaves)). A member's post, and any node that holds the placement, aren't exposed to it.
 - **A node that has heard nothing of a delete shows the post a peer brings it,** until any peer brings the delete, and a node paused for room forgets what it had checked ([6.3 as built](#what-the-maintainer-asked-to-be-looked-at)). The second is assigned to stage 12.2 with the tombstones' limit above, to be closed before any public release.
+- **A visitor sees a community as the one node he reads from holds it.** His node checks who signed each record and what each carries, and not the authors' standing, which it says ([6.4 as built](#decision-brought-to-the-maintainer-what-a-visitors-node-checks)). A lying node can show him signed replies the community never took, or leave records out. It can't change anyone's words.
 - **A node whose clock runs more than 10 minutes ahead has its replies passed by** until its clock is right.
 - **No node is promised the whole discussion,** and no reply is promised a place on every node (decision 36).
 

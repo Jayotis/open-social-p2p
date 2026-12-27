@@ -34,6 +34,7 @@ use super::{
     },
     community_discussion::{self, DiscussionRoom, Parked, Part},
     community_placements::{self, Keeping, Taking},
+    community_reading,
     community_replies::{self, Checked},
     community_sponsorship, community_standing, community_threads, community_walk,
 };
@@ -813,6 +814,22 @@ impl Db {
         }
 
         let signed = serde_json::to_string(obj)?;
+        // A reply older than this node keeps, in a thread its owner
+        // opened: it counts as opened, in room and for as long as it's
+        // held (ADR 0049, 6.4).
+        let older = match (&reply, &replied) {
+            (Some(r), Some(_))
+                if community_reading::counts_as_opened(
+                    &tx,
+                    &community.to_string(),
+                    &r.thread.to_string(),
+                    r.published_ms,
+                )? =>
+            {
+                Some(r.thread.to_string())
+            }
+            _ => None,
+        };
         // Discussion makes its own room, by its own rules, once the record
         // has passed its checks (ADR 0049, 6.0d): a reply by the part its
         // basis put it in, a declaration by what the reply waiting for it
@@ -847,6 +864,7 @@ impl Db {
                     room,
                     a.owner.as_deref(),
                     a.own,
+                    older.as_deref(),
                     now,
                 )?;
                 match made {
@@ -892,7 +910,14 @@ impl Db {
             community_placements::stored_placement(&tx, p, post.as_deref(), shown)?;
         }
         if let (Some(r), Some((standing, text))) = (&reply, &replied) {
-            community_replies::stored(&tx, r, *standing, text.as_ref(), signed.len())?;
+            community_replies::stored(
+                &tx,
+                r,
+                *standing,
+                text.as_ref(),
+                signed.len(),
+                older.is_some(),
+            )?;
         }
         // What it needs beyond its founding record, which stays while any
         // of the community's records do: none of these is removed while
@@ -1857,6 +1882,7 @@ impl Waiting<'_> {
                 room,
                 a.owner.as_deref(),
                 a.own,
+                None,
                 self.arrived,
             )?;
             match made {

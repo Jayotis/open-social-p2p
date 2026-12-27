@@ -219,9 +219,38 @@ impl Core {
                 self.community_reply_delete(&community, reply)?;
                 ClientResponse::Ok
             }
-            ClientRequest::CommunityThread { community, post } => ClientResponse::CommunityThread {
-                replies: self.community_thread(&community, &post)?,
-            },
+            ClientRequest::CommunityThread { community, post } => {
+                let (replies, reading) = self.community_thread(&community, &post)?;
+                ClientResponse::CommunityThread { replies, reading }
+            }
+            ClientRequest::CommunityVisit { community, from } => {
+                let visited = self.visit_community(&community, from).await?;
+                ClientResponse::CommunityVisited {
+                    name: visited.name,
+                    threads: visited.threads,
+                    more: visited.more,
+                }
+            }
+            ClientRequest::CommunityVisitThread {
+                community,
+                post,
+                from,
+            } => {
+                let (replies, more) = self.visit_thread(&community, &post, from).await?;
+                ClientResponse::CommunityVisitedThread { replies, more }
+            }
+            ClientRequest::CommunityVisitForget { community } => {
+                self.forget_visit(&community)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadOpen { community, post } => {
+                let page = self.open_thread(&community, &post).await?;
+                ClientResponse::CommunityThreadOpened {
+                    stored: page.stored as u32,
+                    not_kept: page.not_kept as u32,
+                    reading: page.reading,
+                }
+            }
             ClientRequest::CommunityPlacements { community, post } => {
                 let (placements, waiting) = self.placements(&community, &post)?;
                 let (state, closed) = self.post_state(&community, &post)?;

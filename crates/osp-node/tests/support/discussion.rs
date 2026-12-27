@@ -231,6 +231,9 @@ pub enum Lie {
     /// Its lists and what it's asked to fetch come as the node behind it
     /// gives them.
     LosesPaths,
+    /// No lie: everything comes as the node behind it gives it. A peer
+    /// the test can watch (`Liar::asked`).
+    Watches,
 }
 
 /// A peer that lies in its lists, in front of a real node (module docs).
@@ -241,6 +244,11 @@ pub struct Liar {
     lie: Lie,
     /// The records it was asked for in `get`s.
     fetched: Arc<Mutex<Vec<ObjectId>>>,
+    /// The endpoint each request came from, and the request's kind.
+    asked: Arc<Mutex<Vec<(EndpointId, &'static str)>>>,
+    /// Replies it adds to every thread it lists, with the text it sends
+    /// beside each: ones the node behind it doesn't hold.
+    added: Arc<Mutex<Vec<(SignedObject, osp_proto::reply::ReplyText)>>>,
 }
 
 impl ProtocolHandler for Liar {
@@ -249,6 +257,16 @@ impl ProtocolHandler for Liar {
             let Ok(mut req) = read_frame::<_, CommunityRequest>(&mut recv).await else {
                 break;
             };
+            let kind = match &req {
+                CommunityRequest::Ids { .. } => "ids",
+                CommunityRequest::Get { .. } => "get",
+                CommunityRequest::Path { .. } => "path",
+                CommunityRequest::Thread { .. } => "thread",
+                CommunityRequest::Introduce { .. } => "introduce",
+                CommunityRequest::Peers { .. } => "peers",
+                _ => "other",
+            };
+            self.asked.lock().unwrap().push((conn.remote_id(), kind));
             let discussion = matches!(
                 &req,
                 CommunityRequest::Ids {
@@ -276,7 +294,40 @@ impl ProtocolHandler for Liar {
             let answer = match &req {
                 CommunityRequest::Get { ids, .. } => {
                     self.fetched.lock().unwrap().extend(ids.iter().copied());
-                    self.pass_on(&req).await
+                    let mut answer = self.pass_on(&req).await;
+                    if let CommunityResponse::Records { records, beside } = &mut answer {
+                        for (obj, text) in self.added.lock().unwrap().iter() {
+                            if ids.contains(&obj.id()) {
+                                records.push(obj.clone());
+                                beside.push(osp_proto::community::Beside {
+                                    record: obj.id(),
+                                    delete: None,
+                                    post: None,
+                                    text: Some(text.clone()),
+                                    withdrawal: None,
+                                });
+                            }
+                        }
+                    }
+                    answer
+                }
+                CommunityRequest::Thread { .. } if !self.added.lock().unwrap().is_empty() => {
+                    let mut answer = self.pass_on(&req).await;
+                    if let CommunityResponse::Ids { records, .. } = &mut answer {
+                        let last = records.last().map_or(1_000_000, |r| r.seq);
+                        let added = self.added.lock().unwrap();
+                        for (seq, (obj, _)) in (last + 1..).zip(added.iter()) {
+                            records.push(osp_proto::community::HeldRecord {
+                                seq,
+                                id: obj.id(),
+                                kind: "reply".into(),
+                                author: Some(obj.signer()),
+                                published_ms: None,
+                                target: None,
+                            });
+                        }
+                    }
+                    answer
                 }
                 CommunityRequest::Ids { .. }
                 | CommunityRequest::Path { .. }
@@ -294,7 +345,8 @@ impl ProtocolHandler for Liar {
                                 Lie::IgnoresSince
                                 | Lie::OldBuild
                                 | Lie::Deletes(_)
-                                | Lie::LosesPaths => {}
+                                | Lie::LosesPaths
+                                | Lie::Watches => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {
                                     r.published_ms = r.published_ms.map(|at| at - by)
@@ -351,6 +403,8 @@ impl Liar {
             backing,
             lie,
             fetched: Arc::default(),
+            asked: Arc::default(),
+            added: Arc::default(),
         };
         let router = Router::builder(endpoint)
             .accept(COMMUNITY_ALPN, liar.clone())
@@ -366,6 +420,46 @@ impl Liar {
     /// The records it has been asked for in `get`s.
     pub fn fetched(&self) -> Vec<ObjectId> {
         self.fetched.lock().unwrap().clone()
+    }
+
+    /// From now on it lists `reply` in every thread, after what the node
+    /// behind it lists, and sends it with `text` beside it.
+    pub fn adds(&self, reply: SignedObject, text: osp_proto::reply::ReplyText) {
+        self.added.lock().unwrap().push((reply, text));
+    }
+
+    /// Every kind of request it was sent, each once.
+    pub fn kinds_asked(&self) -> Vec<&'static str> {
+        let mut kinds: Vec<&'static str> =
+            self.asked.lock().unwrap().iter().map(|(_, k)| *k).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    }
+
+    /// Every endpoint that sent it a request.
+    pub fn askers(&self) -> Vec<EndpointId> {
+        let mut from: Vec<EndpointId> = self
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(from, _)| *from)
+            .collect();
+        from.sort_unstable();
+        from.dedup();
+        from
+    }
+
+    /// The endpoints that sent it a request of `kind`: `ids`, `get`,
+    /// `path`, `thread`, `introduce` or `peers`.
+    pub fn asked(&self, kind: &str) -> Vec<EndpointId> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(from, _)| *from)
+            .collect()
     }
 
     /// The real node's answer to `req`.

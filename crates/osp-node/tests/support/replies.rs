@@ -214,7 +214,43 @@ pub async fn thread(node: &Node, community: CommunityId, post: ObjectId) -> Vec<
         .handle(ClientRequest::CommunityThread { community, post })
         .await
     {
-        ClientResponse::CommunityThread { replies } => replies,
+        ClientResponse::CommunityThread { replies, .. } => replies,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `node` says it keeps of the thread under `post` (ADR 0049, 6.0h).
+pub async fn reading(
+    node: &Node,
+    community: CommunityId,
+    post: ObjectId,
+) -> osp_proto::rpc::ThreadReading {
+    match node
+        .handle(ClientRequest::CommunityThread { community, post })
+        .await
+    {
+        ClientResponse::CommunityThread { reading, .. } => reading,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The owner opens the thread under `post`, or reads on in it: the records
+/// the page brought and those it named that weren't kept, and what the
+/// node says of the thread after it.
+pub async fn open(
+    node: &Node,
+    community: CommunityId,
+    post: ObjectId,
+) -> (u32, u32, osp_proto::rpc::ThreadReading) {
+    match node
+        .handle(ClientRequest::CommunityThreadOpen { community, post })
+        .await
+    {
+        ClientResponse::CommunityThreadOpened {
+            stored,
+            not_kept,
+            reading,
+        } => (stored, not_kept, reading),
         other => panic!("{other:?}"),
     }
 }

@@ -39,8 +39,10 @@ index community_replies_by_age on community_replies: CREATE INDEX community_repl
 index community_replies_by_day on community_replies: CREATE INDEX community_replies_by_day ON community_replies (community, author, day)
 index community_replies_by_parent on community_replies: CREATE INDEX community_replies_by_parent ON community_replies (parent) WHERE parent IS NOT NULL
 index community_replies_by_thread on community_replies: CREATE INDEX community_replies_by_thread ON community_replies (community, thread)
+index community_replies_opened on community_replies: CREATE INDEX community_replies_opened ON community_replies (community, thread, published_ms, id) WHERE opened
 index community_reply_tombstones_by_age on community_reply_tombstones: CREATE INDEX community_reply_tombstones_by_age ON community_reply_tombstones (community, newcomer, made_ms)
 index community_standing_by_change on community_standing: CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms)
+index community_threads_read_by_opened on community_threads_read: CREATE INDEX community_threads_read_by_opened ON community_threads_read (community, opened_ms) WHERE opened_ms IS NOT NULL
 index community_unheld_by_time on community_unheld: CREATE INDEX community_unheld_by_time ON community_unheld(at_ms)
 index community_use_by_blob on community_use: CREATE INDEX community_use_by_blob ON community_use(blob)
 index community_use_opened on community_use: CREATE INDEX community_use_opened ON community_use(community, wanted_ms) WHERE why = 'opened' AND (fetched_ms IS NULL OR fetched_ms < wanted_ms)
@@ -87,6 +89,7 @@ index tag_acts_by_reshare on tag_acts: CREATE INDEX tag_acts_by_reshare ON tag_a
 index tag_acts_by_resharer on tag_acts: CREATE INDEX tag_acts_by_resharer ON tag_acts(resharer)
 index tag_groups_by_tag on tag_groups: CREATE INDEX tag_groups_by_tag ON tag_groups(tag)
 index trust_by_actor on trust: CREATE INDEX trust_by_actor ON trust(actor)
+index visited_records_by_thread on visited_records: CREATE INDEX visited_records_by_thread ON visited_records (community, kind, thread, published_ms, id)
 index vouches_by_post_ms on vouches: CREATE INDEX vouches_by_post_ms ON vouches(kind, post_ms)
 index vouches_by_voucher on vouches: CREATE INDEX vouches_by_voucher ON vouches(voucher)
 index withdrawn_people_by_noted on withdrawn_people: CREATE INDEX withdrawn_people_by_noted ON withdrawn_people(noted_ms)
@@ -140,7 +143,7 @@ table community_day_workers on community_day_workers: CREATE TABLE community_day
   index sqlite_autoindex_community_day_workers_1 unique=1 origin=pk partial=0: community asc BINARY, day asc BINARY
 table community_deps on community_deps: CREATE TABLE community_deps ( record TEXT NOT NULL, needs TEXT NOT NULL, PRIMARY KEY (needs, record) )
   index sqlite_autoindex_community_deps_1 unique=1 origin=pk partial=0: needs asc BINARY, record asc BINARY
-table community_discussion on community_discussion: CREATE TABLE community_discussion ( community TEXT PRIMARY KEY, members INTEGER NOT NULL DEFAULT 0, newcomers INTEGER NOT NULL DEFAULT 0, texts INTEGER NOT NULL DEFAULT 0, deletes INTEGER NOT NULL DEFAULT 0, evidence INTEGER NOT NULL DEFAULT 0, tombstones INTEGER NOT NULL DEFAULT 0, tombstones_newcomers INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, since_ms INTEGER, pushed_from_ms INTEGER ) WITHOUT ROWID
+table community_discussion on community_discussion: CREATE TABLE community_discussion ( community TEXT PRIMARY KEY, members INTEGER NOT NULL DEFAULT 0, newcomers INTEGER NOT NULL DEFAULT 0, texts INTEGER NOT NULL DEFAULT 0, deletes INTEGER NOT NULL DEFAULT 0, evidence INTEGER NOT NULL DEFAULT 0, tombstones INTEGER NOT NULL DEFAULT 0, tombstones_newcomers INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, since_ms INTEGER, pushed_from_ms INTEGER , opened INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID
   index sqlite_autoindex_community_discussion_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_doubted on community_doubted: CREATE TABLE community_doubted ( community TEXT NOT NULL, peer TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
   index sqlite_autoindex_community_doubted_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
@@ -202,7 +205,7 @@ table community_recovery_asks on community_recovery_asks: CREATE TABLE community
 table community_referral_asks on community_referral_asks: CREATE TABLE community_referral_asks ( community TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, retry INTEGER NOT NULL, answered INTEGER )
 table community_referred on community_referred: CREATE TABLE community_referred ( community TEXT NOT NULL, referrer TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (community, referrer, day) )
   index sqlite_autoindex_community_referred_1 unique=1 origin=pk partial=0: community asc BINARY, referrer asc BINARY, day asc BINARY
-table community_replies on community_replies: CREATE TABLE community_replies ( id TEXT PRIMARY KEY, community TEXT NOT NULL, thread TEXT NOT NULL, parent TEXT, author TEXT NOT NULL, day INTEGER NOT NULL, published_ms INTEGER NOT NULL, standing TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, text_bytes INTEGER NOT NULL, salt TEXT, text TEXT ) WITHOUT ROWID
+table community_replies on community_replies: CREATE TABLE community_replies ( id TEXT PRIMARY KEY, community TEXT NOT NULL, thread TEXT NOT NULL, parent TEXT, author TEXT NOT NULL, day INTEGER NOT NULL, published_ms INTEGER NOT NULL, standing TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, text_bytes INTEGER NOT NULL, salt TEXT, text TEXT , opened INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID
   index sqlite_autoindex_community_replies_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_reply_tombstones on community_reply_tombstones: CREATE TABLE community_reply_tombstones ( community TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL, newcomer INTEGER NOT NULL, made_ms INTEGER NOT NULL, post INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (target, actor) ) WITHOUT ROWID
   index sqlite_autoindex_community_reply_tombstones_1 unique=1 origin=pk partial=0: target asc BINARY, actor asc BINARY
@@ -217,6 +220,8 @@ table community_sweep on community_sweep: CREATE TABLE community_sweep ( communi
   index sqlite_autoindex_community_sweep_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_sweep_again on community_sweep_again: CREATE TABLE community_sweep_again (id TEXT PRIMARY KEY) WITHOUT ROWID
   index sqlite_autoindex_community_sweep_again_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_threads_read on community_threads_read: CREATE TABLE community_threads_read ( community TEXT NOT NULL, thread TEXT NOT NULL, opened_ms INTEGER, let_go_ms INTEGER, whole_ms INTEGER, peer TEXT, after INTEGER NOT NULL DEFAULT 0, more INTEGER NOT NULL DEFAULT 0, clean INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, thread) ) WITHOUT ROWID
+  index sqlite_autoindex_community_threads_read_1 unique=1 origin=pk partial=0: community asc BINARY, thread asc BINARY
 table community_tombstones on community_tombstones: CREATE TABLE community_tombstones ( community TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (community, target) )
   index sqlite_autoindex_community_tombstones_1 unique=1 origin=pk partial=0: community asc BINARY, target asc BINARY
 table community_tries on community_tries: CREATE TABLE community_tries ( day INTEGER PRIMARY KEY, count INTEGER NOT NULL )
@@ -401,6 +406,12 @@ table trust on trust: CREATE TABLE trust ( node TEXT PRIMARY KEY, actor TEXT NOT
 table universe_places on universe_places: CREATE TABLE universe_places ( id INTEGER PRIMARY KEY CHECK (id = 0), saved BLOB NOT NULL )
 table uploads on uploads: CREATE TABLE uploads ( device TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, files TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, updated_ms INTEGER NOT NULL, PRIMARY KEY (device, id) )
   index sqlite_autoindex_uploads_1 unique=1 origin=pk partial=0: device asc BINARY, id asc BINARY
+table visited_communities on visited_communities: CREATE TABLE visited_communities ( community TEXT PRIMARY KEY, founding TEXT NOT NULL, began_ms INTEGER NOT NULL, read_ms INTEGER NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_visited_communities_1 unique=1 origin=pk partial=0: community asc BINARY
+table visited_lists on visited_lists: CREATE TABLE visited_lists ( community TEXT NOT NULL, list TEXT NOT NULL, peer TEXT NOT NULL, after INTEGER NOT NULL, epoch TEXT NOT NULL, more INTEGER NOT NULL, PRIMARY KEY (community, list) ) WITHOUT ROWID
+  index sqlite_autoindex_visited_lists_1 unique=1 origin=pk partial=0: community asc BINARY, list asc BINARY
+table visited_records on visited_records: CREATE TABLE visited_records ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, thread TEXT NOT NULL, parent TEXT, author TEXT NOT NULL, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, beside TEXT, basis TEXT, gone INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_visited_records_1 unique=1 origin=pk partial=0: id asc BINARY
 table voucher_profiles on voucher_profiles: CREATE TABLE voucher_profiles ( actor TEXT PRIMARY KEY, profile TEXT NOT NULL, published_ms INTEGER NOT NULL )
   index sqlite_autoindex_voucher_profiles_1 unique=1 origin=pk partial=0: actor asc BINARY
 table vouches on vouches: CREATE TABLE vouches ( kind TEXT NOT NULL, post TEXT NOT NULL, voucher TEXT NOT NULL, signed TEXT NOT NULL, first_ms INTEGER NOT NULL, heard_ms INTEGER NOT NULL, post_ms INTEGER NOT NULL, PRIMARY KEY (kind, post, voucher) )
@@ -408,6 +419,9 @@ table vouches on vouches: CREATE TABLE vouches ( kind TEXT NOT NULL, post TEXT N
 table withdrawn_people on withdrawn_people: CREATE TABLE withdrawn_people ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, noted_ms INTEGER NOT NULL )
   index sqlite_autoindex_withdrawn_people_1 unique=1 origin=pk partial=0: actor asc BINARY
 trigger community_closings_forget on community_records: CREATE TRIGGER community_closings_forget AFTER DELETE ON community_records WHEN OLD.kind IN ('thread_closure', 'thread_reopening') BEGIN DELETE FROM community_closings WHERE id = OLD.id; END
+trigger community_discussion_opened_changed on community_replies: CREATE TRIGGER community_discussion_opened_changed AFTER UPDATE OF opened, text_bytes ON community_replies WHEN OLD.opened OR NEW.opened BEGIN UPDATE community_discussion SET opened = opened - CASE WHEN OLD.opened THEN OLD.bytes + OLD.text_bytes ELSE 0 END + CASE WHEN NEW.opened THEN NEW.bytes + NEW.text_bytes ELSE 0 END WHERE community = NEW.community; END
+trigger community_discussion_opened_in on community_replies: CREATE TRIGGER community_discussion_opened_in AFTER INSERT ON community_replies WHEN NEW.opened BEGIN UPDATE community_discussion SET opened = opened + NEW.bytes + NEW.text_bytes WHERE community = NEW.community; END
+trigger community_discussion_opened_out on community_replies: CREATE TRIGGER community_discussion_opened_out AFTER DELETE ON community_replies WHEN OLD.opened BEGIN UPDATE community_discussion SET opened = opened - OLD.bytes - OLD.text_bytes WHERE community = OLD.community; END
 trigger community_discussion_record_in on community_records: CREATE TRIGGER community_discussion_record_in AFTER INSERT ON community_records WHEN NEW.evidence OR (NEW.kind = 'delete' AND NEW.scope IS 'discussion') BEGIN INSERT OR IGNORE INTO community_discussion (community) VALUES (NEW.community); UPDATE community_discussion SET evidence = evidence + CASE WHEN NEW.evidence THEN NEW.bytes ELSE 0 END, deletes = deletes + CASE WHEN NEW.evidence THEN 0 ELSE NEW.bytes END WHERE community = NEW.community; END
 trigger community_discussion_record_out on community_records: CREATE TRIGGER community_discussion_record_out AFTER DELETE ON community_records WHEN OLD.evidence OR (OLD.kind = 'delete' AND OLD.scope IS 'discussion') BEGIN UPDATE community_discussion SET evidence = evidence - CASE WHEN OLD.evidence THEN OLD.bytes ELSE 0 END, deletes = deletes - CASE WHEN OLD.evidence THEN 0 ELSE OLD.bytes END WHERE community = OLD.community; END
 trigger community_discussion_record_scope on community_records: CREATE TRIGGER community_discussion_record_scope AFTER UPDATE OF scope ON community_records WHEN NEW.kind = 'delete' AND (OLD.scope IS 'discussion') <> (NEW.scope IS 'discussion') BEGIN INSERT OR IGNORE INTO community_discussion (community) VALUES (NEW.community); UPDATE community_discussion SET deletes = deletes + CASE WHEN NEW.scope IS 'discussion' THEN NEW.bytes ELSE -NEW.bytes END WHERE community = NEW.community; END

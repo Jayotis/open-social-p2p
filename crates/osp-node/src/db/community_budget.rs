@@ -1408,6 +1408,11 @@ fn remove_all_but(
         "DELETE FROM community_reply_tombstones WHERE community = ?1",
         params![community],
     )?;
+    // And what was kept about reading its threads (6.4).
+    tx.execute(
+        "DELETE FROM community_threads_read WHERE community = ?1",
+        params![community],
+    )?;
     let waiting: Vec<String> = tx
         .prepare("DELETE FROM community_pending WHERE community = ?1 RETURNING id")?
         .query_map(params![community], |r| r.get(0))?

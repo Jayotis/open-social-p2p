@@ -2053,7 +2053,7 @@ impl Core {
     }
 
     /// `connect_viewing`, from a viewing endpoint leased `of` its kind.
-    async fn connect_viewing_as(
+    pub(crate) async fn connect_viewing_as(
         &self,
         of: crate::viewing::ViewingFor,
         peer: EndpointId,
@@ -2934,13 +2934,13 @@ pub(crate) fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
 }
 
 /// One community being pulled from one peer, over one connection.
-struct Pull<'a> {
-    core: &'a Core,
-    conn: &'a Connection,
-    community: &'a CommunityId,
-    peer: EndpointId,
+pub(crate) struct Pull<'a> {
+    pub(crate) core: &'a Core,
+    pub(crate) conn: &'a Connection,
+    pub(crate) community: &'a CommunityId,
+    pub(crate) peer: EndpointId,
     /// The stretch of being active it began in (`subscription_run`).
-    run: i64,
+    pub(crate) run: i64,
 }
 
 impl Pull<'_> {
@@ -3228,44 +3228,12 @@ impl Pull<'_> {
         // oldest of each such author is fetched first, with what it waits
         // for. The rest then find the declaration here.
         if discussion {
-            let mut heard: HashMap<iroh::PublicKey, bool> = HashMap::new();
-            let mut first = Vec::new();
-            for r in lacking.iter().filter(|r| r.kind == "reply") {
-                let Some(author) = r.author else { continue };
-                if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author)
-                    && !*new.insert(db.discussion_heard(self.community, &author)?)
-                {
-                    first.push(r.id);
-                }
-            }
-            if !first.is_empty() {
-                if let Err(e) = self
-                    .fetch(&first, &hints, pulled, &mut held_back, &mut missing)
-                    .await
-                {
-                    return Ok((held_back, Some(e)));
-                }
-                let mut seen = HashSet::new();
-                let mut early = Vec::new();
-                for id in std::mem::take(&mut missing) {
-                    if seen.insert(id) && !db.community_has(&id)? {
-                        early.push(id);
-                    }
-                }
-                if let Err(e) = self
-                    .fetch(
-                        &early,
-                        &HashMap::new(),
-                        pulled,
-                        &mut HashSet::new(),
-                        &mut missing,
-                    )
-                    .await
-                {
-                    return Ok((held_back, Some(e)));
-                }
-                let came: HashSet<ObjectId> = first.iter().chain(&early).copied().collect();
-                ids.retain(|id| !came.contains(id));
+            match self
+                .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
+                .await
+            {
+                Ok(came) => ids.retain(|id| !came.contains(id)),
+                Err(e) => return Ok((held_back, Some(e))),
             }
         }
         if let Err(e) = self
@@ -3320,6 +3288,180 @@ impl Pull<'_> {
             return Ok((held_back, Some(e)));
         }
         Ok((held_back, None))
+    }
+
+    /// Of the listed replies `lacking`, fetches the oldest of each author
+    /// this node holds nothing from, and then what those wait for: their
+    /// authors' declarations, and the vouchers their bases name. The rest
+    /// of each author's then find the declaration here. Returns the IDs
+    /// asked for, which the caller needn't ask for again.
+    async fn fetch_unheard_first(
+        &self,
+        lacking: &[&HeldRecord],
+        hints: &HashMap<ObjectId, &HeldRecord>,
+        pulled: &mut Pulled,
+        held_back: &mut HashSet<ObjectId>,
+        missing: &mut Vec<ObjectId>,
+    ) -> Result<HashSet<ObjectId>> {
+        let db = &self.core.db;
+        let mut heard: HashMap<iroh::PublicKey, bool> = HashMap::new();
+        let mut first = Vec::new();
+        for r in lacking.iter().filter(|r| r.kind == "reply") {
+            let Some(author) = r.author else { continue };
+            if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author)
+                && !*new.insert(db.discussion_heard(self.community, &author)?)
+            {
+                first.push(r.id);
+            }
+        }
+        if first.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.fetch(&first, hints, pulled, held_back, missing)
+            .await?;
+        let mut seen = HashSet::new();
+        let mut early = Vec::new();
+        for id in std::mem::take(missing) {
+            if seen.insert(id) && !db.community_has(&id)? {
+                early.push(id);
+            }
+        }
+        self.fetch(
+            &early,
+            &HashMap::new(),
+            pulled,
+            &mut HashSet::new(),
+            missing,
+        )
+        .await?;
+        Ok(first.iter().chain(&early).copied().collect())
+    }
+
+    /// The next page of `thread` from this peer's list of it, for an
+    /// owner who opened the thread (ADR 0049, 6.4): the list is read on
+    /// from `after`, whatever its records' dates, up to the first page
+    /// that names a record this node lacks, and at most
+    /// `OPEN_LIST_PAGES` pages. That page's records are fetched in the
+    /// order listed, which is the order the peer stored them, so each
+    /// finds the one it's under here; then what they wait for. Each is
+    /// taken only if there's room for it, by discussion's rules.
+    ///
+    /// Not passed by here, as a pull's list would: a record dated before
+    /// the horizon, which is what opening is for, and one that waited out
+    /// its 20 minutes from this peer, which opening asks for again
+    /// (6.0f). Still passed by: a reply whose author's day is full here.
+    pub(crate) async fn thread_page(
+        &self,
+        thread: &osp_proto::community::ThreadId,
+        after: u64,
+        pulled: &mut Pulled,
+    ) -> Result<crate::community_reading::PageRead> {
+        let db = &self.core.db;
+        let listed_as = ObjectId::from_bytes(*thread.as_bytes());
+        let mut after = after;
+        let mut pages = 0;
+        let (records, more) = loop {
+            let req = CommunityRequest::Thread {
+                community: *self.community,
+                thread: listed_as,
+                after,
+            };
+            let CommunityResponse::Ids { records, more, .. } = self.ask(&req).await? else {
+                bail!("it answered `thread` with something else");
+            };
+            ensure!(
+                records.len() <= MAX_THREAD_PAGE,
+                "it listed more of a thread than a page holds"
+            );
+            let mut last = after;
+            for r in &records {
+                ensure!(r.seq > last, "it listed records out of order");
+                last = r.seq;
+            }
+            pulled.listed += records.len();
+            pages += 1;
+            let mut lacks = false;
+            for r in &records {
+                if !db.community_stored(&r.id)? {
+                    lacks = true;
+                    break;
+                }
+            }
+            after = last;
+            if lacks || !more || pages == crate::community_reading::OPEN_LIST_PAGES {
+                break (records, more);
+            }
+        };
+        let mut lacking = Vec::new();
+        for r in &records {
+            if db.community_has(&r.id)? {
+                continue;
+            }
+            if r.kind == "reply"
+                && let (Some(author), Some(published_ms)) = (r.author, r.published_ms)
+                && db.discussion_day_full(self.community, &author, published_ms)?
+            {
+                pulled.passed_by += 1;
+                continue;
+            }
+            lacking.push(r);
+        }
+        let hints: HashMap<ObjectId, &HeldRecord> = lacking
+            .iter()
+            .filter(|r| gives_hints(r))
+            .map(|r| (r.id, *r))
+            .collect();
+        let mut ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
+        let mut held_back = HashSet::new();
+        let mut missing = Vec::new();
+        let came = self
+            .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
+            .await?;
+        ids.retain(|id| !came.contains(id));
+        self.fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
+            .await?;
+        // One that waits for the record it's under: this peer stored
+        // that one later, or this node let it go. The path above it.
+        let mut path_pages = MAX_PATH_PAGES;
+        let mut parents = HashSet::new();
+        for r in &records {
+            let Some(parent) = db.community_waits_under(&r.id)? else {
+                continue;
+            };
+            parents.insert(parent);
+            self.fetch_path(r.id, &mut path_pages, pulled).await?;
+        }
+        let mut seen = HashSet::new();
+        let mut wanted = Vec::new();
+        for id in missing {
+            if seen.insert(id) && !parents.contains(&id) && !db.community_has(&id)? {
+                wanted.push(id);
+            }
+        }
+        wanted.truncate(MAX_GET_IDS);
+        self.fetch(
+            &wanted,
+            &HashMap::new(),
+            pulled,
+            &mut HashSet::new(),
+            &mut Vec::new(),
+        )
+        .await?;
+        let mut stored = 0;
+        let mut unkept = 0;
+        for r in &records {
+            match db.community_stored(&r.id)? {
+                true if lacking.iter().any(|l| l.id == r.id) => stored += 1,
+                true => {}
+                false => unkept += 1,
+            }
+        }
+        Ok(crate::community_reading::PageRead {
+            after,
+            more,
+            stored,
+            unkept,
+        })
     }
 
     /// Fetches the signed deletes this peer listed of records this node
@@ -4552,6 +4694,14 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn discussion_horizon(&self, community: &CommunityId) -> Option<i64> {
         self.core.discussion_since(community)
+    }
+
+    /// Makes `since_ms` the horizon `community`'s discussion has in this
+    /// node's store, as if it had first listed the discussion 30 days
+    /// after that date. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn keep_discussion_since(&self, community: &CommunityId, since_ms: i64) -> Result<()> {
+        self.core.db.set_discussion_since(community, since_ms)
     }
 
     /// Sets `community`'s horizon for discussion on this node in place of
