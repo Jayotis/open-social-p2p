@@ -423,7 +423,7 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 | 2 | **Generated.** Random threads fed to two nodes in different orders, some records twice, with a restart: the same thread on both, and no deleted text shown once its delete is stored | The rules of aims 2 and 3 |
 | 3 | A file every node wants takes discussion's room down to half on a real node, and no further | Aim 4: files against talk |
 | 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4 |
-| 5 | One post placed in two communities: two threads with their own replies, receipts and withdrawal; the post's delete takes it from both | Aim 6: Doc 25 G's sixth scenario |
+| 5 | One post placed in two communities: two threads with their own replies, receipts and withdrawal; the post's delete takes it from both | Aim 6: Doc 25 G's sixth scenario. **Built:** `osp-node/tests/community_post_two_communities.rs` |
 
 **What they add to CI.** A few minutes of the Rust tests' parts between them, and the small world a few more on the runners the standing worlds use. That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
 
