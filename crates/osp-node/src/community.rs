@@ -561,6 +561,7 @@ impl Core {
                 let bytes: usize = records
                     .iter()
                     .chain(beside.iter().filter_map(|b| b.delete.as_ref()))
+                    .chain(beside.iter().filter_map(|b| b.withdrawal.as_ref()))
                     .chain(beside.iter().filter_map(|b| b.post.as_ref()))
                     .map(|r| serde_json::to_vec(r).map_or(0, |v| v.len()))
                     .sum::<usize>()
@@ -807,8 +808,12 @@ impl Core {
                     // A reply held live goes with its text and salt
                     // (6.2). A deleted one has neither here.
                     let text = self.db.community_text_beside(id)?;
+                    // A placement its author took out goes with her
+                    // withdrawal (6.3): it has no post here, and the
+                    // asking node takes it only if it can tell why.
+                    let withdrawal = self.db.community_withdrawal_beside(community, id)?;
                     let mut size = serde_json::to_vec(&obj)?.len();
-                    for with in [&delete, &post].into_iter().flatten() {
+                    for with in [&delete, &post, &withdrawal].into_iter().flatten() {
                         size += serde_json::to_vec(with)?.len();
                     }
                     size += text.as_ref().map_or(0, |t| t.bytes());
@@ -817,12 +822,14 @@ impl Core {
                     }
                     bytes += size;
                     records.push(obj);
-                    if delete.is_some() || post.is_some() || text.is_some() {
+                    if delete.is_some() || post.is_some() || text.is_some() || withdrawal.is_some()
+                    {
                         beside.push(Beside {
                             record: *id,
                             delete,
                             post,
                             text,
+                            withdrawal,
                         });
                     }
                 }
@@ -3478,9 +3485,14 @@ impl Pull<'_> {
             // A placement's post, beside it (ADR 0049, 6.1).
             // And a reply's text (6.2).
             let mut besides: HashMap<ObjectId, Came> = HashMap::new();
+            // A placement's withdrawal, beside it (6.3).
+            let mut withdrawals: HashMap<ObjectId, SignedObject> = HashMap::new();
             for b in beside {
                 if let Some(delete) = b.delete {
                     deletes.insert(b.record, delete);
+                }
+                if let Some(withdrawal) = b.withdrawal {
+                    withdrawals.insert(b.record, withdrawal);
                 }
                 if let Some(post) = b.post {
                     besides.insert(b.record, Came::Post(post));
@@ -3553,6 +3565,33 @@ impl Pull<'_> {
                         Err(e) => {
                             refused = true;
                             debug!("a delete beside a record was refused: {e:#}")
+                        }
+                    }
+                }
+                // Its author's withdrawal, beside a placement: taken
+                // first as well. It waits for the placement, which may
+                // then come without its post (6.3).
+                if let Some(withdrawal) = withdrawals.get(id) {
+                    let its_own = matches!(
+                        withdrawal.stored_payload(),
+                        Ok(Payload::Community(record))
+                            if matches!(&record.body, CommunityBody::PlacementWithdrawal(w)
+                                if w.placement == *id)
+                    );
+                    let taken = match its_own {
+                        true => {
+                            self.core
+                                .receive_community_as(withdrawal, Some(self.peer), request)
+                        }
+                        false => Err(anyhow!("beside a record came what isn't its withdrawal")),
+                    };
+                    pulled.fetched += 1;
+                    match taken {
+                        Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,
+                        Ok(_) => {}
+                        Err(e) => {
+                            refused = true;
+                            debug!("a withdrawal beside a placement was refused: {e:#}")
                         }
                     }
                 }

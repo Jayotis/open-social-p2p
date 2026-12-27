@@ -160,6 +160,7 @@ async fn stands(node: &Node, community: CommunityId, post: ObjectId) -> (Vec<Hel
         ClientResponse::Placements {
             placements,
             waiting,
+            ..
         } => (
             placements
                 .into_iter()

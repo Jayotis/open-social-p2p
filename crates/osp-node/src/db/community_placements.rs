@@ -57,8 +57,8 @@ use osp_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Db, community_sponsorship, community_standing, community_vouching, community_walk,
-    community_writer::parsed,
+    Db, community_sponsorship, community_standing, community_threads, community_vouching,
+    community_walk, community_writer::parsed,
 };
 
 pub(super) const PLACEMENT: &str = "placement";
@@ -305,32 +305,6 @@ fn proved_waiting(
     Ok(proved)
 }
 
-/// The placements that wait in the pending table for `id`, each with
-/// when it came.
-fn placements_waiting(
-    tx: &Transaction,
-    community: &CommunityId,
-    id: &ObjectId,
-) -> Result<Vec<(PlacementFacts, i64)>> {
-    let waiting: Vec<(String, String, i64)> = tx
-        .prepare(
-            "SELECT p.id, p.signed, p.arrived_ms FROM community_waits w
-             JOIN community_pending p ON p.id = w.waiting
-             WHERE w.missing = ?1 AND p.community = ?2",
-        )?
-        .query_map(params![id.to_string(), community.to_string()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut placements = Vec::new();
-    for (qid, signed, arrived) in waiting {
-        if let Some(q) = PlacementFacts::of(qid.parse()?, &parsed(&signed)?) {
-            placements.push((q, arrived));
-        }
-    }
-    Ok(placements)
-}
-
 /// The most placements of one post looked through, each naming the one
 /// before: the bound stage 6.3 puts on a thread's chain (ADR 0049).
 pub(super) const MAX_CHAIN: usize = 16;
@@ -362,12 +336,11 @@ fn taking_at(
         return Ok(Taking::Proved);
     }
     // A later placement of the post waits for this one, and would be
-    // taken itself: this one is held with it.
+    // taken itself: this one is held with it. So is one whose withdrawal
+    // waits here with the placement that put the post back (6.3).
     if link < MAX_CHAIN {
-        for (later, came) in placements_waiting(tx, community, &p.id)? {
-            if later.follows(p)
-                && taking_at(tx, community, &later, came, now, link + 1)? != Taking::Unproved
-            {
+        for (later, came) in community_threads::later_waiting(tx, community, p)? {
+            if taking_at(tx, community, &later, came, now, link + 1)? != Taking::Unproved {
                 return Ok(Taking::Named);
             }
         }
@@ -424,17 +397,20 @@ pub(super) fn keeping(tx: &Transaction, r: &ReceiptFacts, counts: bool) -> Resul
     })
 }
 
-/// Notes a placement just stored, with its post.
+/// Notes a placement just stored, with its post if the node keeps it:
+/// one that came without, or whose post is deleted, has none (6.3).
 pub(super) fn stored_placement(
     tx: &Transaction,
     p: &PlacementFacts,
-    post: &str,
+    post: Option<&str>,
     shown: bool,
 ) -> Result<()> {
-    tx.execute(
-        "INSERT INTO community_content (record, post) VALUES (?1, ?2)",
-        params![p.id.to_string(), post],
-    )?;
+    if let Some(post) = post {
+        tx.execute(
+            "INSERT INTO community_content (record, post) VALUES (?1, ?2)",
+            params![p.id.to_string(), post],
+        )?;
+    }
     tx.execute(
         "INSERT INTO community_placements
              (id, community, thread, post, author, published_ms, shown, confirmed)
@@ -515,8 +491,15 @@ pub(super) fn confirm(tx: &Transaction, community: &CommunityId, id: &ObjectId) 
     )?;
     if !shown {
         new_place(tx, id)?;
-        super::community::add_media(tx, id, &record, community)?;
     }
+    // Its files are wanted from now, if its author's chain ends in it
+    // and the post isn't deleted (6.3).
+    community_threads::settle(
+        tx,
+        community,
+        &p.thread().to_string(),
+        &p.author.to_string(),
+    )?;
     Ok(true)
 }
 
@@ -751,6 +734,21 @@ impl Db {
         .transpose()
     }
 
+    /// The placement the held placement `id` names in `after`, if it
+    /// names one: none if it names nothing, or a withdrawal.
+    fn placement_after(&self, id: &ObjectId) -> Result<Option<ObjectId>> {
+        let named: Option<String> = self
+            .conn()
+            .prepare_cached(
+                "SELECT k.needs FROM community_kept_with k
+                 JOIN community_placements p ON p.id = k.needs
+                 WHERE k.record = ?1",
+            )?
+            .query_row(params![id.to_string()], |r| r.get(0))
+            .optional()?;
+        Ok(named.map(|n| n.parse()).transpose()?)
+    }
+
     /// The placements of `post` held in `community`, oldest first by their
     /// signed dates: one thread, whatever placements of the post come and
     /// go.
@@ -849,8 +847,10 @@ impl Db {
     /// name: dated at most 24 hours back and 10 minutes ahead, their
     /// authority good by this node's records, fewer than two receipts held
     /// for them that count, none held of the owner's, and neither written
-    /// nor sponsored by the owner. None unless the owner is a recognized
-    /// member now. That the node has read its peers' lists is the
+    /// nor sponsored by the owner, and their post here: a receipt says
+    /// the node held the placement and its post, so none is signed for
+    /// one that's deleted, withdrawn or came without it (6.3). None
+    /// unless the owner is a recognized member now. That the node has read its peers' lists is the
     /// caller's to check (`authority_lists_read`).
     ///
     /// A receipt the node can't check yet stands in for no witness: anyone
@@ -869,6 +869,8 @@ impl Db {
                  JOIN community_records r ON r.id = p.id
                  WHERE p.community = ?1 AND p.confirmed = 0 AND p.author <> ?2
                    AND p.published_ms >= ?3 AND p.published_ms <= ?4
+                   AND p.gone_ms IS NULL
+                   AND EXISTS (SELECT 1 FROM community_content c WHERE c.record = p.id)
                    AND (SELECT COUNT(*) FROM community_receipts c
                         WHERE c.placement = p.id AND c.counts = 1) < ?5
                    AND NOT EXISTS (SELECT 1 FROM community_receipts c
@@ -921,20 +923,50 @@ impl Db {
         post: &ObjectId,
         now: i64,
     ) -> Result<Placing> {
-        let earlier = self.placements_of(community, post)?;
+        // Read from the owner's chain in the thread (6.3): a deleted post
+        // is never put back; a withdrawn one is, by naming the
+        // withdrawal; one that stands isn't placed again while a
+        // placement since the last withdrawal is confirmed, or the last
+        // is less than 24 hours old.
+        let state = self.post_state(community, post, owner)?;
         anyhow::ensure!(
-            !earlier.iter().any(|p| p.confirmed),
-            "that post is already placed there"
+            state != Some(community_threads::PostState::Deleted),
+            "you deleted that post there: nothing puts a deleted post back"
         );
-        let last = earlier.iter().rfind(|p| p.author == *owner);
-        if let Some(last) = last {
+        let end = self.thread_end(community, post, owner)?;
+        if let Some(last) = &end
+            && last.kind == placement::ThreadLinkKind::Placement
+        {
+            let earlier = self.placements_of(community, post)?;
+            let chain_run: Vec<ObjectId> = {
+                let mut run = Vec::new();
+                let mut at = Some(last.id);
+                // Back from the end to the last withdrawal.
+                while let Some(id) = at {
+                    let Some(p) = earlier.iter().find(|p| p.id == id) else {
+                        break;
+                    };
+                    run.push(p.id);
+                    at = self.placement_after(&id)?;
+                    if run.len() >= MAX_CHAIN {
+                        break;
+                    }
+                }
+                run
+            };
+            anyhow::ensure!(
+                !earlier
+                    .iter()
+                    .any(|p| p.confirmed && chain_run.contains(&p.id)),
+                "that post is already placed there"
+            );
             anyhow::ensure!(
                 now - last.published_ms >= placement::PLACE_AGAIN_AFTER_MS,
                 "that post was placed there less than 24 hours ago and isn't confirmed yet: \
                  two members' nodes have to see it first"
             );
         }
-        let after = last.map(|p| p.id);
+        let after = end.map(|l| l.id);
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let me = super::community_writer::owner_standing(&tx, community, owner, now)?;
@@ -997,7 +1029,8 @@ impl Db {
 
 /// The placement that waits for its receipts alone under `id` in the
 /// pending table: `id` itself, or, if `id` is a placement that waits for
-/// the one it names in `after`, that one, and so on down.
+/// the one it names in `after`, that one, and so on down, through a
+/// withdrawal to the placement it takes out (6.3).
 pub(super) fn unproved_under(conn: &Connection, id: &ObjectId) -> Result<Option<ObjectId>> {
     let mut at = *id;
     for _ in 0..MAX_CHAIN {
@@ -1011,7 +1044,7 @@ pub(super) fn unproved_under(conn: &Connection, id: &ObjectId) -> Result<Option<
         if unproved(conn, &at.to_string(), &signed)? {
             return Ok(Some(at));
         }
-        let Some(after) = PlacementFacts::of(at, &parsed(&signed)?).and_then(|p| p.after) else {
+        let Some(after) = community_threads::under(&parsed(&signed)?) else {
             return Ok(None);
         };
         at = after;
@@ -1299,7 +1332,16 @@ pub(in crate::db) mod tests {
         let placed = place(&w.bob, c, &p, writer(), None, at(1));
         let now = at(1) + 3 * HOUR;
 
-        refused(take(&db, &placed, now), "without its post");
+        // Passed by, and not held against whoever sent it: from stage 6.3
+        // an honest peer may hold a placement without its post, when its
+        // author took it out or deleted it.
+        assert_eq!(
+            take(&db, &placed, now).unwrap(),
+            Received::NotHeld {
+                why: community_threads::NO_POST
+            }
+        );
+        assert!(db.placement_state(&placed.id()).unwrap().is_none());
         let beans = post(&w.bob, "Beans", at(1));
         refused(
             take_placed(&db, &placed, &beans, now),

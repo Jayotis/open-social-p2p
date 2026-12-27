@@ -535,6 +535,34 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
     })
 }
 
+/// Lets the reply `id` go with every reply held under it, the lowest
+/// first: a thread's closure puts it out, and no reply is held without
+/// its parent (ADR 0049, 6.3 and 6.0c). Returns how many went.
+pub(super) fn let_go_with_answers(
+    tx: &Transaction,
+    community: &str,
+    id: &str,
+    now: i64,
+) -> Result<usize> {
+    // Gone already, under one that went before it.
+    let here: bool = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM community_replies WHERE id = ?1)")?
+        .query_row(params![id], |r| r.get(0))?;
+    if !here {
+        return Ok(0);
+    }
+    let mut gone = 0;
+    let answers: Vec<String> = tx
+        .prepare_cached("SELECT id FROM community_replies WHERE parent = ?1")?
+        .query_map(params![id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for answer in answers {
+        gone += let_go_with_answers(tx, community, &answer, now)?;
+    }
+    let_go(tx, community, id, now)?;
+    Ok(gone + 1)
+}
+
 fn entomb(
     tx: &Transaction,
     community: &str,
@@ -735,7 +763,9 @@ pub(super) fn disentomb(conn: &Connection, target: &str, author: &str) -> Result
     Ok(())
 }
 
-/// Removes `community`'s tombstones past their room, the oldest first.
+/// Removes `community`'s tombstones past their room, the oldest first,
+/// and those of deleted posts after the replies' (6.3): a post is what a
+/// thread is about, and its files, where a reply is a line.
 /// Two limits, each kept by itself (6.0g):
 ///
 /// - the newcomers' have a tenth of the tombstones' room and no more,
@@ -752,7 +782,8 @@ fn bound_tombstones(tx: &Transaction, community: &str, half: u64) -> Result<usiz
             .prepare_cached(
                 "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
                      SELECT target, actor FROM community_reply_tombstones
-                     WHERE community = ?1 AND newcomer ORDER BY made_ms, target LIMIT ?2)",
+                     WHERE community = ?1 AND newcomer
+                     ORDER BY post, made_ms, target LIMIT ?2)",
             )?
             .execute(params![community, newcomers_over as i64])?;
     }
@@ -763,7 +794,7 @@ fn bound_tombstones(tx: &Transaction, community: &str, half: u64) -> Result<usiz
             .prepare_cached(
                 "DELETE FROM community_reply_tombstones WHERE (target, actor) IN (
                      SELECT target, actor FROM community_reply_tombstones
-                     WHERE community = ?1 ORDER BY made_ms, target LIMIT ?2)",
+                     WHERE community = ?1 ORDER BY post, made_ms, target LIMIT ?2)",
             )?
             .execute(params![community, over as i64])?;
     }

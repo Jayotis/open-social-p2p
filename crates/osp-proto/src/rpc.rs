@@ -243,6 +243,27 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// The owner takes their `post` out of the community (ADR 0049,
+    /// 6.3): this community only. Every node that hears of it stops
+    /// showing and serving the post there, and the thread stays, with
+    /// what was said in it. A new `CommunityPlace` puts it back. Answered
+    /// with `Ok`.
+    CommunityWithdraw {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// The owner, a moderator, closes the thread `post` starts in the
+    /// community: replies dated from now on are out, on every node,
+    /// until it's reopened. Answered with `Ok`.
+    CommunityThreadClose {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// The owner, a moderator, reopens it. Answered with `Ok`.
+    CommunityThreadReopen {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// The owner answers in the thread `post` starts in the community
     /// (ADR 0049, 6.2): the post itself, or the reply `parent`. Anyone
     /// subscribed may, in emoji. Text opens once a member's node has
@@ -951,6 +972,13 @@ pub enum ClientResponse {
         /// The one the owner asked for that isn't signed yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<PlacementWaiting>,
+        /// Where the post stands there, if a placement of it is held
+        /// (ADR 0049, 6.3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post: Option<PostState>,
+        /// Whether its thread is closed to replies dated now.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
     },
     Ok,
     Posted {
@@ -2304,6 +2332,21 @@ pub struct PlacementInfo {
     pub shown: bool,
     /// Receipts held for it here.
     pub receipts: u32,
+}
+
+/// Where a post stands in a community, by its author's placements and
+/// withdrawals this node holds (ADR 0049, 6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostState {
+    /// Placed, and confirmed or shown meanwhile.
+    Shown,
+    /// Placed, and waiting for two members' nodes to see it.
+    NotShown,
+    /// Its author took it out of this community. The thread stays.
+    Withdrawn,
+    /// Its author deleted it. Nothing puts it back; the thread stays.
+    Deleted,
 }
 
 /// A placement the owner asked for that their node hasn't signed yet (ADR

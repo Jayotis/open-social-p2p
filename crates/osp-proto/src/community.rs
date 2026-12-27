@@ -981,6 +981,11 @@ pub struct Beside {
     pub post: Option<crate::SignedObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::reply::ReplyText>,
+    /// For a placement its author took out (6.3): her withdrawal of it.
+    /// A placement that comes without its post says why by this, or by
+    /// its delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<crate::SignedObject>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1154,6 +1154,7 @@ fn message_samples() -> Vec<Sample> {
                     ),
                     post: None,
                     text: None,
+                    withdrawal: None,
                 }],
             },
         ),
@@ -1182,6 +1183,7 @@ fn message_samples() -> Vec<Sample> {
                         )
                         .unwrap(),
                     ),
+                    withdrawal: None,
                 }],
             },
         ),
@@ -1198,6 +1200,7 @@ fn message_samples() -> Vec<Sample> {
                     delete: None,
                     post: None,
                     text: Some(ReplyText::new([7; 16], "It looks like blight.")),
+                    withdrawal: None,
                 }],
             },
         ),

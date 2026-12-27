@@ -490,6 +490,12 @@ pub(super) fn check(
             "a reply answers a reply of its own thread, dated no later than it"
         );
     }
+    // A closed thread takes the replies dated before the closure, and no
+    // others (6.3): read from the reply's signed date and the thread's
+    // closures and reopenings, so every node holds the same ones.
+    if super::community_threads::closed_at(tx, community, &r.thread, r.published_ms)? {
+        return Ok(Checked::NotHeld(super::community_threads::CLOSED));
+    }
     if !thread_stands(tx, r)? {
         return Ok(Checked::Wait(vec![thread_wait(r)]));
     }

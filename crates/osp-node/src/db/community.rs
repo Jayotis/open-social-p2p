@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
+    closing::ClosingLink,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
-    placement::{self, PlacementFacts, ReceiptFacts},
+    placement::{self, PlacementFacts, ReceiptFacts, WithdrawalFacts},
     reply::{ReplyFacts, ReplyText},
     sponsorship::{self, SponsorshipFacts, SponsorshipWithdrawalFacts},
     standing::{self, BasisCheck, LinkFacts, VoucherFacts},
@@ -34,7 +35,7 @@ use super::{
     community_discussion::{self, DiscussionRoom, Parked, Part},
     community_placements::{self, Keeping, Taking},
     community_replies::{self, Checked},
-    community_sponsorship, community_standing, community_walk,
+    community_sponsorship, community_standing, community_threads, community_walk,
 };
 pub use crate::community::Received;
 
@@ -232,8 +233,10 @@ impl Db {
         if let Some(Came::Post(post)) = beside {
             verify(post).context("the post beside a placement doesn't check")?;
         }
+        let payload = verify(obj)?;
+        community_threads::verify_proof(&payload, &verify)?;
         let (received, freed) =
-            self.check_and_store(obj, verify(obj)?, beside, from, now, now, admission)?;
+            self.check_and_store(obj, payload, beside, from, now, now, admission)?;
         let mut stored = VecDeque::new();
         let mut woke = 0;
         match &received {
@@ -320,6 +323,7 @@ impl Db {
             verify(post).context("the post beside a placement doesn't check")?;
         }
         let payload = verify(&ready.obj)?;
+        community_threads::verify_proof(&payload, verify)?;
         // A record of discussion is stored by discussion's rules for
         // room, in the room it was given when it came (6.0d).
         let admission = ready.parked.as_ref().map(|p| Admission {
@@ -534,13 +538,15 @@ impl Db {
         // A delete of a reply isn't essential (ADR 0049, change 2): it's
         // held with its record and goes with it. One whose record isn't
         // here is counted as any delete until it comes.
-        let deletes_reply = match record.deletes() {
-            Some(target) => {
-                stored(&tx, &target)?.is_some_and(|t| t.kind == community_replies::REPLY)
-            }
-            None => false,
+        let deleted_kind = match record.deletes() {
+            Some(target) => stored(&tx, &target)?.map(|t| t.kind),
+            None => None,
         };
-        let essential = (record.deletes().is_some() && !deletes_reply)
+        let deletes_reply = deleted_kind.as_deref() == Some(community_replies::REPLY);
+        // Nor is a delete of a placement that's here (6.3): it's held
+        // with the placement, an ordinary record, and goes with it.
+        let with_target = deleted_kind.as_deref() == Some(community_placements::PLACEMENT);
+        let essential = (record.deletes().is_some() && !deletes_reply && !with_target)
             || record.body.is_founding()
             || LinkFacts::of(id, &record).is_some()
             || RecognitionFacts::of(id, &record).is_some()
@@ -616,9 +622,40 @@ impl Db {
                 placement::post_fits(p, post)?;
                 Some(serde_json::to_string(post)?)
             }
-            (Some(_), _) => bail!("a placement came without its post"),
-            (None, _) => None,
+            _ => None,
         };
+        // Whether its post was deleted, by anything this node has checked
+        // (6.3): then the post is never kept, whatever came beside the
+        // placement. One that comes without its post is taken only if the
+        // node can tell why: deleted, or a withdrawal or a later
+        // placement waits here for it. Otherwise it's passed by, with
+        // nothing held against the peer, and said before anything waits.
+        let gone = match &placed {
+            Some(p) => community_threads::post_deleted(&tx, &community, p)?,
+            None => false,
+        };
+        if let Some(p) = &placed
+            && post.is_none()
+            && !gone
+            && !community_threads::explained(&tx, &community, p)?
+        {
+            return Ok((
+                Received::NotHeld {
+                    why: community_threads::NO_POST,
+                },
+                Freed::default(),
+            ));
+        }
+        let post = if gone { None } else { post };
+        // A delete this node has checked against a placement it can't
+        // take yet leaves a tombstone at once: if the placement never
+        // counts here, a peer that hasn't heard may offer it later with
+        // its post.
+        if let Some(p) = &placed
+            && gone
+        {
+            community_threads::entomb(&tx, &community, p, now)?;
+        }
         // A reply's text waits with it, and is held against it when the
         // reply is checked (6.2).
         let reply = ReplyFacts::of(id, &record);
@@ -667,6 +704,15 @@ impl Db {
         };
         let poster = self.fixture_poster(&record.actor);
         eligible(&tx, &record, &community, target_row.as_ref(), poster, now)?;
+        // A node keeps the first delete of a placement it takes and
+        // passes any other by: they all say the same thing (6.0g).
+        if with_target
+            && let Some(t) = &target
+            && community_threads::delete_held(&tx, t)?
+        {
+            tx.commit()?;
+            return Ok((Received::Unneeded, Freed::default()));
+        }
         // A placement is taken on its authority in its first day, or on
         // two receipts that count (6.1). Until either, it waits for its
         // receipts as a record waits for its evidence.
@@ -819,8 +865,8 @@ impl Db {
         tx.execute(
             "INSERT INTO community_records
              (id, seq, community, kind, scope, actor, target, published_ms, received_ms, signed,
-              bytes, evidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              bytes, evidence, with_target)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id.to_string(),
                 seq,
@@ -833,11 +879,12 @@ impl Db {
                 arrived,
                 signed,
                 bytes as i64,
-                evidence
+                evidence,
+                with_target
             ],
         )?;
-        if let (Some(p), Some(post)) = (&placed, &post) {
-            community_placements::stored_placement(&tx, p, post, shown)?;
+        if let Some(p) = &placed {
+            community_placements::stored_placement(&tx, p, post.as_deref(), shown)?;
         }
         if let (Some(r), Some((standing, text))) = (&reply, &replied) {
             community_replies::stored(&tx, r, *standing, text.as_ref(), signed.len())?;
@@ -917,9 +964,38 @@ impl Db {
             published_ms,
             seq,
         )?;
-        // A placement's files are wanted while it's shown (6.1).
-        if placed.is_some() && shown {
-            add_media(&tx, &id, &record, &community)?;
+        // A placement's post and files are kept while its author's
+        // chain in the thread ends in it and the post isn't deleted
+        // (6.1, 6.3): read again from every link she has here.
+        if let Some(p) = &placed {
+            let thread = p.thread().to_string();
+            match gone {
+                true => community_threads::mark_deleted(&tx, &community, &thread, &p.author, now)?,
+                false => {
+                    community_threads::settle(&tx, &community, &thread, &p.author.to_string())?
+                }
+            }
+        }
+        // A withdrawal: the post beside the placements before it goes.
+        if let Some(w) = WithdrawalFacts::of(id, &record)
+            && let Some((thread, author)) = community_threads::thread_of(&tx, &w.placement)?
+        {
+            community_threads::settle(&tx, &community, &thread, &author)?;
+        }
+        // A delete of a placement, its author's own or carried: the post
+        // is deleted from the thread, for good.
+        if with_target
+            && let Some(t) = &target
+            && let Some((thread, author)) = community_threads::thread_of(&tx, t)?
+        {
+            community_threads::mark_deleted(&tx, &community, &thread, &author.parse()?, now)?;
+        }
+        // A closure or a reopening: the thread's chain is read again.
+        if let Some(link) = ClosingLink::of(id, &record) {
+            let out = community_threads::closing_stored(&tx, &community, &link, now)?;
+            if out > 0 {
+                debug!(%community, out, "replies let go: their thread was closed at their date");
+            }
         }
         if let Some(r) = &receipt {
             if let Some(other) = in_place_of {
@@ -1265,7 +1341,9 @@ impl Db {
                  WHERE d.target = ?1 AND d.kind = 'delete' AND d.scope IS NOT NULL
                    AND EXISTS (SELECT 1 FROM community_records r
                                WHERE r.id = d.target AND r.community = ?2
-                                 AND r.kind IN ({STRUCTURE_KINDS}) AND r.actor = d.actor)
+                                 AND ((r.kind IN ({STRUCTURE_KINDS}) AND r.actor = d.actor)
+                                      OR (r.kind = 'placement'
+                                          AND (r.actor = d.actor OR d.with_target))))
                  ORDER BY d.seq LIMIT 1"
             ))?
             .query_row(params![id.to_string(), community.to_string()], |r| r.get(0))
@@ -1455,13 +1533,25 @@ pub(super) const SERVABLE: &str =
                 'membership_voucher',
                 'membership_withdrawal', 'membership_reactivation', 'nomination',
                 'writer_recognition', 'writer_acceptance', 'writer_resignation',
-                'sponsorship', 'sponsorship_withdrawal', 'placement', 'receipt')
+                'sponsorship', 'sponsorship_withdrawal', 'placement', 'receipt',
+                'placement_withdrawal', 'thread_closure', 'thread_reopening')
     AND (r.kind != 'membership_voucher'
          OR EXISTS (SELECT 1 FROM community_walk w
                     WHERE w.id = r.id AND w.verdict = 'valid'))
     AND (r.kind != 'placement'
          OR EXISTS (SELECT 1 FROM community_placements p
                     WHERE p.id = r.id AND (p.confirmed OR p.shown))
+         OR EXISTS (SELECT 1 FROM community_kept_with k
+                    JOIN community_placements q ON q.id = k.record
+                    WHERE k.needs = r.id)
+         OR EXISTS (SELECT 1 FROM community_kept_with k
+                    JOIN community_kept_with k2 ON k2.needs = k.record
+                    JOIN community_placements q ON q.id = k2.record
+                    WHERE k.needs = r.id))
+    AND (r.kind != 'placement_withdrawal'
+         OR EXISTS (SELECT 1 FROM community_kept_with k
+                    JOIN community_placements p ON p.id = k.needs
+                    WHERE k.record = r.id AND (p.confirmed OR p.shown))
          OR EXISTS (SELECT 1 FROM community_kept_with k
                     JOIN community_placements q ON q.id = k.record
                     WHERE k.needs = r.id))
@@ -1473,15 +1563,20 @@ pub(super) const SERVABLE: &str =
          OR (r.community NOT IN (SELECT community FROM community_catch_up)
              AND (r.id IN (SELECT id FROM community_live)
                   OR (r.kind = 'delete' AND r.scope IS NOT NULL)
+                  OR (r.kind = 'placement'
+                      AND EXISTS (SELECT 1 FROM community_placements p
+                                  WHERE p.id = r.id AND p.gone_ms IS NOT NULL))
                   OR (r.kind IN ('fixture_remark', 'reply')
                       AND EXISTS (SELECT 1 FROM community_records d
                                   WHERE d.target = r.id AND d.kind = 'delete'
                                     AND d.actor = r.actor AND d.scope IS NOT NULL)))))";
 
-/// The structure kinds, as SQL's list (ADR 0049, 6.0b): records that
-/// carry no content of their own, so that a delete takes the content and
-/// leaves the record. The reply is one (6.2). A placement joins them
-/// when it can be deleted (6.3), here and in `SERVABLE`.
+/// The structure kinds of discussion, as SQL's list (ADR 0049, 6.0b):
+/// records that carry no content of their own, so that a delete takes
+/// the content and leaves the record. The reply is one (6.2). A
+/// placement is one too from 6.3, with rules of its own: its delete may
+/// be carried, so it's found by the mark on the placement and not by who
+/// signed (`community_threads`), here and in `SERVABLE`.
 const STRUCTURE_KINDS: &str = "'fixture_remark', 'reply'";
 
 /// Whether `community_records r` is a participation declaration this
@@ -1593,6 +1688,9 @@ fn passed_once_waited_out(signed: &str) -> bool {
                 || [
                     community_placements::PLACEMENT,
                     community_placements::RECEIPT,
+                    community_threads::WITHDRAWAL,
+                    community_threads::CLOSURE,
+                    community_threads::REOPENING,
                 ]
                 .contains(&record.body.kind())
         }
@@ -1608,9 +1706,11 @@ fn passed_once_waited_out(signed: &str) -> bool {
 /// what the rules say (§5.4): nobody takes back an offer, a yes or a no.
 /// A sponsor changes their mind with a withdrawal, never a delete (§5.5).
 /// A receipt says what a node saw, and nothing takes that back (ADR 0049,
-/// rights). A placement is taken back from stage 6.3, which brings its
-/// deletion and withdrawal: until then it can't be.
-const UNDELETABLE: [&str; 12] = [
+/// rights). Nor is a placement's withdrawal taken back: the post is put
+/// back with a new placement. A closure is ended by a reopening, and a
+/// reopening by the next closure (6.3). A placement can be deleted, by
+/// its author or by anyone with the post's own signed delete.
+const UNDELETABLE: [&str; 14] = [
     "participation",
     "withdrawal",
     community_walk::VOUCHER,
@@ -1621,8 +1721,10 @@ const UNDELETABLE: [&str; 12] = [
     "writer_resignation",
     SPONSORSHIP,
     SPONSORSHIP_WITHDRAWAL,
-    community_placements::PLACEMENT,
     community_placements::RECEIPT,
+    community_threads::WITHDRAWAL,
+    community_threads::CLOSURE,
+    community_threads::REOPENING,
 ];
 const SPONSORSHIP: &str = "sponsorship";
 const SPONSORSHIP_WITHDRAWAL: &str = "sponsorship_withdrawal";
@@ -1905,6 +2007,26 @@ fn eligible(
                     record.actor.fmt_short()
                 );
             }
+            // A placement is deleted by its author, or by anyone whose
+            // delete carries the post's own signed delete (ADR 0049,
+            // 6.0g): the proof decides, and the carrier isn't read.
+            if let Some(target) = target
+                && target.kind == community_placements::PLACEMENT
+            {
+                let named = stored_in(tx, &d.object, community)?;
+                let p =
+                    PlacementFacts::of(d.object, &named).context("a stored placement isn't one")?;
+                ensure!(
+                    placement::deletes_placement(record, &p),
+                    "a placement is deleted by its author, or with the post's own signed \
+                     delete as proof"
+                );
+                return Ok(());
+            }
+            ensure!(
+                d.proof.is_none() || target.is_none(),
+                "only a delete of a placement carries a proof"
+            );
             if let Some(target) = target {
                 ensure!(
                     target.community == community.to_string(),
@@ -1923,7 +2045,8 @@ fn eligible(
                     "a founding record, a delete, a declaration, a voucher, a \
                      membership withdrawal or reactivation, a Writer \
                      recognition, acceptance or resignation, a sponsorship \
-                     or its withdrawal, a placement or a receipt can't be deleted"
+                     or its withdrawal, a receipt, a placement's withdrawal, \
+                     a closure or a reopening can't be deleted"
                 );
             }
         }
@@ -2085,14 +2208,52 @@ fn eligible(
                 .context("a placement's date can't be read")?;
             if let Some(after) = p.after {
                 let named = stored_in(tx, &after, community)?;
-                let earlier = PlacementFacts::of(after, &named)
-                    .context("it names a record that isn't a placement")?;
+                // Or her withdrawal of one, to put the post back (6.3).
+                let follows = match WithdrawalFacts::of(after, &named) {
+                    Some(w) => {
+                        let withdrawn = stored_in(tx, &w.placement, community)?;
+                        PlacementFacts::of(w.placement, &withdrawn)
+                            .is_some_and(|earlier| p.returns_after(&w, &earlier))
+                    }
+                    None => {
+                        let earlier = PlacementFacts::of(after, &named)
+                            .context("it names a record that isn't a placement or a withdrawal")?;
+                        p.follows(&earlier)
+                    }
+                };
                 ensure!(
-                    p.follows(&earlier),
-                    "a placement names its author's earlier placement of the same post, \
-                     dated before it"
+                    follows,
+                    "a placement names its author's earlier placement of the same post, or \
+                     her withdrawal of one, dated before it"
                 );
             }
+        }
+        // Only its author takes a placement out, dated after it. Reads
+        // only the two records.
+        CommunityBody::PlacementWithdrawal(_) => {
+            let w = WithdrawalFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a withdrawal's date can't be read")?;
+            let named = stored_in(tx, &w.placement, community)?;
+            let p = PlacementFacts::of(w.placement, &named)
+                .context("it names a record that isn't a placement")?;
+            ensure!(
+                w.withdraws(&p),
+                "a placement's withdrawal must be by its author, dated after it"
+            );
+        }
+        // A moderator closes and reopens (6.3). In stage 6 a moderator
+        // is a founder, as in stage 5. A link names one of the other
+        // kind, of its own thread, dated before it; which links count
+        // where they fork is read from all of them (`closing::chain`).
+        CommunityBody::ThreadClosure(_) | CommunityBody::ThreadReopening(_) => {
+            ensure!(
+                community_standing::is_founder_by_record(tx, community, &record.actor)?,
+                "{} isn't a moderator there, to close or reopen a thread",
+                record.actor.fmt_short()
+            );
+            let link = ClosingLink::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a closure's date can't be read")?;
+            community_threads::check_closing(tx, community, &link)?;
         }
         // A receipt names a placement here (step 3 waited for it), by a
         // member other than its author or sponsor, dated from 10 minutes
@@ -2532,7 +2693,10 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
                  WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)
                AND NOT EXISTS (
                  SELECT 1 FROM community_reply_tombstones t
-                 WHERE t.target = r.id AND t.actor = r.actor)))"
+                 WHERE t.target = r.id AND t.actor = r.actor)
+               AND NOT EXISTS (
+                 SELECT 1 FROM community_placements p
+                 WHERE p.id = r.id AND p.gone_ms IS NOT NULL)))"
         ),
         params![DELETE],
     )?;
@@ -2553,21 +2717,14 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         let Payload::Community(record) = obj.stored_payload()? else {
             bail!("a stored community record isn't one");
         };
-        // A placement's files are wanted while this node shows it, which
-        // it keeps beside the records (`community_placements`).
-        let wanted = record.body.kind() != community_placements::PLACEMENT
-            || tx
-                .query_row(
-                    "SELECT confirmed OR shown FROM community_placements WHERE id = ?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(false);
-        if wanted {
+        // A placement's files are wanted while this node shows it and
+        // its author's chain ends in it, which is read from what the
+        // node keeps beside the records (`community_threads::settle`).
+        if record.body.kind() != community_placements::PLACEMENT {
             add_media(tx, &id.parse()?, &record, &community.parse()?)?;
         }
     }
+    community_threads::settle_all(tx)?;
     for (id, signed, published_ms) in foundings {
         let obj: SignedObject =
             serde_json::from_str(&signed).context("corrupt community record")?;

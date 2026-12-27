@@ -655,6 +655,22 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
     },
+    /// Take a post of yours out of the community: the thread and what
+    /// was said in it stay, and `place` puts the post back
+    Withdraw {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
+    /// As a moderator, close a post's thread to new replies
+    Close {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
+    /// As a moderator, reopen a thread you or another moderator closed
+    Reopen {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
     /// Withdraw a sponsorship of yours: no later placement under it
     Unsponsor {
         community: osp_proto::CommunityId,
@@ -1201,6 +1217,18 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Placements { community, post }) => {
             ClientRequest::CommunityPlacements { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Withdraw { community, post }) => {
+            ClientRequest::CommunityWithdraw { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Close { community, post }) => {
+            ClientRequest::CommunityThreadClose { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Reopen { community, post }) => {
+            ClientRequest::CommunityThreadReopen { community, post }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unsponsor {
@@ -2856,9 +2884,26 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
         ClientResponse::Placements {
             placements,
             waiting,
+            post,
+            closed,
         } => {
             if placements.is_empty() && waiting.is_none() {
                 println!("Your node holds no placement of that post there.");
+            }
+            match post {
+                Some(osp_proto::rpc::PostState::Withdrawn) => {
+                    println!("Original post withdrawn. The thread stays.")
+                }
+                Some(osp_proto::rpc::PostState::Deleted) => {
+                    println!("Original post deleted by author. The thread stays.")
+                }
+                Some(osp_proto::rpc::PostState::NotShown) => {
+                    println!("The post isn't shown there yet.")
+                }
+                Some(osp_proto::rpc::PostState::Shown) | None => {}
+            }
+            if closed {
+                println!("The thread is closed to new replies.");
             }
             if let Some(waiting) = &waiting {
                 println!("Waiting to be placed: {}.", plain(&waiting.why));

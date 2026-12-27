@@ -224,10 +224,25 @@ impl Core {
             },
             ClientRequest::CommunityPlacements { community, post } => {
                 let (placements, waiting) = self.placements(&community, &post)?;
+                let (state, closed) = self.post_state(&community, &post)?;
                 ClientResponse::Placements {
                     placements,
                     waiting,
+                    post: state,
+                    closed,
                 }
+            }
+            ClientRequest::CommunityWithdraw { community, post } => {
+                self.withdraw_placement(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadClose { community, post } => {
+                self.close_thread(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadReopen { community, post } => {
+                self.reopen_thread(&community, &post)?;
+                ClientResponse::Ok
             }
             ClientRequest::CommunityWithdrawSponsorship {
                 community,

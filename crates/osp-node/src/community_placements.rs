@@ -41,16 +41,17 @@
 
 use anyhow::{Context, Result, ensure};
 use osp_proto::{
-    CommunityBody, ObjectId, Payload, SignedObject,
-    community::{CommunityId, CommunityMedia},
-    placement::{self, Placement, Receipt},
-    rpc::{PlacementInfo, PlacementWaiting, SubscriptionState},
+    CommunityBody, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
+    closing::{ClosingKind, ThreadClosure, ThreadReopening},
+    community::{CommunityDelete, CommunityId, CommunityMedia, thread_id},
+    placement::{self, Placement, PlacementWithdrawal, Receipt},
+    rpc::{PlacementInfo, PlacementWaiting, PostState, SubscriptionState},
 };
 use tracing::{debug, info};
 
 use crate::{
     community::NO_ROOM_FOR_OWN,
-    db::{community::Received, community_placements::Placing, now_ms},
+    db::{community::Received, community_placements::Placing, community_threads, now_ms},
     node::Core,
 };
 
@@ -273,6 +274,178 @@ impl Core {
         Ok(obj.id())
     }
 
+    /// The owner takes their `post` out of `community` (ADR 0049, 6.3):
+    /// this community only. Every node that hears of it stops showing and
+    /// serving the post there; the thread and what was said in it stay.
+    /// A new placement puts it back. Returns the withdrawal.
+    ///
+    /// Signed at once: taking something out needs no witness, and a
+    /// request for a placement that isn't signed yet is taken back with
+    /// `cancel_placing`, not this.
+    pub(crate) fn withdraw_placement(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<ObjectId> {
+        let _turn = self.placing_turn();
+        self.writer_ready(community)?;
+        let placement = self
+            .db
+            .check_withdraw(community, &self.signer.identity(), post)?;
+        let withdrawal = self.sign_community(
+            community,
+            CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement }),
+        )?;
+        info!(%community, post = %post.fmt_short(), "withdrew a post");
+        self.let_go_unused(community)?;
+        Ok(withdrawal)
+    }
+
+    /// Lets go of the files only a post that's no longer shown wanted.
+    fn let_go_unused(&self, community: &CommunityId) -> Result<()> {
+        let freed = self.db.release_unused_community_files(community)?;
+        self.letting_go
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(freed);
+        Ok(())
+    }
+
+    /// Writes a community delete for each placement in `community` whose
+    /// post this node knows its author deleted, and that has none yet
+    /// (6.0g). The owner's own placements: signed by the owner, with no
+    /// proof. Anyone else's: with the post's own signed delete as the
+    /// proof, signed with a key made for that one record and thrown
+    /// away, so the record says nothing of who subscribes here or whose
+    /// node held the delete. The node does this by itself, whoever its
+    /// owner is there. Returns how many it wrote.
+    pub(crate) fn carry_deletes(&self, community: &CommunityId) -> Result<usize> {
+        let owner = self.signer.identity();
+        let mut written = 0;
+        for due in self.db.placements_to_delete(community)? {
+            let stored = if due.author == owner {
+                self.sign_community(
+                    community,
+                    CommunityBody::Delete(CommunityDelete::own(due.placement)),
+                )
+                .map(|_| ())
+            } else {
+                let key = SecretKey::generate();
+                let record = CommunityRecord {
+                    actor: key.public(),
+                    published: osp_proto::rfc3339_from_ms(now_ms() as u64),
+                    community: Some(*community),
+                    body: CommunityBody::Delete(CommunityDelete {
+                        object: due.placement,
+                        proof: Some(Box::new(due.proof)),
+                    }),
+                };
+                SignedObject::sign(&key, &Payload::Community(record)).and_then(|obj| {
+                    match self.receive_community(&obj, None)? {
+                        Received::Stored { .. } | Received::Had | Received::Unneeded => Ok(()),
+                        other => anyhow::bail!("the carried delete wasn't stored: {other:?}"),
+                    }
+                })
+            };
+            match stored {
+                Ok(()) => {
+                    written += 1;
+                    info!(
+                        %community,
+                        placement = %due.placement.fmt_short(),
+                        own = due.author == owner,
+                        "wrote the delete of a deleted post's placement"
+                    );
+                }
+                Err(e) => debug!(%community, "a placement's delete wasn't written: {e:#}"),
+            }
+        }
+        if written > 0 {
+            self.let_go_unused(community)?;
+        }
+        Ok(written)
+    }
+
+    /// The owner, a moderator, closes the thread `post` starts in
+    /// `community` (6.3): replies dated from now on are out, on every
+    /// node, until it's reopened. Returns the closure.
+    pub(crate) fn close_thread(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<ObjectId> {
+        self.membership_ready(community)?;
+        let thread = thread_id(community, post);
+        let end = self.db.closing_end(community, &thread)?;
+        ensure!(
+            end.as_ref()
+                .is_none_or(|l| l.kind == ClosingKind::Reopening),
+            "that thread is closed already"
+        );
+        let closure = self.sign_community(
+            community,
+            CommunityBody::ThreadClosure(ThreadClosure {
+                thread,
+                after: end.map(|l| l.id),
+            }),
+        )?;
+        info!(%community, post = %post.fmt_short(), "closed a thread");
+        Ok(closure)
+    }
+
+    /// The owner, a moderator, reopens the thread `post` starts in
+    /// `community`: replies dated from now on are in again. Returns the
+    /// reopening.
+    pub(crate) fn reopen_thread(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<ObjectId> {
+        self.membership_ready(community)?;
+        let thread = thread_id(community, post);
+        let end = self
+            .db
+            .closing_end(community, &thread)?
+            .filter(|l| l.kind == ClosingKind::Closure)
+            .context("that thread isn't closed")?;
+        let reopening = self.sign_community(
+            community,
+            CommunityBody::ThreadReopening(ThreadReopening { closure: end.id }),
+        )?;
+        info!(%community, post = %post.fmt_short(), "reopened a thread");
+        Ok(reopening)
+    }
+
+    /// Where the post stands in `community` by its author's placements
+    /// held here, if any is, and whether its thread is closed now.
+    pub(crate) fn post_state(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<(Option<PostState>, bool)> {
+        let author = self
+            .db
+            .placements_of(community, post)?
+            .first()
+            .map(|p| p.author);
+        let state = match author {
+            Some(author) => self.db.post_state(community, post, &author)?,
+            None => None,
+        };
+        let closed = self
+            .db
+            .thread_closed_at(community, &thread_id(community, post), now_ms())?;
+        Ok((
+            state.map(|s| match s {
+                community_threads::PostState::Shown => PostState::Shown,
+                community_threads::PostState::NotShown => PostState::NotShown,
+                community_threads::PostState::Withdrawn => PostState::Withdrawn,
+                community_threads::PostState::Deleted => PostState::Deleted,
+            }),
+            closed,
+        ))
+    }
+
     /// The placements of `post` this node holds in `community`, oldest
     /// first, and the one the owner asked for that isn't signed yet, with
     /// why.
@@ -339,6 +512,11 @@ impl Core {
             .db
             .retry_unproved(community, now, |o| self.verify_received(o))?;
         let round = self.db.placements_round(community, now)?;
+        // A post this node knows its author deleted: each placement of
+        // it gets its delete, the author's own or carried (6.0g).
+        if let Err(e) = self.carry_deletes(community) {
+            debug!(%community, "the deletes of deleted posts' placements: {e:#}");
+        }
         // Replies that waited for a voucher its walk has decided since,
         // or for a thread this node shows now (6.2).
         let replies = self
