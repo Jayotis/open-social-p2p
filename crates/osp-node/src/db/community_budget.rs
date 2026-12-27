@@ -254,13 +254,19 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// subscriber's is here as the evidence of her replies
 /// (`community_records.evidence`) and goes with the last of them.
 ///
-/// The triggers of `REPLIES_STEP` say the same in SQL of their own, as
-/// those of `KEPT_WITH_STEP` did before it.
+/// And one from stage 6.3: a delete of a placement that was stored with
+/// it (`community_records.with_target`) is held with the placement, an
+/// ordinary record, and goes with it. One that came before its placement,
+/// which only a founder's or a member's can, is essential as any early
+/// delete is, and stays so.
+///
+/// The triggers of `THREADS_STEP` say the same in SQL of their own, as
+/// those of `REPLIES_STEP` and `KEPT_WITH_STEP` did before it.
 const ESSENTIAL: &str = "(r.id = r.community
     OR r.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
                   'writer_recognition', 'writer_acceptance', 'writer_resignation',
                   'sponsorship_withdrawal')
-    OR (r.kind = 'delete' AND r.scope IS NOT 'discussion')
+    OR (r.kind = 'delete' AND r.scope IS NOT 'discussion' AND NOT r.with_target)
     OR (r.kind = 'participation' AND NOT r.evidence)
     OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
          OR (r.kind = 'membership_voucher'
@@ -1371,7 +1377,7 @@ fn remove_all_but(
                 "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
                  SELECT r.community, r.target, r.actor FROM community_records r
                  WHERE r.community = ?1 AND r.kind = 'delete' AND r.target IS NOT NULL
-                   AND r.scope IS NOT 'discussion' AND NOT ({keep})"
+                   AND r.scope IS NOT 'discussion' AND NOT r.with_target AND NOT ({keep})"
             ),
             params![community],
         )?;
@@ -1381,13 +1387,6 @@ fn remove_all_but(
             params![community],
         )?;
     }
-    // Discussion's tombstones go with it: they're its own, bounded by its
-    // room, and a community with no records has none (ADR 0049, 6.0a:
-    // stage 6 adds nothing that outlasts a pause).
-    tx.execute(
-        "DELETE FROM community_reply_tombstones WHERE community = ?1",
-        params![community],
-    )?;
     let rows: Vec<(String, i64)> = tx
         .prepare(&format!(
             "SELECT r.id, r.bytes FROM community_records r
@@ -1401,6 +1400,14 @@ fn remove_all_but(
         remove_record(tx, community, id)?;
         freed += (*bytes).max(0) as u64;
     }
+    // Discussion's tombstones go with it: they're its own, bounded by its
+    // room, and a community with no records has none (ADR 0049, 6.0a:
+    // stage 6 adds nothing that outlasts a pause). After the records: a
+    // deleted post's placement leaves its tombstone as it goes (6.3).
+    tx.execute(
+        "DELETE FROM community_reply_tombstones WHERE community = ?1",
+        params![community],
+    )?;
     let waiting: Vec<String> = tx
         .prepare("DELETE FROM community_pending WHERE community = ?1 RETURNING id")?
         .query_map(params![community], |r| r.get(0))?

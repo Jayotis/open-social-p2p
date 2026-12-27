@@ -11,10 +11,11 @@ use crate::{
         DeviceInfo, Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus,
         FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
         IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, PlacementInfo,
-        PlacementWaiting, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer,
-        ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes,
-        SideInfo, StatusInfo, StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus,
-        TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
+        PlacementWaiting, PostState, ProfileInfo, ProfileItemKind, Reached, ReplierChoice,
+        ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus,
+        ShortOfNodes, SideInfo, StatusInfo, StorageInfo, SubscriptionCondition, SubscriptionState,
+        TorStatus, TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer,
+        WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -491,6 +492,27 @@ fn requests() -> Vec<Sample> {
         sent(
             "App CommunityPlacements",
             &Q::CommunityPlacements {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityWithdraw",
+            &Q::CommunityWithdraw {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityThreadClose",
+            &Q::CommunityThreadClose {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityThreadReopen",
+            &Q::CommunityThreadReopen {
                 community: c,
                 post: id(49),
             },
@@ -1048,6 +1070,8 @@ fn answers() -> Vec<Sample> {
                     receipts: 1,
                 }],
                 waiting: None,
+                post: Some(PostState::Shown),
+                closed: false,
             },
         ),
         sent(
@@ -1071,6 +1095,8 @@ fn answers() -> Vec<Sample> {
                           last 24 hours"
                         .into(),
                 }),
+                post: None,
+                closed: false,
             },
         ),
         sent("App answer Ok", &A::Ok),

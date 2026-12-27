@@ -549,9 +549,7 @@ mod tests {
         );
 
         let take_back = |by: &SecretKey, target: &SignedObject| {
-            let body = CommunityBody::Delete(CommunityDelete {
-                object: target.id(),
-            });
+            let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
             sign_at(by, Some(c), body, at(7))
         };
         for (by, target) in [(&alice, &open_one), (&bob, &w)] {

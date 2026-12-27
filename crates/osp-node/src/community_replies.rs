@@ -73,6 +73,11 @@ impl Core {
             );
             published_ms = published_ms.max(above.published_ms);
         }
+        // A moderator closed it (6.3): every node would let the reply go.
+        ensure!(
+            !self.db.thread_closed_at(community, &thread, published_ms)?,
+            "that thread is closed"
+        );
         ensure!(
             !self.db.discussion_day_full(community, &me, published_ms)?,
             "{DAY_FULL}"
@@ -133,7 +138,7 @@ impl Core {
         );
         self.sign_community(
             community,
-            CommunityBody::Delete(CommunityDelete { object: reply }),
+            CommunityBody::Delete(CommunityDelete::own(reply)),
         )?;
         Ok(())
     }

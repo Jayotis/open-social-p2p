@@ -164,9 +164,7 @@ pub fn remark_with(
 
 /// `by`'s delete of `target`, dated now, not written anywhere yet.
 pub fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
-    let body = CommunityBody::Delete(CommunityDelete {
-        object: target.id(),
-    });
+    let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
     sign(by, Some(community), body, now())
 }
 

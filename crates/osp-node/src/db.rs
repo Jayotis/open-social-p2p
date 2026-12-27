@@ -42,6 +42,7 @@ pub(crate) mod community_placements;
 pub(crate) mod community_replies;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
+pub(crate) mod community_threads;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
@@ -2055,6 +2056,12 @@ const MIGRATIONS: &[&str] = &[
     // such a declaration and a reply's delete aren't essential.
     community_replies::REPLIES_STEP,
     community_discussion::DISCUSSION_STEP,
+    // Stage 6.3 (ADR 0049; changes 2, 14 and 16): the mark on a deleted
+    // post's placements and on their deletes, a thread's closures and
+    // reopenings, and the triggers that keep each community's record
+    // bytes made again: a placement's delete stored with it isn't
+    // essential.
+    community_threads::THREADS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2825,6 +2832,13 @@ impl Db {
             )
             .optional()?;
         if already.is_some() {
+            // A tombstone under this ID may be someone else's, kept from
+            // an outbox this node syncs. Her own delete still takes her
+            // post out of the communities she placed it in (ADR 0049,
+            // 6.0g): placements are read by post and author.
+            if community_threads::post_deleted_ordinarily(&tx, &d.object, &d.actor, now_ms())? {
+                tx.commit()?;
+            }
             return Ok(None);
         }
         let held: Option<(String, String)> = tx
@@ -2848,9 +2862,15 @@ impl Db {
                 *actor == d.actor.to_string(),
                 "a delete of a post by someone else, refused"
             );
-        } else if !always {
+        } else if !always
+            && !community_threads::placed_anywhere(&tx, &target, &d.actor.to_string())?
+        {
             return Ok(None);
         }
+        // A placement of it in a community: the post is deleted there at
+        // once, and the delete is kept, so this node can carry it to that
+        // community (ADR 0049, 6.0g).
+        community_threads::post_deleted_ordinarily(&tx, &d.object, &d.actor, now_ms())?;
         tx.execute(
             "INSERT INTO tombstones (id, actor, delete_id, signed, received_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -7089,7 +7109,7 @@ pub(crate) mod tests {
             actor: alice.public(),
             published,
             community: Some(CommunityId::from_bytes([7; 32])),
-            body: osp_proto::CommunityBody::Delete(CommunityDelete { object: target }),
+            body: osp_proto::CommunityBody::Delete(CommunityDelete::own(target)),
         });
         for payload in [like, record] {
             let obj = SignedObject::sign(&alice, &payload).unwrap();
@@ -9755,6 +9775,7 @@ pub(crate) mod tests {
                      DROP TABLE community_placing; DROP TABLE community_list_served;
                      DROP TABLE community_replies; DROP TABLE community_discussion;
                      DROP TABLE community_reply_tombstones;
+                     DROP TABLE community_closings;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

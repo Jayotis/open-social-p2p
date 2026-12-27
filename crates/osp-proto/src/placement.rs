@@ -28,6 +28,16 @@
 //! tell which receipt is the sponsor's. A node that does hold the
 //! sponsorship checks the name against it before it shows the placement
 //! or signs for it.
+//!
+//! **Taking a post out, and putting it back** (6.3). Its author withdraws
+//! a placement with a [`PlacementWithdrawal`], for this community only,
+//! and puts the post back with a new placement that names the withdrawal
+//! in `after`. Her placements and withdrawals in a thread are a chain
+//! ([`thread_chain`]), read from the records alone, so nodes that hold
+//! the same records agree on whether the post is there. Deleting the post
+//! is another thing: a community `delete` of a placement, her own or one
+//! that carries the post's own signed delete as its proof
+//! ([`proves_deleted`]), and nothing puts a deleted post back.
 
 use anyhow::{Result, ensure};
 use iroh_base::PublicKey;
@@ -115,9 +125,33 @@ pub struct Receipt {
     pub member_basis: IssuerBasis,
 }
 
+/// The author of `placement` takes the post out of this community (ADR
+/// 0049, 6.3): this community only, and the thread stays. A new placement
+/// that names this record in `after` puts the post back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementWithdrawal {
+    pub placement: ObjectId,
+}
+
+/// Most links of one author's chain in a thread that are read: her
+/// placements and withdrawals of one post (provisional). Past that the
+/// chain stays as it is.
+pub const MAX_THREAD_LINKS: usize = 16;
+
 /// Field checks that need only the record itself.
 pub(crate) fn check_record(record: &CommunityRecord) -> Result<()> {
     match &record.body {
+        CommunityBody::PlacementWithdrawal(_) => {
+            crate::governance::parse_time(&record.published, "`published`")?;
+        }
+        CommunityBody::Delete(d) => {
+            if let Some(proof) = &d.proof {
+                ensure!(
+                    matches!(proof.stored_payload(), Ok(Payload::Delete(_))),
+                    "a delete's proof is a post's own signed delete"
+                );
+            }
+        }
         CommunityBody::Placement(p) => {
             crate::governance::parse_time(&record.published, "`published`")?;
             ensure!(
@@ -240,6 +274,163 @@ impl PlacementFacts {
             && earlier.post == self.post
             && earlier.published_ms < self.published_ms
     }
+
+    /// Whether `withdrawal` is a record it may name in `after`, given the
+    /// placement that withdrawal takes out: its author's withdrawal of
+    /// her placement of the same post here, dated before it (6.3).
+    pub fn returns_after(&self, withdrawal: &WithdrawalFacts, withdrawn: &PlacementFacts) -> bool {
+        self.after == Some(withdrawal.id)
+            && withdrawal.withdraws(withdrawn)
+            && withdrawn.author == self.author
+            && withdrawn.community == self.community
+            && withdrawn.post == self.post
+            && withdrawal.published_ms < self.published_ms
+    }
+}
+
+/// What the rules read of a placement's withdrawal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawalFacts {
+    pub id: ObjectId,
+    pub community: CommunityId,
+    pub author: PublicKey,
+    pub placement: ObjectId,
+    pub published_ms: i64,
+}
+
+impl WithdrawalFacts {
+    pub fn of(id: ObjectId, record: &CommunityRecord) -> Option<Self> {
+        let CommunityBody::PlacementWithdrawal(w) = &record.body else {
+            return None;
+        };
+        Some(Self {
+            id,
+            community: record.community?,
+            author: record.actor,
+            placement: w.placement,
+            published_ms: crate::parse_rfc3339_ms(&record.published)?,
+        })
+    }
+
+    /// Whether it takes `placement` out: it names it, in its community,
+    /// by its author's hand, dated after it.
+    pub fn withdraws(&self, placement: &PlacementFacts) -> bool {
+        self.placement == placement.id
+            && self.community == placement.community
+            && self.author == placement.author
+            && self.published_ms > placement.published_ms
+    }
+}
+
+/// Whether `proof` is the post's own signed delete, for `placement` (ADR
+/// 0049, 6.0g): an ordinary delete of the post the placement names, by
+/// the identity that signed the placement. Whoever carries it deletes
+/// nothing: it's the author's own decision, delivered. The caller has
+/// checked `proof`'s signature.
+pub fn proves_deleted(placement: &PlacementFacts, proof: &SignedObject) -> bool {
+    proof.signer() == placement.author
+        && matches!(
+            proof.stored_payload(),
+            Ok(Payload::Delete(d)) if d.object == placement.post && d.actor == placement.author
+        )
+}
+
+/// Whether `delete`, a community delete, takes `placement` back (6.0g):
+/// it names it, in its community, and is its author's own, or carries
+/// the post's own signed delete. With a proof the signer isn't read: a
+/// carrier signs with a key made for that one record. The caller has
+/// checked the proof's signature.
+pub fn deletes_placement(delete: &CommunityRecord, placement: &PlacementFacts) -> bool {
+    let CommunityBody::Delete(d) = &delete.body else {
+        return false;
+    };
+    d.object == placement.id
+        && delete.community == Some(placement.community)
+        && match &d.proof {
+            Some(proof) => proves_deleted(placement, proof),
+            None => delete.actor == placement.author,
+        }
+}
+
+/// A placement or a withdrawal, as the chain reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadLinkKind {
+    Placement,
+    Withdrawal,
+}
+
+/// One of an author's placements and withdrawals of a post in a
+/// community: what [`thread_chain`] reads of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLink {
+    pub id: ObjectId,
+    pub author: PublicKey,
+    /// From the signed record, never clamped to when a node got it.
+    pub published_ms: i64,
+    pub kind: ThreadLinkKind,
+    /// A placement's `after`, or the placement a withdrawal takes out.
+    pub names: Option<ObjectId>,
+}
+
+impl ThreadLink {
+    /// The link `record` is, if it's a placement or a withdrawal.
+    pub fn of(id: ObjectId, record: &CommunityRecord) -> Option<Self> {
+        let (kind, names) = match &record.body {
+            CommunityBody::Placement(p) => (ThreadLinkKind::Placement, p.after),
+            CommunityBody::PlacementWithdrawal(w) => {
+                (ThreadLinkKind::Withdrawal, Some(w.placement))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            author: record.actor,
+            published_ms: crate::parse_rfc3339_ms(&record.published)?,
+            kind,
+            names,
+        })
+    }
+
+    /// Whether it may follow `named`, the link it names: by the same
+    /// author, dated later, and a withdrawal only after a placement. A
+    /// placement follows either: a withdrawal, to put the post back, or
+    /// a placement that wasn't confirmed (6.1).
+    pub fn follows(&self, named: &ThreadLink) -> bool {
+        self.names == Some(named.id)
+            && self.author == named.author
+            && self.published_ms > named.published_ms
+            && (self.kind == ThreadLinkKind::Placement || named.kind == ThreadLinkKind::Placement)
+    }
+}
+
+/// One author's chain among `links`, her placements and withdrawals of
+/// one post in one community (6.3): a placement naming nothing starts it,
+/// and each link follows the one before. Where links fork, or two
+/// placements name nothing, the lowest ID counts; the others count for
+/// nothing, and so does whatever names them. At most
+/// [`MAX_THREAD_LINKS`] are read. The same whatever order they came in.
+///
+/// The caller gives the links of one thread and one author: a withdrawal
+/// doesn't say which post it's about, only which placement.
+pub fn thread_chain(links: &[ThreadLink]) -> Vec<ThreadLink> {
+    standing::chain_of(
+        links,
+        |l| l.id,
+        |l| l.kind == ThreadLinkKind::Placement && l.names.is_none(),
+        ThreadLink::follows,
+        MAX_THREAD_LINKS,
+    )
+}
+
+/// The placements a chain ends in: those after its last withdrawal. None
+/// if it ends in a withdrawal. The post is there when one of them counts
+/// (6.3: "that placement, or one before it back to the last withdrawal").
+pub fn standing_run(chain: &[ThreadLink]) -> &[ThreadLink] {
+    let from = chain
+        .iter()
+        .rposition(|l| l.kind == ThreadLinkKind::Withdrawal)
+        .map_or(0, |i| i + 1);
+    &chain[from..]
 }
 
 /// What the rules read of a receipt.
@@ -668,5 +859,176 @@ mod tests {
         let mut other_post = first.clone();
         other_post.post = id(6);
         assert!(!second.follows(&other_post), "another post");
+    }
+
+    fn link(n: u32, by: &SecretKey, at: i64, body: CommunityBody) -> ThreadLink {
+        ThreadLink::of(id(n), &record_at(by, at, body)).unwrap()
+    }
+
+    fn placed(n: u32, by: &SecretKey, at: i64, after: Option<u32>) -> ThreadLink {
+        let body = CommunityBody::Placement(Placement {
+            post: id(5),
+            media: Vec::new(),
+            authority: writer(),
+            after: after.map(id),
+        });
+        link(n, by, at, body)
+    }
+
+    fn withdrawn(n: u32, by: &SecretKey, at: i64, placement: u32) -> ThreadLink {
+        let body = CommunityBody::PlacementWithdrawal(PlacementWithdrawal {
+            placement: id(placement),
+        });
+        link(n, by, at, body)
+    }
+
+    fn ids(links: &[ThreadLink]) -> Vec<ObjectId> {
+        links.iter().map(|l| l.id).collect()
+    }
+
+    /// The chain of `links`, which is the same in every rotation and
+    /// reversed: it's read from the set, not from an order of arrival.
+    fn read(links: &[ThreadLink]) -> Vec<ThreadLink> {
+        let chain = thread_chain(links);
+        let mut turned = links.to_vec();
+        for _ in 0..links.len() {
+            turned.rotate_left(1);
+            assert_eq!(thread_chain(&turned), chain);
+            let back: Vec<ThreadLink> = turned.iter().rev().cloned().collect();
+            assert_eq!(thread_chain(&back), chain);
+        }
+        chain
+    }
+
+    /// Alice places a post, takes it out and puts it back: the chain
+    /// ends in a placement after a withdrawal, and only what follows the
+    /// withdrawal can show the post.
+    #[test]
+    fn a_post_taken_out_and_put_back_is_one_chain() {
+        let alice = key(1);
+        let links = [
+            placed(1, &alice, T0, None),
+            withdrawn(2, &alice, T0 + HOUR, 1),
+            placed(3, &alice, T0 + 2 * HOUR, Some(2)),
+        ];
+        let chain = read(&links);
+        assert_eq!(ids(&chain), [id(1), id(2), id(3)]);
+        assert_eq!(ids(standing_run(&chain)), [id(3)]);
+        // Before she put it back there was nothing to show.
+        let chain = read(&links[..2]);
+        assert!(standing_run(&chain).is_empty());
+        // And before she took it out, the first.
+        assert_eq!(ids(standing_run(&read(&links[..1]))), [id(1)]);
+        // A placement that wasn't confirmed and the one after it stand
+        // together (6.1): either may count.
+        let again = [
+            placed(1, &alice, T0, None),
+            placed(4, &alice, T0 + 30 * HOUR, Some(1)),
+        ];
+        assert_eq!(ids(standing_run(&read(&again))), [id(1), id(4)]);
+    }
+
+    /// Where the chain forks the lowest ID counts, and what names the
+    /// other counts for nothing: a withdrawal and a second placement
+    /// that both name the first.
+    #[test]
+    fn a_fork_in_a_threads_chain_is_settled_by_the_lowest_id() {
+        let alice = key(1);
+        let links = [
+            placed(1, &alice, T0, None),
+            withdrawn(7, &alice, T0 + HOUR, 1),
+            placed(6, &alice, T0 + 30 * HOUR, Some(1)),
+            // Names the withdrawal, which doesn't count.
+            placed(2, &alice, T0 + 40 * HOUR, Some(7)),
+        ];
+        let chain = read(&links);
+        assert_eq!(ids(&chain), [id(1), id(6)]);
+        assert_eq!(ids(standing_run(&chain)), [id(1), id(6)]);
+        // Two placements that name nothing: the lowest ID starts it.
+        let links = [
+            placed(9, &alice, T0, None),
+            placed(8, &alice, T0 + HOUR, None),
+            withdrawn(3, &alice, T0 + 2 * HOUR, 9),
+        ];
+        assert_eq!(ids(&read(&links)), [id(8)]);
+    }
+
+    /// A link follows only its own author's, dated before it; a
+    /// withdrawal follows a placement and nothing else; and the chain
+    /// reads 16 links and no more.
+    #[test]
+    fn a_threads_links_follow_their_authors_earlier_ones_up_to_sixteen() {
+        let (alice, mallory) = (key(1), key(2));
+        let first = placed(1, &alice, T0, None);
+        assert!(!withdrawn(2, &mallory, T0 + HOUR, 1).follows(&first));
+        assert!(!withdrawn(2, &alice, T0, 1).follows(&first));
+        assert!(!withdrawn(2, &alice, T0 - HOUR, 1).follows(&first));
+        let out = withdrawn(2, &alice, T0 + HOUR, 1);
+        assert!(out.follows(&first));
+        assert!(!withdrawn(3, &alice, T0 + 2 * HOUR, 2).follows(&out));
+        assert!(!placed(3, &mallory, T0 + 2 * HOUR, Some(2)).follows(&out));
+        assert!(placed(3, &alice, T0 + 2 * HOUR, Some(2)).follows(&out));
+
+        let mut links = vec![placed(1, &alice, T0, None)];
+        for n in 2..=20u32 {
+            let at = T0 + i64::from(n) * HOUR;
+            links.push(match n % 2 {
+                0 => withdrawn(n, &alice, at, n - 1),
+                _ => placed(n, &alice, at, Some(n - 1)),
+            });
+        }
+        let chain = read(&links);
+        assert_eq!(chain.len(), MAX_THREAD_LINKS);
+        // The 16th is a withdrawal: past it the chain stays as it is.
+        assert!(standing_run(&chain).is_empty());
+    }
+
+    /// A carried delete counts by its proof alone: the post's own signed
+    /// delete, by the identity that signed the placement. The author's
+    /// own needs none.
+    #[test]
+    fn a_placements_delete_is_its_authors_or_carries_the_posts_own() {
+        let (alice, carrier, mallory) = (key(1), key(8), key(2));
+        let p = placement(&alice, T0, writer());
+        let ordinary = |by: &SecretKey, post: ObjectId| {
+            SignedObject::sign(
+                by,
+                &Payload::Delete(crate::types::Delete {
+                    actor: by.public(),
+                    object: post,
+                    published: crate::rfc3339_from_ms(T0 as u64),
+                }),
+            )
+            .unwrap()
+        };
+        let delete = |by: &SecretKey, proof: Option<SignedObject>| {
+            record_at(
+                by,
+                T0 + HOUR,
+                CommunityBody::Delete(crate::community::CommunityDelete {
+                    object: p.id,
+                    proof: proof.map(Box::new),
+                }),
+            )
+        };
+        assert!(deletes_placement(&delete(&alice, None), &p));
+        assert!(!deletes_placement(&delete(&mallory, None), &p));
+        assert!(deletes_placement(
+            &delete(&carrier, Some(ordinary(&alice, p.post))),
+            &p
+        ));
+        // Mallory's own delete of Alice's post proves nothing, and nor
+        // does Alice's delete of another post.
+        assert!(!deletes_placement(
+            &delete(&carrier, Some(ordinary(&mallory, p.post))),
+            &p
+        ));
+        assert!(!deletes_placement(
+            &delete(&carrier, Some(ordinary(&alice, id(77)))),
+            &p
+        ));
+        // A proof that isn't a delete is refused with the record.
+        let record = delete(&carrier, Some(post(&alice, None)));
+        assert!(check_record(&record).is_err());
     }
 }

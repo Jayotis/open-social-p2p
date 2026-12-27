@@ -1578,7 +1578,7 @@ pub(super) mod tests {
         let take_back = sign_at(
             &alice,
             Some(c),
-            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            CommunityBody::Delete(CommunityDelete::own(a.id())),
             T0 + 4 * DAY_MS,
         );
         // First, before the voucher: kept, as any early delete is.
@@ -1594,7 +1594,7 @@ pub(super) mod tests {
         let again = sign_at(
             &alice,
             Some(c),
-            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            CommunityBody::Delete(CommunityDelete::own(a.id())),
             T0 + 5 * DAY_MS,
         );
         let err = receive(&db, &again).unwrap_err();
@@ -1679,9 +1679,7 @@ pub(super) mod tests {
             sign_at(
                 by,
                 Some(c),
-                CommunityBody::Delete(CommunityDelete {
-                    object: target.id(),
-                }),
+                CommunityBody::Delete(CommunityDelete::own(target.id())),
                 at,
             )
         };
@@ -1827,9 +1825,7 @@ pub(super) mod tests {
             sign_at(
                 by,
                 Some(c),
-                CommunityBody::Delete(CommunityDelete {
-                    object: target.id(),
-                }),
+                CommunityBody::Delete(CommunityDelete::own(target.id())),
                 at(5),
             )
         };
