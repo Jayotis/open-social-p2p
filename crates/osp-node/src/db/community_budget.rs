@@ -224,11 +224,21 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// because a held record is kept with it (`community_walk.handed_over`),
 /// isn't essential whatever names it or whatever its walk found.
 ///
-/// The triggers of `KEPT_WITH_STEP` say the same in SQL of their own.
+/// Two more aren't essential from stage 6.2 (change 2). A delete in the
+/// discussion scope is a delete of a reply: it's held with its record,
+/// counted as discussion and let go with it (6.0g). And a participation
+/// declaration is essential only when it's the owner's own: another
+/// subscriber's is here as the evidence of her replies
+/// (`community_records.evidence`) and goes with the last of them.
+///
+/// The triggers of `REPLIES_STEP` say the same in SQL of their own, as
+/// those of `KEPT_WITH_STEP` did before it.
 const ESSENTIAL: &str = "(r.id = r.community
-    OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
-                  'membership_reactivation', 'writer_recognition', 'writer_acceptance',
-                  'writer_resignation', 'sponsorship_withdrawal')
+    OR r.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                  'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                  'sponsorship_withdrawal')
+    OR (r.kind = 'delete' AND r.scope IS NOT 'discussion')
+    OR (r.kind = 'participation' AND NOT r.evidence)
     OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
          OR (r.kind = 'membership_voucher'
              AND EXISTS (SELECT 1 FROM community_walk w
@@ -739,7 +749,8 @@ pub(super) const KEPT_WITH_STEP: &str = "
 /// What a former subscription may keep at most: its founding record, the
 /// owner's own declarations and, from 5.3c, the owner's own membership
 /// withdrawals and reactivations (ADR 0047 §4.5 item 6).
-const REMAINS: &str = "(r.id = r.community OR r.kind IN ('participation', 'withdrawal')
+const REMAINS: &str = "(r.id = r.community
+    OR (r.kind IN ('participation', 'withdrawal') AND NOT r.evidence)
     OR r.id IN (SELECT id FROM membership_own))";
 
 /// Bytes of a community's records.

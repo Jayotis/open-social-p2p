@@ -358,8 +358,10 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
 /// before starts with, each with its table and that value. They're left
 /// out of what's compared too, and looked at on their own: each row holds
 /// the value.
-const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] =
-    &[("community_walk", "handed_over", 0)];
+const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
+    ("community_walk", "handed_over", 0),
+    ("community_records", "evidence", 0),
+];
 
 /// How many migrations those databases had run: main's when the cleanup
 /// began. Every migration since runs on them here.

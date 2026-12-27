@@ -1036,7 +1036,7 @@ pub(super) fn unproved(conn: &Connection, id: &str, signed: &str) -> Result<bool
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::db) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         Attachment, BlobHash, MediaKind, Note,
@@ -1052,27 +1052,27 @@ mod tests {
     use crate::community::Received;
     use crate::db::community_walk::tests::{T0, key, open, sign_at, subscribed, voucher, walk_all};
 
-    const HOUR: i64 = 60 * 60 * 1000;
+    pub(in crate::db) const HOUR: i64 = 60 * 60 * 1000;
 
-    fn at(day: i64) -> i64 {
+    pub(in crate::db) fn at(day: i64) -> i64 {
         T0 + day * DAY_MS
     }
 
     /// Gardeners: Alice founds it at T0 and is its founder, Bob is a
     /// Writer, and Kim and Jo are founding members with them. Jimmy only
     /// subscribes, and Mallory is nobody there.
-    struct World {
-        alice: SecretKey,
-        bob: SecretKey,
-        kim: SecretKey,
-        jo: SecretKey,
-        jimmy: SecretKey,
-        mallory: SecretKey,
-        found: SignedObject,
-        c: CommunityId,
+    pub(in crate::db) struct World {
+        pub(in crate::db) alice: SecretKey,
+        pub(in crate::db) bob: SecretKey,
+        pub(in crate::db) kim: SecretKey,
+        pub(in crate::db) jo: SecretKey,
+        pub(in crate::db) jimmy: SecretKey,
+        pub(in crate::db) mallory: SecretKey,
+        pub(in crate::db) found: SignedObject,
+        pub(in crate::db) c: CommunityId,
     }
 
-    fn world() -> World {
+    pub(in crate::db) fn world() -> World {
         let [alice, bob, kim, jo, jimmy, mallory] = [1, 2, 3, 4, 5, 6].map(key);
         let body = CommunityBody::FixtureFounding(FixtureFounding {
             name: "Gardeners".into(),
@@ -1097,17 +1097,17 @@ mod tests {
     }
 
     /// A node that subscribes to Gardeners.
-    fn node(w: &World) -> (TempDir, Db) {
+    pub(in crate::db) fn node(w: &World) -> (TempDir, Db) {
         let (dir, db) = open();
         subscribed(&db, &w.found, &w.c);
         (dir, db)
     }
 
-    fn post(by: &SecretKey, text: &str, t: i64) -> SignedObject {
+    pub(in crate::db) fn post(by: &SecretKey, text: &str, t: i64) -> SignedObject {
         post_with(by, text, t, Vec::new())
     }
 
-    fn post_with(by: &SecretKey, text: &str, t: i64, attachment: Vec<Attachment>) -> SignedObject {
+    pub(in crate::db) fn post_with(by: &SecretKey, text: &str, t: i64, attachment: Vec<Attachment>) -> SignedObject {
         SignedObject::sign(
             by,
             &Payload::Note(Note {
@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     /// By the founding record: what Alice and Bob name.
-    fn writer() -> Authority {
+    pub(in crate::db) fn writer() -> Authority {
         Authority::Writer {
             writer_basis: WriterBasis::Founding,
             member_basis: IssuerBasis::Founding,
@@ -1151,7 +1151,7 @@ mod tests {
         }
     }
 
-    fn place(
+    pub(in crate::db) fn place(
         by: &SecretKey,
         c: CommunityId,
         post: &SignedObject,
@@ -1172,11 +1172,11 @@ mod tests {
     }
 
     /// A receipt by a founding member.
-    fn receipt(by: &SecretKey, c: CommunityId, placed: &SignedObject, t: i64) -> SignedObject {
+    pub(in crate::db) fn receipt(by: &SecretKey, c: CommunityId, placed: &SignedObject, t: i64) -> SignedObject {
         receipt_on(by, c, placed, IssuerBasis::Founding, t)
     }
 
-    fn receipt_on(
+    pub(in crate::db) fn receipt_on(
         by: &SecretKey,
         c: CommunityId,
         placed: &SignedObject,
@@ -1209,11 +1209,11 @@ mod tests {
         sign_at(by, Some(c), body, t)
     }
 
-    fn take(db: &Db, obj: &SignedObject, now: i64) -> Result<Received> {
+    pub(in crate::db) fn take(db: &Db, obj: &SignedObject, now: i64) -> Result<Received> {
         db.receive_community(obj, None, now, |o| o.verify())
     }
 
-    fn take_placed(
+    pub(in crate::db) fn take_placed(
         db: &Db,
         placed: &SignedObject,
         post: &SignedObject,
@@ -1222,20 +1222,20 @@ mod tests {
         db.receive_placement(placed, post, None, now, |o| o.verify())
     }
 
-    fn refused(got: Result<Received>, why: &str) {
+    pub(in crate::db) fn refused(got: Result<Received>, why: &str) {
         let err = got.unwrap_err();
         assert!(format!("{err:#}").contains(why), "{err:#}");
     }
 
-    fn state(db: &Db, placed: &SignedObject) -> PlacementState {
+    pub(in crate::db) fn state(db: &Db, placed: &SignedObject) -> PlacementState {
         db.placement_state(&placed.id()).unwrap().unwrap()
     }
 
-    fn held(db: &Db, obj: &SignedObject) -> bool {
+    pub(in crate::db) fn held(db: &Db, obj: &SignedObject) -> bool {
         db.community_stored(&obj.id()).unwrap()
     }
 
-    fn served(db: &Db, c: &CommunityId, obj: &SignedObject) -> bool {
+    pub(in crate::db) fn served(db: &Db, c: &CommunityId, obj: &SignedObject) -> bool {
         db.community_servable(c, &obj.id()).unwrap().is_some()
     }
 
@@ -1248,7 +1248,7 @@ mod tests {
             .collect()
     }
 
-    fn waiting(db: &Db) -> i64 {
+    pub(in crate::db) fn waiting(db: &Db) -> i64 {
         db.conn()
             .query_row("SELECT COUNT(*) FROM community_pending", [], |r| r.get(0))
             .unwrap()
@@ -1265,7 +1265,7 @@ mod tests {
             .unwrap()
     }
 
-    fn essential_bytes(db: &Db, c: &CommunityId) -> i64 {
+    pub(in crate::db) fn essential_bytes(db: &Db, c: &CommunityId) -> i64 {
         db.conn()
             .query_row(
                 "SELECT essential FROM community_record_totals WHERE community = ?1",

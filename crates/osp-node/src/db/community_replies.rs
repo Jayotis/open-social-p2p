@@ -1,0 +1,1421 @@
+//! Replies on the node (ADR 0049, 6.2): what a node keeps of each, and
+//! what it decides from that.
+//!
+//! Kim answers Alice's post in Gardeners. Her reply is a small record in
+//! the discussion scope; its text and salt came beside it and are kept
+//! here, apart from the record, so her delete takes them and leaves the
+//! record (6.0b). `community_replies` has a row for each reply held:
+//! where it sits, whose it is and on which UTC day it's dated, what its
+//! basis showed when it was checked, and its text while it has one.
+//!
+//! **What it stood on is kept, not read again.** The basis is checked
+//! once, at the reply's own signed date, against the vouchers it names.
+//! Those may expire or go later, and the verdict stays with the reply.
+//!
+//! **A reply is checked in this order** ([`check`]), after its signature,
+//! its fields and what it's kept with are here: it isn't dated more than
+//! 10 minutes ahead; its declaration is its author's; the reply it
+//! answers is in its thread and not dated after it; the thread has a
+//! placement this node shows or counts; its basis holds; its text is the
+//! text it commits to and fits what it stands on; and its author's day
+//! isn't full. A reply that fails one of these is refused, except three:
+//! proof that's missing leaves it waiting, and a date ahead or a full day
+//! leave it not held, which is no fault of whoever sent it (6.0e).
+
+use anyhow::{Context, Result, bail, ensure};
+use osp_proto::{
+    ObjectId,
+    community::{CommunityId, CommunityRecord},
+    reply::{self, ReplyFacts, ReplyText, Shown, Standing},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use super::{Db, community_walk};
+
+pub(super) const REPLY: &str = "reply";
+
+/// The migration for replies (ADR 0049, 6.2; changes 2 and 8).
+///
+/// `community_replies`: a row for each reply held, which comes and goes
+/// with its record. `salt` and `text` are null once its author took it
+/// back, or if it came already deleted.
+///
+/// `community_records.evidence` marks a participation declaration taken
+/// from a peer because a reply names it (change 8). Until now a node
+/// held only its owner's own declarations, and every one was essential.
+/// Another subscriber's is kept with her replies and goes with the last.
+///
+/// What's essential changes in two places (change 2), so the triggers
+/// that keep each community's record bytes are made again, as
+/// `KEPT_WITH_STEP` made them, and say what `ESSENTIAL` says:
+///
+/// - a declaration is essential only when it's the owner's own, which is
+///   one that isn't marked as evidence;
+/// - a delete in the discussion scope, which is a delete of a reply, isn't
+///   essential. A founder's or member's delete that comes before its
+///   record has no scope yet and is essential until the record comes; the
+///   new trigger on `scope` takes its bytes out then.
+///
+/// No stored record is marked and none sits in the discussion scope
+/// outside the tests' builds, so the totals stand as they are.
+pub(super) const REPLIES_STEP: &str = "
+    ALTER TABLE community_records ADD COLUMN evidence INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE community_replies (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        thread       TEXT NOT NULL,
+        parent       TEXT,
+        author       TEXT NOT NULL,
+        day          INTEGER NOT NULL,
+        published_ms INTEGER NOT NULL,
+        standing     TEXT NOT NULL,
+        salt         TEXT,
+        text         TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX community_replies_by_day ON community_replies (community, author, day);
+    CREATE INDEX community_replies_by_thread ON community_replies (community, thread);
+    CREATE INDEX community_replies_by_parent ON community_replies (parent)
+        WHERE parent IS NOT NULL;
+    CREATE INDEX community_records_evidence ON community_records (community) WHERE evidence;
+    CREATE TRIGGER community_replies_gone AFTER DELETE ON community_records
+        WHEN OLD.kind = 'reply'
+    BEGIN
+        DELETE FROM community_replies WHERE id = OLD.id;
+    END;
+
+    DROP TRIGGER community_totals_record_in;
+    DROP TRIGGER community_totals_record_out;
+    DROP TRIGGER community_totals_dep_in;
+    DROP TRIGGER community_totals_dep_out;
+    DROP TRIGGER community_totals_walk_in;
+    DROP TRIGGER community_totals_walk_valid;
+    DROP TRIGGER community_totals_walk_not_valid;
+    DROP TRIGGER community_totals_walk_out;
+    DROP TRIGGER community_totals_walk_handed;
+    DROP TRIGGER community_totals_walk_not_handed;
+    DROP TRIGGER community_totals_walk_in_handed;
+    DROP TRIGGER community_totals_walk_out_handed;
+    DROP TRIGGER community_totals_record_fixed;
+
+    CREATE TRIGGER community_totals_record_in AFTER INSERT ON community_records
+    BEGIN
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals
+           SET records = records + NEW.bytes,
+               essential = essential + CASE WHEN (NEW.id = NEW.community
+            OR (NEW.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (NEW.kind = 'delete' AND NEW.scope IS NOT 'discussion')
+             OR (NEW.kind = 'participation' AND NOT NEW.evidence))
+            OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = NEW.id)
+                 OR (NEW.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = NEW.id AND w.verdict = 'valid')))
+                AND NOT EXISTS (SELECT 1 FROM community_walk w
+                                WHERE w.id = NEW.id AND w.handed_over)))
+                   THEN NEW.bytes ELSE 0 END
+         WHERE community = NEW.community;
+    END;
+    CREATE TRIGGER community_totals_record_out BEFORE DELETE ON community_records
+    BEGIN
+        UPDATE community_record_totals
+           SET records = records - OLD.bytes,
+               essential = essential - CASE WHEN (OLD.id = OLD.community
+            OR (OLD.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (OLD.kind = 'delete' AND OLD.scope IS NOT 'discussion')
+             OR (OLD.kind = 'participation' AND NOT OLD.evidence))
+            OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = OLD.id)
+                 OR (OLD.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = OLD.id AND w.verdict = 'valid')))
+                AND NOT EXISTS (SELECT 1 FROM community_walk w
+                                WHERE w.id = OLD.id AND w.handed_over)))
+                   THEN OLD.bytes ELSE 0 END
+         WHERE community = OLD.community;
+    END;
+
+    CREATE TRIGGER community_totals_dep_in AFTER INSERT ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = NEW.needs AND d.record <> NEW.record)
+           AND NOT EXISTS (SELECT 1 FROM community_walk w
+                           WHERE w.id = NEW.needs AND w.handed_over)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.needs AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+    CREATE TRIGGER community_totals_dep_out AFTER DELETE ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_walk w
+                           WHERE w.id = OLD.needs AND w.handed_over)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.needs AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+
+    CREATE TRIGGER community_totals_walk_in AFTER INSERT ON community_walk
+        WHEN NEW.verdict = 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_valid AFTER UPDATE OF verdict ON community_walk
+        WHEN NEW.verdict = 'valid' AND OLD.verdict <> 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_not_valid AFTER UPDATE OF verdict ON community_walk
+        WHEN OLD.verdict = 'valid' AND NEW.verdict <> 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_out AFTER DELETE ON community_walk
+        WHEN OLD.verdict = 'valid' AND NOT OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = OLD.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.id AND (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence))
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+
+    CREATE TRIGGER community_totals_walk_handed AFTER UPDATE OF handed_over ON community_walk
+        WHEN NEW.handed_over AND NOT OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence)))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND OLD.verdict = 'valid')));
+    END;
+    CREATE TRIGGER community_totals_walk_not_handed AFTER UPDATE OF handed_over ON community_walk
+        WHEN OLD.handed_over AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence)))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND OLD.verdict = 'valid')));
+    END;
+    CREATE TRIGGER community_totals_walk_in_handed AFTER INSERT ON community_walk
+        WHEN NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence)))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND 0)));
+    END;
+    CREATE TRIGGER community_totals_walk_out_handed AFTER DELETE ON community_walk
+        WHEN OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = OLD.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = OLD.id AND NOT (x.id = x.community
+                 OR (x.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship_withdrawal')
+             OR (x.kind = 'delete' AND x.scope IS NOT 'discussion')
+             OR (x.kind = 'participation' AND NOT x.evidence)))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND 0)));
+    END;
+
+    CREATE TRIGGER community_totals_record_fixed
+        BEFORE UPDATE OF id, community, kind, bytes, evidence ON community_records
+    BEGIN
+        SELECT RAISE(ABORT, 'a stored community record keeps its size, kind and community');
+    END;
+    CREATE TRIGGER community_totals_record_scope AFTER UPDATE OF scope ON community_records
+        WHEN NEW.kind = 'delete'
+         AND (OLD.scope IS 'discussion') <> (NEW.scope IS 'discussion')
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential
+               + CASE WHEN NEW.scope IS 'discussion' THEN -NEW.bytes ELSE NEW.bytes END
+         WHERE community = NEW.community
+           AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = NEW.id);
+    END;";
+
+/// What a node does with a reply that passed its signature and has what
+/// it's kept with ([`check`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Checked {
+    /// It's taken, standing on this, with this text: none if its author
+    /// took it back.
+    Take {
+        standing: Standing,
+        text: Option<ReplyText>,
+    },
+    /// Proof is missing: it waits for these vouchers to be here and
+    /// walked, or, with none named, for its thread to be shown.
+    Wait(Vec<ObjectId>),
+    /// Not held, and not refused: nothing is wrong with it (6.0e).
+    NotHeld(&'static str),
+}
+
+/// What a reply not held for its date says.
+pub(super) const DATED_AHEAD: &str = "it's dated more than 10 minutes ahead of this node's clock";
+/// What a reply not held for its author's limit says.
+pub(super) const DAY_FULL: &str = "this node holds its author's replies for that day already";
+
+/// The thread's place in the pending table's waits, for a reply whose
+/// thread this node doesn't show: no record has this ID, so nothing that's
+/// stored wakes the reply, and a round looks at it again.
+pub(super) fn thread_wait(r: &ReplyFacts) -> ObjectId {
+    ObjectId::from_bytes(*r.thread.as_bytes())
+}
+
+/// Whether this node shows the thread a reply names, or counts it:
+/// it holds a placement of it that's confirmed or shown meanwhile,
+/// whether or not it was withdrawn or deleted since.
+fn thread_stands(tx: &Transaction, r: &ReplyFacts) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT 1 FROM community_placements
+             WHERE community = ?1 AND thread = ?2 AND (confirmed OR shown) LIMIT 1",
+        )?
+        .query_row(
+            params![r.community.to_string(), r.thread.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The stored record `id`, as signed.
+fn signed(tx: &Transaction, id: &ObjectId) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached("SELECT signed FROM community_records WHERE id = ?1")?
+        .query_row(params![id.to_string()], |r| r.get(0))
+        .optional()?)
+}
+
+fn parsed(signed: &str) -> Result<CommunityRecord> {
+    let obj: osp_proto::SignedObject =
+        serde_json::from_str(signed).context("corrupt community record")?;
+    match obj.stored_payload()? {
+        osp_proto::Payload::Community(record) => Ok(record),
+        other => bail!("a {} isn't a community record", other.kind()),
+    }
+}
+
+/// Whether `r`'s author took it back, by anything this node holds: their
+/// delete of it stored, or waiting in the pending table for it to come
+/// (6.0g), or a tombstone of theirs for it. Then its text is never kept,
+/// whatever came beside it.
+pub(super) fn taken_back(tx: &Transaction, r: &ReplyFacts) -> Result<bool> {
+    let (id, author, community) = (
+        r.id.to_string(),
+        r.author.to_string(),
+        r.community.to_string(),
+    );
+    if tx
+        .prepare_cached(
+            "SELECT 1 FROM community_records
+             WHERE kind = 'delete' AND target = ?1 AND actor = ?2 AND community = ?3
+             UNION ALL
+             SELECT 1 FROM community_tombstones
+             WHERE target = ?1 AND actor = ?2 AND community = ?3
+             LIMIT 1",
+        )?
+        .query_row(params![id, author, community], |_| Ok(()))
+        .optional()?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let waiting: Vec<String> = tx
+        .prepare_cached(
+            "SELECT p.signed FROM community_waits w
+             JOIN community_pending p ON p.id = w.waiting
+             WHERE w.missing = ?1 AND p.community = ?2",
+        )?
+        .query_map(params![id, community], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for signed in waiting {
+        let record = parsed(&signed)?;
+        if record.deletes() == Some(r.id) && record.actor == r.author {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How many replies this node holds from `r`'s author in its community
+/// for the UTC day of its date, deleted ones among them: a reply and its
+/// delete still took one of the day's places.
+fn held_that_day(tx: &Transaction, r: &ReplyFacts) -> Result<usize> {
+    let n: i64 = tx
+        .prepare_cached(
+            "SELECT COUNT(*) FROM community_replies
+             WHERE community = ?1 AND author = ?2 AND day = ?3",
+        )?
+        .query_row(
+            params![r.community.to_string(), r.author.to_string(), r.day()],
+            |row| row.get(0),
+        )?;
+    Ok(n as usize)
+}
+
+/// Whether this node may take the reply `r`, with `beside` the text that
+/// came with it, at `now` (the module's list). An error refuses it.
+pub(super) fn check(
+    tx: &Transaction,
+    community: &CommunityId,
+    r: &ReplyFacts,
+    beside: Option<&ReplyText>,
+    now: i64,
+) -> Result<Checked> {
+    if r.published_ms > now + reply::AHEAD_MS {
+        return Ok(Checked::NotHeld(DATED_AHEAD));
+    }
+    // Both were here when the reply came. One that went since, while the
+    // reply waited for something else, is waited for again.
+    let Some(declaration) = signed(tx, &r.declaration)? else {
+        return Ok(Checked::Wait(vec![r.declaration]));
+    };
+    ensure!(
+        r.declared_by(&parsed(&declaration)?, r.declaration),
+        "a reply names its author's participation in the community, dated at or before it"
+    );
+    if let Some(parent) = r.parent {
+        let Some(above) = signed(tx, &parent)? else {
+            return Ok(Checked::Wait(vec![parent]));
+        };
+        let above = ReplyFacts::of(parent, &parsed(&above)?)
+            .context("the record it answers isn't a reply")?;
+        ensure!(
+            r.sits_under(&above),
+            "a reply answers a reply of its own thread, dated no later than it"
+        );
+    }
+    if !thread_stands(tx, r)? {
+        return Ok(Checked::Wait(vec![thread_wait(r)]));
+    }
+    let evidence = match &r.basis {
+        Some(basis) => Some(community_walk::evidence(tx, community, basis)?),
+        None => None,
+    };
+    let standing = match &evidence {
+        Some(evidence) => r.standing(evidence),
+        None => Shown::As(Standing::Newcomer),
+    };
+    let standing = match standing {
+        Shown::As(standing) => standing,
+        Shown::Fails(why) => bail!("a reply's basis doesn't hold: {why}"),
+        Shown::Unknown { undecided } => return Ok(Checked::Wait(undecided)),
+    };
+    let text = match (taken_back(tx, r)?, beside) {
+        (true, _) => None,
+        (false, Some(text)) => {
+            r.carries(text, standing)?;
+            Some(text.clone())
+        }
+        (false, None) => bail!("a reply came without its text"),
+    };
+    if held_that_day(tx, r)? >= standing.a_day() {
+        return Ok(Checked::NotHeld(DAY_FULL));
+    }
+    Ok(Checked::Take { standing, text })
+}
+
+/// Keeps what the node decided of the stored reply `r`.
+pub(super) fn stored(
+    tx: &Transaction,
+    r: &ReplyFacts,
+    standing: Standing,
+    text: Option<&ReplyText>,
+) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO community_replies
+         (id, community, thread, parent, author, day, published_ms, standing, salt, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?
+    .execute(params![
+        r.id.to_string(),
+        r.community.to_string(),
+        r.thread.to_string(),
+        r.parent.map(|p| p.to_string()),
+        r.author.to_string(),
+        r.day(),
+        r.published_ms,
+        standing.as_str(),
+        text.map(|t| t.salt.as_str()),
+        text.map(|t| t.text.as_str()),
+    ])?;
+    Ok(())
+}
+
+/// Lets go of `community`'s declarations held as evidence that no held
+/// reply names any more (6.2: "a declaration is kept while a reply naming
+/// it is, and goes with the last"). Returns how many went.
+///
+/// A declaration comes in for a reply that's still waiting, so for its
+/// first 20 minutes, the longest a record waits, nothing may name it yet
+/// and it's left alone. One that goes while a later reply still waits for
+/// something else is asked for again when that reply is checked.
+pub(super) fn drop_unnamed_evidence(tx: &Transaction, community: &str, now: i64) -> Result<usize> {
+    let unnamed: Vec<String> = tx
+        .prepare_cached(
+            "SELECT r.id FROM community_records r INDEXED BY community_records_evidence
+             WHERE r.community = ?1 AND r.evidence AND r.received_ms <= ?2
+               AND NOT EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = r.id)",
+        )?
+        .query_map(params![community, now - super::community::PENDING_FOR_MS], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &unnamed {
+        super::community_budget::remove_record(tx, community, id)?;
+    }
+    Ok(unnamed.len())
+}
+
+/// Its author took the reply `id` back: the text and the salt go, and the
+/// record stays (6.0b).
+pub(super) fn take_back(tx: &Connection, id: &ObjectId, author: &str) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE community_replies SET salt = NULL, text = NULL WHERE id = ?1 AND author = ?2",
+    )?
+    .execute(params![id.to_string(), author])?;
+    Ok(())
+}
+
+/// The text of the reply `id`, if this node holds it live.
+pub(super) fn text(conn: &Connection, id: &ObjectId) -> Result<Option<ReplyText>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT salt, text FROM community_replies
+             WHERE id = ?1 AND salt IS NOT NULL AND text IS NOT NULL",
+        )?
+        .query_row(params![id.to_string()], |r| {
+            Ok(ReplyText {
+                salt: r.get(0)?,
+                text: r.get(1)?,
+            })
+        })
+        .optional()?)
+}
+
+impl Db {
+    /// The text of the reply `id`, to send beside it, if this node holds
+    /// it live (6.0b).
+    pub(crate) fn community_text_beside(&self, id: &ObjectId) -> Result<Option<ReplyText>> {
+        text(&self.conn(), id)
+    }
+
+    /// Whether carrying the stored record `id` to a node that lacked it is
+    /// work (ADR 0049, 6.0i; change 12). Carrying a record that no
+    /// recognized member's standing is behind never is: a reply whose own
+    /// basis didn't show a member, the delete of one, or a declaration
+    /// held as a reply's evidence. Free identities can make any number of
+    /// those, and a need made for nothing isn't a need the community has.
+    /// Read from the reply's own basis, as this node judged it, never
+    /// from the part of the room it's counted in.
+    pub(crate) fn community_work_to_carry(&self, id: &ObjectId) -> Result<bool> {
+        let work: Option<bool> = self
+            .conn()
+            .prepare_cached(
+                "SELECT CASE
+                     WHEN r.kind = 'reply' THEN COALESCE(
+                         (SELECT q.standing = 'member' FROM community_replies q
+                          WHERE q.id = r.id), 0)
+                     WHEN r.kind = 'delete' AND r.scope IS 'discussion' THEN COALESCE(
+                         (SELECT q.standing = 'member' FROM community_replies q
+                          WHERE q.id = r.target), 1)
+                     WHEN r.kind = 'participation' THEN 0
+                     ELSE 1 END
+                 FROM community_records r WHERE r.id = ?1",
+            )?
+            .query_row(params![id.to_string()], |r| r.get(0))
+            .optional()?;
+        Ok(work.unwrap_or(true))
+    }
+}
+
+#[cfg(test)]
+pub(in crate::db) mod tests {
+    use iroh::SecretKey;
+    use osp_proto::{
+        SignedObject,
+        community::{CommunityBody, CommunityDelete, Participation, Scope, ThreadId, thread_id},
+        reply::Reply,
+        standing::IssuerBasis,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::community::Received;
+    use crate::db::community_placements::tests::{
+        HOUR, World, at, essential_bytes, held, node, place, post, receipt, refused, served, take,
+        take_placed, waiting, world, writer,
+    };
+    use crate::db::community_walk::tests::{key, sign_at, voucher};
+
+    const MINUTE: i64 = 60 * 1000;
+    const WALK: usize = osp_proto::standing::WALK_BATCH;
+
+    /// Gardeners (`world`), with Bob's post "Tomatoes" placed on day 1.
+    pub(in crate::db) struct Talk {
+        pub(in crate::db) w: World,
+        pub(in crate::db) post: SignedObject,
+        pub(in crate::db) placed: SignedObject,
+        pub(in crate::db) thread: ThreadId,
+    }
+
+    pub(in crate::db) fn talk() -> Talk {
+        let w = world();
+        let post = post(&w.bob, "Tomatoes", at(1));
+        let placed = place(&w.bob, w.c, &post, writer(), None, at(1));
+        let thread = thread_id(&w.c, &post.id());
+        Talk {
+            w,
+            post,
+            placed,
+            thread,
+        }
+    }
+
+    /// A node that subscribes to Gardeners and took Bob's placement in
+    /// its first hour, so it shows the thread.
+    pub(in crate::db) fn listening(t: &Talk) -> (TempDir, Db) {
+        let (dir, db) = node(&t.w);
+        take_placed(&db, &t.placed, &t.post, at(1) + HOUR).unwrap();
+        (dir, db)
+    }
+
+    /// The node some peer's records come from.
+    fn peer() -> Option<iroh::EndpointId> {
+        Some(key(99).public())
+    }
+
+    pub(in crate::db) fn declare(by: &SecretKey, t: &Talk, at: i64) -> SignedObject {
+        sign_at(
+            by,
+            Some(t.w.c),
+            CommunityBody::Participation(Participation {}),
+            at,
+        )
+    }
+
+    /// A reply and the text that travels beside it.
+    pub(in crate::db) type Said = (SignedObject, ReplyText);
+
+    pub(in crate::db) fn say(
+        by: &SecretKey,
+        t: &Talk,
+        under: Option<&Said>,
+        declaration: &SignedObject,
+        basis: Option<IssuerBasis>,
+        text: &str,
+        at: i64,
+    ) -> Said {
+        say_in(by, t, t.thread, under, declaration, basis, text, at)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn say_in(
+        by: &SecretKey,
+        t: &Talk,
+        thread: ThreadId,
+        under: Option<&Said>,
+        declaration: &SignedObject,
+        basis: Option<IssuerBasis>,
+        text: &str,
+        at: i64,
+    ) -> Said {
+        let text = ReplyText::new([7; reply::SALT_BYTES], text);
+        let body = CommunityBody::Reply(Reply {
+            thread,
+            parent: under.map(|(r, _)| r.id()),
+            declaration: declaration.id(),
+            basis,
+            text: text.hash().unwrap(),
+        });
+        (sign_at(by, Some(t.w.c), body, at), text)
+    }
+
+    fn on(vouchers: &[&SignedObject]) -> Option<IssuerBasis> {
+        Some(IssuerBasis::Vouchers {
+            vouchers: vouchers.iter().map(|v| v.id()).collect(),
+        })
+    }
+
+    fn founding() -> Option<IssuerBasis> {
+        Some(IssuerBasis::Founding)
+    }
+
+    pub(in crate::db) fn take_back(by: &SecretKey, t: &Talk, said: &Said, at: i64) -> SignedObject {
+        let body = CommunityBody::Delete(CommunityDelete {
+            object: said.0.id(),
+        });
+        sign_at(by, Some(t.w.c), body, at)
+    }
+
+    /// The reply comes from a peer with its text beside it.
+    pub(in crate::db) fn hear(db: &Db, said: &Said, now: i64) -> Result<Received> {
+        db.receive_reply(&said.0, &said.1, peer(), now, |o| o.verify())
+    }
+
+    /// Any other record comes from a peer.
+    pub(in crate::db) fn from_peer(db: &Db, obj: &SignedObject, now: i64) -> Result<Received> {
+        db.receive_community(obj, peer(), now, |o| o.verify())
+    }
+
+    /// A reply with its declaration, which is asked for as what it waits
+    /// for.
+    pub(in crate::db) fn hear_with(
+        db: &Db,
+        said: &Said,
+        declaration: &SignedObject,
+        now: i64,
+    ) -> Result<Received> {
+        let got = hear(db, said, now)?;
+        if !held(db, declaration) && db.community_pending(&said.0.id())? {
+            from_peer(db, declaration, now)?;
+            if held(db, &said.0) {
+                return Ok(Received::Stored { woke: 0 });
+            }
+        }
+        Ok(got)
+    }
+
+    fn size(record: &SignedObject) -> i64 {
+        serde_json::to_string(record).unwrap().len() as i64
+    }
+
+    fn stored() -> Received {
+        Received::Stored { woke: 0 }
+    }
+
+    /// What the node judged the held reply to stand on.
+    fn stands(db: &Db, said: &Said) -> Option<String> {
+        db.conn()
+            .query_row(
+                "SELECT standing FROM community_replies WHERE id = ?1",
+                params![said.0.id().to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn text_of(db: &Db, said: &Said) -> Option<String> {
+        db.community_text_beside(&said.0.id())
+            .unwrap()
+            .map(|t| t.text)
+    }
+
+    /// The IDs a peer is listed of the community's discussion, in order.
+    fn discussion(db: &Db, c: &CommunityId) -> Vec<ObjectId> {
+        db.community_ids(c, Scope::Discussion, 0, 10_000)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    }
+
+    const SCOPES: [Scope; 6] = [
+        Scope::Discovery,
+        Scope::Content,
+        Scope::Discussion,
+        Scope::Membership,
+        Scope::Moderation,
+        Scope::Administration,
+    ];
+
+    fn retry(db: &Db, c: &CommunityId, now: i64) -> usize {
+        db.retry_replies(c, now, |o| o.verify()).unwrap()
+    }
+
+    /// Kim, a founding member, answers Bob's post. Her reply names her
+    /// declaration, which a node takes from a peer only as what a reply
+    /// waiting here names: nobody's declaration comes in otherwise. The
+    /// reply is held with its text and served; the declaration is served
+    /// by its ID and listed in no scope; and nothing of it is essential.
+    /// Text that isn't what the reply commits to is refused, and so is a
+    /// reply with no text, one that names another's declaration, and one
+    /// dated before its declaration.
+    #[test]
+    fn a_reply_is_taken_with_its_text_and_its_authors_declaration() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let c = t.w.c;
+        let before = essential_bytes(&db, &c);
+        let declared = declare(&t.w.kim, &t, at(1));
+        let said = say(
+            &t.w.kim,
+            &t,
+            None,
+            &declared,
+            founding(),
+            "Lovely tomatoes",
+            at(1) + 2 * HOUR,
+        );
+        let now = at(1) + 3 * HOUR;
+
+        refused(
+            from_peer(&db, &declared, now),
+            "kept only from its node's owner",
+        );
+        refused(take(&db, &said.0, now), "came without its text");
+        assert_eq!(
+            hear(&db, &said, now).unwrap(),
+            Received::Waiting {
+                missing: vec![declared.id()]
+            }
+        );
+        assert_eq!(
+            from_peer(&db, &declared, now).unwrap(),
+            Received::Stored { woke: 1 }
+        );
+        assert!(held(&db, &said.0) && held(&db, &declared));
+        assert_eq!(text_of(&db, &said).as_deref(), Some("Lovely tomatoes"));
+        assert_eq!(stands(&db, &said).as_deref(), Some("member"));
+
+        assert!(served(&db, &c, &said.0) && served(&db, &c, &declared));
+        assert_eq!(discussion(&db, &c), vec![said.0.id()]);
+        for scope in SCOPES {
+            let listed = db.community_ids(&c, scope, 0, 10_000).unwrap();
+            assert!(listed.iter().all(|r| r.id != declared.id()), "{scope:?}");
+        }
+        assert_eq!(essential_bytes(&db, &c), before);
+        assert_eq!(waiting(&db), 0);
+
+        let later = at(1) + 4 * HOUR;
+        let (second, _) = say(&t.w.kim, &t, None, &declared, founding(), "Beans too", later);
+        let other = ReplyText::new([7; reply::SALT_BYTES], "Buy my seeds");
+        refused(
+            db.receive_reply(&second, &other, peer(), later, |o| o.verify()),
+            "isn't the text it commits to",
+        );
+        let jo_s = declare(&t.w.jo, &t, at(1));
+        let borrowed = say(&t.w.jo, &t, None, &declared, founding(), "Me too", later);
+        refused(
+            hear(&db, &borrowed, later),
+            "names its author's participation",
+        );
+        let early = say(&t.w.jo, &t, None, &jo_s, founding(), "First!", at(1) - HOUR);
+        hear(&db, &early, later).unwrap();
+        from_peer(&db, &jo_s, later).unwrap();
+        assert!(!held(&db, &early.0) && waiting(&db) == 0);
+        refused(
+            hear(&db, &early, later),
+            "names its author's participation",
+        );
+    }
+
+    /// Jimmy only subscribes. With no basis his reply carries emoji and
+    /// nothing else. A voucher from Alice's node opens text for him, ten
+    /// a day in the newcomers' part; Alice's and Bob's together show a
+    /// member. The reply waits while a voucher it names isn't here, and
+    /// while it's here and not yet walked, and is taken when the walk has
+    /// decided. A basis that fails with everything known is refused: a
+    /// voucher for someone else, or one dated after the reply.
+    #[test]
+    fn what_a_reply_may_carry_is_read_from_its_basis() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, jimmy) = (t.w.c, &t.w.jimmy);
+        let declared = declare(jimmy, &t, at(1));
+        let day = at(3);
+
+        let sprout = say(jimmy, &t, None, &declared, None, "🌱 👍🏽", day);
+        assert_eq!(hear_with(&db, &sprout, &declared, day).unwrap(), stored());
+        assert_eq!(stands(&db, &sprout).as_deref(), Some("newcomer"));
+        let word = say(jimmy, &t, None, &declared, None, "🌱 nice", day);
+        refused(hear(&db, &word, day), "carries emoji and nothing else");
+        let spaces = say(jimmy, &t, None, &declared, None, " \n ", day);
+        refused(hear(&db, &spaces, day), "carries emoji and nothing else");
+
+        // One voucher: the reply waits for it, then for its walk.
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        let text = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice]),
+            "Mine are late",
+            day,
+        );
+        assert_eq!(
+            hear(&db, &text, day).unwrap(),
+            Received::Waiting {
+                missing: vec![by_alice.id()]
+            }
+        );
+        take(&db, &by_alice, day).unwrap();
+        assert!(held(&db, &by_alice) && !held(&db, &text.0));
+        assert!(db.community_pending(&text.0.id()).unwrap());
+        assert_eq!(retry(&db, &c, day), 0, "not walked yet");
+        db.walk_vouchers(&c, WALK, day).unwrap();
+        assert_eq!(retry(&db, &c, day), 1);
+        assert_eq!(stands(&db, &text).as_deref(), Some("vouched"));
+        assert_eq!(text_of(&db, &text).as_deref(), Some("Mine are late"));
+
+        // Two issuers: a recognized member.
+        let by_bob = voucher(&t.w.bob, c, jimmy, &[], 2);
+        take(&db, &by_bob, day).unwrap();
+        db.walk_vouchers(&c, WALK, day).unwrap();
+        let both = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice, &by_bob]),
+            "Thanks, both",
+            day,
+        );
+        assert_eq!(hear(&db, &both, day).unwrap(), stored());
+        assert_eq!(stands(&db, &both).as_deref(), Some("member"));
+
+        // What fails with everything known.
+        let for_kim = voucher(&t.w.alice, c, &t.w.kim, &[], 2);
+        take(&db, &for_kim, day).unwrap();
+        db.walk_vouchers(&c, WALK, day).unwrap();
+        let hers = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&for_kim]),
+            "Not mine",
+            day,
+        );
+        refused(hear(&db, &hers, day), "basis doesn't hold");
+        let before = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice]),
+            "Too soon",
+            at(2) - HOUR,
+        );
+        refused(hear(&db, &before, day), "basis doesn't hold");
+        assert_eq!(waiting(&db), 0);
+    }
+
+    /// A reply is judged at its own signed date, and stays judged (6.2).
+    /// Jimmy's reply of day 10 names Alice's voucher of day 2, which runs
+    /// out on day 32. A node that holds the voucher takes the reply on
+    /// day 50 as it would have on day 10. Past its 60 days the voucher
+    /// stays for the reply, handed over and not essential, and the reply
+    /// and what it stood on are as they were.
+    #[test]
+    fn a_reply_signed_while_its_voucher_was_valid_is_taken_after_it_expired() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, jimmy) = (t.w.c, &t.w.jimmy);
+        let declared = declare(jimmy, &t, at(1));
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        take(&db, &by_alice, at(2)).unwrap();
+        db.walk_vouchers(&c, WALK, at(2)).unwrap();
+        let founding_only = essential_bytes(&db, &c) - size(&by_alice);
+
+        let said = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice]),
+            "Mine are late",
+            at(10),
+        );
+        assert_eq!(hear_with(&db, &said, &declared, at(50)).unwrap(), stored());
+        assert_eq!(stands(&db, &said).as_deref(), Some("vouched"));
+
+        db.walk_vouchers(&c, WALK, at(70)).unwrap();
+        assert!(held(&db, &by_alice) && held(&db, &said.0));
+        assert!(served(&db, &c, &by_alice) && served(&db, &c, &said.0));
+        assert_eq!(essential_bytes(&db, &c), founding_only);
+        assert_eq!(text_of(&db, &said).as_deref(), Some("Mine are late"));
+
+        // And a new reply that names it now is judged at its own date:
+        // the voucher ran out on day 32.
+        let stale = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice]),
+            "Still here",
+            at(69),
+        );
+        refused(hear(&db, &stale, at(70)), "basis doesn't hold");
+    }
+    /// The maintainer's second question for 6.2 (2026-12-26): a reply
+    /// that names a voucher past its 60 days.
+    ///
+    /// Jimmy's reply of day 10 names Alice's voucher of day 2. Kim's node
+    /// has held both since then: on day 70 the voucher is handed over,
+    /// the reply is as it was, and Jo's new reaction under it is taken.
+    ///
+    /// Another node subscribes on day 70. It's offered Jo's reaction,
+    /// asks for Jimmy's reply above it, and for the voucher that names.
+    /// The voucher is past the 60 days a node takes vouchers in for, and
+    /// what would prove it is no longer kept anywhere, so it isn't taken
+    /// in. Jimmy's reply is unknown there: it waits its 20 minutes and is
+    /// passed, not refused, and Jo's reaction under it with it. Nothing
+    /// stays behind, and the same reply offered again is looked at again.
+    /// A reaction on the post itself is taken there as anywhere.
+    #[test]
+    fn a_reply_naming_a_voucher_past_its_60_days_is_unknown_where_the_voucher_isnt_held() {
+        let t = talk();
+        let (c, jimmy, jo) = (t.w.c, &t.w.jimmy, &t.w.jo);
+        let declared = declare(jimmy, &t, at(1));
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        let old = say(
+            jimmy,
+            &t,
+            None,
+            &declared,
+            on(&[&by_alice]),
+            "Mine are late",
+            at(10),
+        );
+        let jo_s = declare(jo, &t, at(1));
+        let under = say(jo, &t, Some(&old), &jo_s, None, "👍", at(69));
+        let beside = say(jo, &t, None, &jo_s, None, "🍅", at(69));
+        let now = at(70);
+
+        let (_d1, early) = listening(&t);
+        take(&early, &by_alice, at(2)).unwrap();
+        early.walk_vouchers(&c, WALK, at(2)).unwrap();
+        assert_eq!(
+            hear_with(&early, &old, &declared, at(10)).unwrap(),
+            stored()
+        );
+        early.walk_vouchers(&c, WALK, now).unwrap();
+        assert_eq!(hear_with(&early, &under, &jo_s, now).unwrap(), stored());
+        for r in [&by_alice, &old.0, &under.0] {
+            assert!(held(&early, r) && served(&early, &c, r));
+        }
+
+        // The node that subscribes on day 70 goes by the placement's
+        // receipts, and shows the thread.
+        let (_d2, late) = node(&t.w);
+        take_placed(&late, &t.placed, &t.post, now).unwrap();
+        for witness in [&t.w.kim, jo] {
+            take(&late, &receipt(witness, c, &t.placed, at(1) + 2 * HOUR), now).unwrap();
+        }
+        assert!(held(&late, &t.placed));
+
+        assert_eq!(
+            hear(&late, &under, now).unwrap(),
+            Received::Waiting {
+                missing: vec![old.0.id(), jo_s.id()]
+            }
+        );
+        from_peer(&late, &jo_s, now).unwrap();
+        assert_eq!(
+            hear(&late, &old, now).unwrap(),
+            Received::Waiting {
+                missing: vec![declared.id(), by_alice.id()]
+            }
+        );
+        from_peer(&late, &declared, now).unwrap();
+        assert_eq!(from_peer(&late, &by_alice, now).unwrap(), Received::Unneeded);
+        assert_eq!(retry(&late, &c, now), 0);
+        assert!(!held(&late, &old.0) && !held(&late, &under.0));
+        assert_eq!(hear(&late, &beside, now).unwrap(), stored());
+
+        // Passed after 20 minutes, with nothing refused and nothing left.
+        let after = now + 21 * MINUTE;
+        assert_eq!(late.expire_community_pending(after).unwrap(), 2);
+        assert_eq!(retry(&late, &c, after), 0);
+        assert!(held(&late, &jo_s) && !held(&late, &declared));
+        assert_eq!(discussion(&late, &c), vec![beside.0.id()]);
+        assert!(matches!(
+            hear(&late, &old, after).unwrap(),
+            Received::Waiting { .. }
+        ));
+    }
+
+    /// Kim takes her reply back. Every node that holds it drops the text
+    /// and the salt and keeps the record, which is still served, with her
+    /// delete as what travels beside it. The delete is discussion's, and
+    /// nothing essential. A node that's given the delete and the record,
+    /// in that order and with no text, holds the same thread (6.0b). And
+    /// a node that had the delete first, a member's kept at once or a
+    /// newcomer's waiting for its record, never keeps the text a peer
+    /// that's out of date sends beside the record (6.0g).
+    #[test]
+    fn a_deleted_reply_keeps_its_record_and_none_of_its_text() {
+        let t = talk();
+        let (c, kim, jimmy) = (t.w.c, &t.w.kim, &t.w.jimmy);
+        let (kim_s, jimmy_s) = (declare(kim, &t, at(1)), declare(jimmy, &t, at(1)));
+        let said = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
+        let sprout = say(jimmy, &t, Some(&said), &jimmy_s, None, "🌱", at(2) + HOUR);
+        let gone = take_back(kim, &t, &said, at(3));
+        let unsprouted = take_back(jimmy, &t, &sprout, at(3));
+        let now = at(3) + HOUR;
+        let texts_left = |db: &Db| -> i64 {
+            db.conn()
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM community_replies
+                             WHERE salt IS NOT NULL OR text IS NOT NULL)
+                          + (SELECT COUNT(*) FROM community_pending WHERE beside IS NOT NULL)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        // The node that held them live.
+        let (_d1, db) = listening(&t);
+        let before = essential_bytes(&db, &c);
+        hear_with(&db, &said, &kim_s, at(2) + 2 * HOUR).unwrap();
+        hear_with(&db, &sprout, &jimmy_s, at(2) + 2 * HOUR).unwrap();
+        assert_eq!(texts_left(&db), 2);
+        refused(
+            from_peer(&db, &take_back(&t.w.mallory, &t, &said, at(3)), now),
+            "",
+        );
+        assert_eq!(text_of(&db, &said).as_deref(), Some("Lovely tomatoes"));
+        for delete in [&gone, &unsprouted] {
+            assert_eq!(from_peer(&db, delete, now).unwrap(), stored());
+        }
+        assert_eq!(texts_left(&db), 0);
+        assert_eq!(essential_bytes(&db, &c), before);
+        let beside = db.community_delete_beside(&c, &said.0.id()).unwrap();
+        assert_eq!(beside.map(|d| d.id()), Some(gone.id()));
+
+        // A node that's given each delete, then its record with no text.
+        let (_d2, new) = listening(&t);
+        let before = essential_bytes(&new, &c);
+        assert_eq!(from_peer(&new, &gone, now).unwrap(), stored());
+        assert_eq!(
+            from_peer(&new, &said.0, now).unwrap(),
+            Received::Waiting {
+                missing: vec![kim_s.id()]
+            }
+        );
+        from_peer(&new, &kim_s, now).unwrap();
+        assert!(matches!(
+            from_peer(&new, &unsprouted, now).unwrap(),
+            Received::Waiting { .. }
+        ));
+        from_peer(&new, &sprout.0, now).unwrap();
+        from_peer(&new, &jimmy_s, now).unwrap();
+
+        // A node that had the deletes first, and a peer that sends the
+        // text all the same.
+        let (_d3, behind) = listening(&t);
+        from_peer(&behind, &gone, now).unwrap();
+        from_peer(&behind, &unsprouted, now).unwrap();
+        hear_with(&behind, &said, &kim_s, now).unwrap();
+        hear_with(&behind, &sprout, &jimmy_s, now).unwrap();
+
+        let thread = discussion(&db, &c);
+        assert_eq!(thread.len(), 4);
+        for node in [&db, &new, &behind] {
+            let mut theirs = discussion(node, &c);
+            theirs.sort();
+            let mut ours = thread.clone();
+            ours.sort();
+            assert_eq!(theirs, ours);
+            assert!(held(node, &said.0) && held(node, &sprout.0));
+            assert!(served(node, &c, &said.0) && served(node, &c, &sprout.0));
+            assert_eq!(text_of(node, &said), None);
+            assert_eq!(text_of(node, &sprout), None);
+            assert_eq!(texts_left(node), 0);
+            assert_eq!(waiting(node), 0);
+        }
+        assert_eq!(essential_bytes(&new, &c), before);
+    }
+
+    /// 6.0e: ten replies a day from anyone but a recognized member, a
+    /// hundred from a member, by the reply's signed date and counted from
+    /// the replies the node holds. The next isn't held and isn't refused:
+    /// offered again it's looked at again, and it waits nowhere. Taking
+    /// one back frees no place. A reply dated more than 10 minutes ahead
+    /// of the node's clock isn't taken either, so tomorrow's allowance
+    /// isn't spent today.
+    #[test]
+    fn a_days_limit_is_counted_from_the_replies_a_node_holds() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jimmy) = (t.w.c, &t.w.kim, &t.w.jimmy);
+        let (kim_s, jimmy_s) = (declare(kim, &t, at(1)), declare(jimmy, &t, at(1)));
+        let now = at(3) + 12 * HOUR;
+        let emoji = |n: usize, at: i64| say(jimmy, &t, None, &jimmy_s, None, &"🌱".repeat(n), at);
+
+        let ten: Vec<Said> = (1..=10).map(|n| emoji(n, at(3) + n as i64)).collect();
+        for said in &ten {
+            assert_eq!(hear_with(&db, said, &jimmy_s, now).unwrap(), stored());
+        }
+        let eleventh = emoji(11, at(3) + 11);
+        for _ in 0..2 {
+            assert_eq!(
+                hear(&db, &eleventh, now).unwrap(),
+                Received::NotHeld { why: DAY_FULL }
+            );
+        }
+        from_peer(&db, &take_back(jimmy, &t, &ten[0], now), now).unwrap();
+        assert_eq!(
+            hear(&db, &eleventh, now).unwrap(),
+            Received::NotHeld { why: DAY_FULL }
+        );
+        assert_eq!(hear(&db, &emoji(12, at(2)), now).unwrap(), stored());
+
+        let next = at(4) + 12 * HOUR;
+        let ahead = emoji(13, next + 11 * MINUTE);
+        assert_eq!(
+            hear(&db, &ahead, next).unwrap(),
+            Received::NotHeld { why: DATED_AHEAD }
+        );
+        assert_eq!(
+            hear(&db, &emoji(14, next + 9 * MINUTE), next).unwrap(),
+            stored()
+        );
+        assert_eq!(hear(&db, &ahead, next + 2 * MINUTE).unwrap(), stored());
+        assert_eq!(waiting(&db), 0);
+
+        let word = |n: usize| {
+            say(
+                kim,
+                &t,
+                None,
+                &kim_s,
+                founding(),
+                &format!("Row {n}"),
+                at(3) + n as i64,
+            )
+        };
+        for n in 1..=100 {
+            assert_eq!(hear_with(&db, &word(n), &kim_s, now).unwrap(), stored());
+        }
+        assert_eq!(
+            hear(&db, &word(101), now).unwrap(),
+            Received::NotHeld { why: DAY_FULL }
+        );
+        assert_eq!(discussion(&db, &c).len(), 10 + 1 + 1 + 2 + 100);
+    }
+
+    /// A reply is held under the reply it answers (6.0c): it waits for
+    /// one that isn't here, and is refused under one dated after it, one
+    /// of another thread, or a record that isn't a reply. A reply to a
+    /// thread the node doesn't show waits, is looked at again each round,
+    /// and is taken once the node shows the thread; if it never does,
+    /// the reply is passed after its 20 minutes.
+    #[test]
+    fn a_reply_sits_in_a_thread_the_node_shows_under_a_reply_dated_no_later() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jo) = (t.w.c, &t.w.kim, &t.w.jo);
+        let (kim_s, jo_s) = (declare(kim, &t, at(1)), declare(jo, &t, at(1)));
+        let now = at(2) + 6 * HOUR;
+        let top = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
+        let under = say(jo, &t, Some(&top), &jo_s, founding(), "Aren't they", at(2) + HOUR);
+
+        assert_eq!(
+            hear(&db, &under, now).unwrap(),
+            Received::Waiting {
+                missing: vec![top.0.id(), jo_s.id()]
+            }
+        );
+        from_peer(&db, &jo_s, now).unwrap();
+        assert_eq!(hear_with(&db, &top, &kim_s, now).unwrap(), stored());
+        assert!(held(&db, &under.0));
+
+        let sooner = say(jo, &t, Some(&top), &jo_s, founding(), "Before you", at(2) - HOUR);
+        refused(hear(&db, &sooner, now), "dated no later than it");
+        let placed = (t.placed.clone(), top.1.clone());
+        let on_post = say(jo, &t, Some(&placed), &jo_s, founding(), "On the post", at(2) + HOUR);
+        refused(hear(&db, &on_post, now), "isn't a reply");
+
+        // Bob's second post, placed on day 2: another thread.
+        let beans = post(&t.w.bob, "Beans", at(2));
+        let beans_placed = place(&t.w.bob, c, &beans, writer(), None, at(2));
+        let other = thread_id(&c, &beans.id());
+        let said = say_in(kim, &t, other, None, &kim_s, founding(), "And beans", at(2) + HOUR);
+        let across = say_in(
+            jo,
+            &t,
+            other,
+            Some(&top),
+            &jo_s,
+            founding(),
+            "Wrong thread",
+            at(2) + HOUR,
+        );
+        assert_eq!(
+            hear(&db, &said, now).unwrap(),
+            Received::Waiting {
+                missing: vec![ObjectId::from_bytes(*other.as_bytes())]
+            }
+        );
+        refused(hear(&db, &across, now), "of its own thread");
+        assert_eq!(retry(&db, &c, now), 0);
+        take_placed(&db, &beans_placed, &beans, now).unwrap();
+        assert_eq!(retry(&db, &c, now), 1);
+        assert!(held(&db, &said.0));
+
+        // A thread nobody placed here.
+        let peas = post(&t.w.bob, "Peas", at(2));
+        let nowhere = say_in(
+            kim,
+            &t,
+            thread_id(&c, &peas.id()),
+            None,
+            &kim_s,
+            founding(),
+            "And peas",
+            at(2) + HOUR,
+        );
+        assert!(matches!(
+            hear(&db, &nowhere, now).unwrap(),
+            Received::Waiting { .. }
+        ));
+        assert_eq!(db.expire_community_pending(now + 21 * MINUTE).unwrap(), 1);
+        assert!(!held(&db, &nowhere.0));
+        assert_eq!(waiting(&db), 0);
+    }
+
+    /// 6.0i, change 12: carrying a record that no recognized member's
+    /// standing is behind is never a day's work. Read from each reply's
+    /// own basis as the node judged it: Jimmy's reactions and his text on
+    /// one voucher aren't, nor their deletes, nor anyone's declaration,
+    /// and Kim's answer under Jimmy's doesn't make his one. Kim's reply
+    /// and its delete are, and so is the placement.
+    #[test]
+    fn carrying_a_record_no_member_stands_behind_is_no_work() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jimmy) = (t.w.c, &t.w.kim, &t.w.jimmy);
+        let (kim_s, jimmy_s) = (declare(kim, &t, at(1)), declare(jimmy, &t, at(1)));
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        take(&db, &by_alice, at(2)).unwrap();
+        db.walk_vouchers(&c, WALK, at(2)).unwrap();
+        let now = at(3);
+
+        let sprout = say(jimmy, &t, None, &jimmy_s, None, "🌱", at(2));
+        let text = say(
+            jimmy,
+            &t,
+            None,
+            &jimmy_s,
+            on(&[&by_alice]),
+            "Mine are late",
+            at(2) + HOUR,
+        );
+        let answer = say(kim, &t, Some(&text), &kim_s, founding(), "Give them time", at(2) + HOUR);
+        let hers = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
+        hear_with(&db, &sprout, &jimmy_s, now).unwrap();
+        hear(&db, &text, now).unwrap();
+        hear_with(&db, &answer, &kim_s, now).unwrap();
+        hear(&db, &hers, now).unwrap();
+        let unsprouted = take_back(jimmy, &t, &sprout, now);
+        let unsaid = take_back(kim, &t, &hers, now);
+        from_peer(&db, &unsprouted, now).unwrap();
+        from_peer(&db, &unsaid, now).unwrap();
+
+        let work = |obj: &SignedObject| db.community_work_to_carry(&obj.id()).unwrap();
+        for none in [&sprout.0, &text.0, &unsprouted, &jimmy_s, &kim_s] {
+            assert!(held(&db, none) && !work(none));
+        }
+        for some in [&answer.0, &hers.0, &unsaid, &t.placed, &by_alice] {
+            assert!(held(&db, some) && work(some));
+        }
+    }
+}

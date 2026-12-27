@@ -74,6 +74,7 @@ use crate::{
     },
     db::{
         BlobHold,
+        community::Came,
         community_peers::{Referral, ReferralTurn, TriesOut},
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
@@ -105,6 +106,11 @@ pub enum Received {
     /// voucher past its 60 days that nothing here names, or one older
     /// than this node keeps (ADR 0048, "Keeping the chain").
     Unneeded,
+    /// Not held, and nothing is wrong with it: a reply past its author's
+    /// limit for its day, or dated ahead of this node's clock (ADR 0049,
+    /// 6.0e). It isn't bad data and costs whoever sent it nothing. This
+    /// peer's list passes it.
+    NotHeld { why: &'static str },
 }
 
 /// What one round of pulling did, over every community and peer.
@@ -385,17 +391,17 @@ impl Core {
         self.receive_community_beside(obj, None, from, request)
     }
 
-    /// `receive_community_as`, with the post that came beside a placement
-    /// (ADR 0049, 6.1): checked with it, taken only with it, and counted
-    /// in its room.
+    /// `receive_community_as`, with what came beside the record: a
+    /// placement's post (ADR 0049, 6.1), checked with it, taken only with
+    /// it, and counted in its room; or a reply's text (6.2).
     pub(crate) fn receive_community_beside(
         &self,
         obj: &SignedObject,
-        post: Option<&SignedObject>,
+        beside: Option<&Came>,
         from: Option<EndpointId>,
         request: Option<u64>,
     ) -> Result<Received> {
-        let received = self.receive_community_unlogged(obj, post, from);
+        let received = self.receive_community_unlogged(obj, beside, from);
         if let Some(peer) = from {
             self.log_came(request, peer, obj, &received);
         }
@@ -405,7 +411,7 @@ impl Core {
     fn receive_community_unlogged(
         &self,
         obj: &SignedObject,
-        post: Option<&SignedObject>,
+        came: Option<&Came>,
         from: Option<EndpointId>,
     ) -> Result<Received> {
         // A delete takes the own holds of the post it names only if it's by
@@ -421,14 +427,14 @@ impl Core {
         // Every record, the owner's own too, comes in only within its
         // community's room (§4.5), taken before it's checked; anything
         // removed for it goes only once it has passed its checks.
-        let beside = match post {
-            Some(post) => serde_json::to_string(post)?.len() as u64,
+        let beside = match came {
+            Some(came) => came.bytes()?,
             None => 0,
         };
         let gate = self.gate(obj, beside, from.is_none())?;
         let admitted = self.db.receive_admitted_with(
             obj,
-            post,
+            came,
             from,
             now_ms(),
             |o| self.verify_received(o),
@@ -554,7 +560,12 @@ impl Core {
                     .chain(beside.iter().filter_map(|b| b.delete.as_ref()))
                     .chain(beside.iter().filter_map(|b| b.post.as_ref()))
                     .map(|r| serde_json::to_vec(r).map_or(0, |v| v.len()))
-                    .sum();
+                    .sum::<usize>()
+                    + beside
+                        .iter()
+                        .filter_map(|b| b.text.as_ref())
+                        .map(|t| t.bytes())
+                        .sum::<usize>();
                 traffic.records(bytes, records.len());
             }
             CommunityResponse::Ids { .. } | CommunityResponse::Peers { .. } => {
@@ -777,20 +788,25 @@ impl Core {
                     // A placement goes with its post (6.1): the asking
                     // node takes neither without the other.
                     let post = self.db.community_post_beside(id)?;
+                    // A reply held live goes with its text and salt
+                    // (6.2). A deleted one has neither here.
+                    let text = self.db.community_text_beside(id)?;
                     let mut size = serde_json::to_vec(&obj)?.len();
                     for with in [&delete, &post].into_iter().flatten() {
                         size += serde_json::to_vec(with)?.len();
                     }
+                    size += text.as_ref().map_or(0, |t| t.bytes());
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
                     }
                     bytes += size;
                     records.push(obj);
-                    if delete.is_some() || post.is_some() {
+                    if delete.is_some() || post.is_some() || text.is_some() {
                         beside.push(Beside {
                             record: *id,
                             delete,
                             post,
+                            text,
                         });
                     }
                 }
@@ -3295,13 +3311,16 @@ impl Pull<'_> {
             .inspect_err(|_| held_back.extend(left.iter().copied()))?;
             let mut deletes: HashMap<ObjectId, SignedObject> = HashMap::new();
             // A placement's post, beside it (ADR 0049, 6.1).
-            let mut posts: HashMap<ObjectId, SignedObject> = HashMap::new();
+            // And a reply's text (6.2).
+            let mut besides: HashMap<ObjectId, Came> = HashMap::new();
             for b in beside {
                 if let Some(delete) = b.delete {
                     deletes.insert(b.record, delete);
                 }
                 if let Some(post) = b.post {
-                    posts.insert(b.record, post);
+                    besides.insert(b.record, Came::Post(post));
+                } else if let Some(text) = b.text {
+                    besides.insert(b.record, Came::Text(text));
                 }
             }
             let mut came: HashMap<ObjectId, SignedObject> =
@@ -3360,8 +3379,10 @@ impl Pull<'_> {
                     match taken {
                         Ok(Received::Stored { woke }) => {
                             pulled.stored += 1 + woke;
-                            new_bytes += serde_json::to_vec(delete)?.len() as u64;
-                            authors.insert(delete.signer());
+                            if self.core.db.community_work_to_carry(&delete.id())? {
+                                new_bytes += serde_json::to_vec(delete)?.len() as u64;
+                                authors.insert(delete.signer());
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => {
@@ -3371,23 +3392,32 @@ impl Pull<'_> {
                     }
                 }
                 let began = Instant::now();
-                let post = posts.get(id);
+                let beside = besides.get(id);
                 let received =
                     self.core
-                        .receive_community_beside(obj, post, Some(self.peer), request);
+                        .receive_community_beside(obj, beside, Some(self.peer), request);
                 self.core
                     .community_diag
                     .phase(PhaseKind::Intake, began.elapsed());
                 match received {
+                    // Work for whoever served it, unless it's a record
+                    // no recognized member's standing is behind (ADR
+                    // 0049, 6.0i): a newcomer's reply or its delete, a
+                    // declaration.
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
-                        new_bytes += serde_json::to_vec(obj)?.len() as u64;
-                        if let Some(post) = post {
-                            new_bytes += serde_json::to_vec(post)?.len() as u64;
+                        if self.core.db.community_work_to_carry(id)? {
+                            new_bytes += serde_json::to_vec(obj)?.len() as u64;
+                            if let Some(beside) = beside {
+                                new_bytes += beside.bytes()?;
+                            }
+                            authors.insert(obj.signer());
                         }
-                        authors.insert(obj.signer());
                     }
                     Ok(Received::Had | Received::Unneeded) => {}
+                    // Past its author's day, or dated ahead: passed in
+                    // this peer's list, and no fault of the peer's (6.0e).
+                    Ok(Received::NotHeld { .. }) => pulled.passed_by += 1,
                     Ok(Received::Waiting { missing: m }) => missing.extend(m),
                     Ok(Received::Dropped) => {
                         held_back.insert(*id);
