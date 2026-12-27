@@ -17,6 +17,7 @@ pub mod lists;
 pub mod machine;
 pub mod object;
 pub mod placement;
+pub mod reply;
 pub mod rpc;
 pub mod share;
 pub mod social;

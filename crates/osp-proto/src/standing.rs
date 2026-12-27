@@ -143,15 +143,21 @@ pub(crate) fn check_record(record: &CommunityRecord) -> Result<()> {
 /// Field checks of a membership basis, wherever it's named: 2 to 8
 /// distinct vouchers, or founding.
 pub(crate) fn check_basis(basis: &IssuerBasis) -> Result<()> {
+    check_basis_naming(basis, MIN_ISSUERS)
+}
+
+/// [`check_basis`] for a basis that may name as few as `least` vouchers:
+/// a reply's opens text at one (ADR 0049, 6.2).
+pub(crate) fn check_basis_naming(basis: &IssuerBasis, least: usize) -> Result<()> {
     if let IssuerBasis::Vouchers { vouchers } = basis {
         ensure!(
-            (MIN_ISSUERS..=MAX_BASIS).contains(&vouchers.len()),
-            "an issuer basis names {MIN_ISSUERS} to {MAX_BASIS} vouchers"
+            (least..=MAX_BASIS).contains(&vouchers.len()),
+            "a basis names {least} to {MAX_BASIS} vouchers"
         );
         let distinct: BTreeSet<_> = vouchers.iter().collect();
         ensure!(
             distinct.len() == vouchers.len(),
-            "an issuer basis names a voucher twice"
+            "a basis names a voucher twice"
         );
     }
     Ok(())
@@ -436,11 +442,49 @@ pub fn basis_check(
     basis: &IssuerBasis,
     evidence: &impl Evidence,
 ) -> BasisCheck {
+    match basis_shows(identity, t, basis, evidence) {
+        BasisShows::Member => BasisCheck::Holds,
+        BasisShows::Nothing(why) if *basis == IssuerBasis::Founding => BasisCheck::Fails(why),
+        BasisShows::Vouched | BasisShows::Nothing(_) => {
+            BasisCheck::Fails("the vouchers it names don't show a member then".into())
+        }
+        BasisShows::Unknown { undecided } => BasisCheck::Unknown { undecided },
+    }
+}
+
+/// What a named basis shows of an identity at a date ([`basis_shows`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BasisShows {
+    /// A recognized member: founding standing, or valid vouchers from
+    /// [`MIN_ISSUERS`] distinct issuers.
+    Member,
+    /// Vouched for by one member's node, and no more, with everything it
+    /// names known: no standing, and what opens text in a reply (ADR
+    /// 0049, 6.2).
+    Vouched,
+    /// Neither, with everything it names known.
+    Nothing(String),
+    /// It might show more once these are held or walked: unknown, not
+    /// invalid.
+    Unknown { undecided: Vec<ObjectId> },
+}
+
+/// [`basis_check`], asked for one issuer as well as two (ADR 0049, change
+/// 13). The answer is the same on every node that knows everything the
+/// basis names: while a named voucher is undecided and fewer than
+/// [`MIN_ISSUERS`] issuers count, it's unknown, never the lesser answer
+/// meanwhile.
+pub fn basis_shows(
+    identity: &PublicKey,
+    t: i64,
+    basis: &IssuerBasis,
+    evidence: &impl Evidence,
+) -> BasisShows {
     let named = match basis {
         IssuerBasis::Founding => {
             return match evidence.founding(identity) {
-                Some((from, until)) if from <= t && t < until => BasisCheck::Holds,
-                _ => BasisCheck::Fails("no founding standing then".into()),
+                Some((from, until)) if from <= t && t < until => BasisShows::Member,
+                _ => BasisShows::Nothing("no founding standing then".into()),
             };
         }
         IssuerBasis::Vouchers { vouchers } => vouchers,
@@ -464,12 +508,14 @@ pub fn basis_check(
         }
     }
     if issuers.len() >= MIN_ISSUERS {
-        BasisCheck::Holds
-    } else if undecided.is_empty() {
-        BasisCheck::Fails("the vouchers it names don't show a member then".into())
-    } else {
+        BasisShows::Member
+    } else if !undecided.is_empty() {
         undecided.sort_unstable();
-        BasisCheck::Unknown { undecided }
+        BasisShows::Unknown { undecided }
+    } else if issuers.len() == 1 {
+        BasisShows::Vouched
+    } else {
+        BasisShows::Nothing("the vouchers it names show nobody vouched for then".into())
     }
 }
 

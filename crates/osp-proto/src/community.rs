@@ -21,6 +21,7 @@ use crate::governance::{
 };
 use crate::object::ObjectId;
 use crate::placement::{self, Placement, Receipt};
+use crate::reply::{self, Reply};
 use crate::sponsorship::{self, Sponsorship, SponsorshipWithdrawal};
 use crate::standing::{self, MembershipReactivation, MembershipVoucher, MembershipWithdrawal};
 use crate::writer::{self, Nomination, WriterAcceptance, WriterRecognition, WriterResignation};
@@ -196,6 +197,8 @@ pub enum CommunityBody {
     // Placements and their receipts (ADR 0049, 6.1).
     Placement(Placement),
     Receipt(Receipt),
+    // Replies in a thread (ADR 0049, 6.2).
+    Reply(Reply),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -331,6 +334,7 @@ impl CommunityBody {
             CommunityBody::SponsorshipWithdrawal(_) => "sponsorship_withdrawal",
             CommunityBody::Placement(_) => "placement",
             CommunityBody::Receipt(_) => "receipt",
+            CommunityBody::Reply(_) => "reply",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -362,7 +366,8 @@ impl CommunityBody {
             | CommunityBody::Sponsorship(_)
             | CommunityBody::SponsorshipWithdrawal(_)
             | CommunityBody::Placement(_)
-            | CommunityBody::Receipt(_) => false,
+            | CommunityBody::Receipt(_)
+            | CommunityBody::Reply(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -398,6 +403,7 @@ impl CommunityBody {
             | CommunityBody::Receipt(_) => KindScope::Is(Scope::Content),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(_) => KindScope::Is(Scope::Content),
+            CommunityBody::Reply(_) => KindScope::Is(Scope::Discussion),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureRemark(_) => KindScope::Is(Scope::Discussion),
         }
@@ -425,6 +431,7 @@ impl CommunityBody {
             | CommunityBody::SponsorshipWithdrawal(_)
             | CommunityBody::Placement(_)
             | CommunityBody::Receipt(_) => MAX_RECORD_BYTES,
+            CommunityBody::Reply(_) => reply::MAX_REPLY_RECORD_BYTES,
             CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
@@ -457,7 +464,8 @@ impl CommunityBody {
             | CommunityBody::Sponsorship(_)
             | CommunityBody::SponsorshipWithdrawal(_)
             | CommunityBody::Placement(_)
-            | CommunityBody::Receipt(_) => {}
+            | CommunityBody::Receipt(_)
+            | CommunityBody::Reply(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -615,6 +623,19 @@ impl CommunityRecord {
                 }
                 return with;
             }
+            // Its parent, its declaration and the vouchers it names
+            // (6.0a). The thread's top is no record of its own: a reply
+            // to the post names no parent.
+            CommunityBody::Reply(r) => {
+                let mut with: Vec<ObjectId> = r.parent.into_iter().collect();
+                let named = r.basis.iter().flat_map(|b| b.vouchers());
+                for w in std::iter::once(&r.declaration).chain(named) {
+                    if !with.contains(w) {
+                        with.push(*w);
+                    }
+                }
+                return with;
+            }
             _ => {}
         }
         #[cfg(feature = "community-fixtures")]
@@ -635,6 +656,13 @@ impl CommunityRecord {
     /// answered from it (6.0f). No kind has one before stage 6.2 but the
     /// tests' `fixture_remark`.
     pub fn place(&self) -> Option<Place> {
+        if let CommunityBody::Reply(r) = &self.body {
+            let thread = ObjectId::from_bytes(*r.thread.as_bytes());
+            return Some(Place {
+                thread,
+                parent: r.parent.unwrap_or(thread),
+            });
+        }
         #[cfg(feature = "community-fixtures")]
         if let CommunityBody::FixtureRemark(r) = &self.body {
             return Some(Place {
@@ -692,6 +720,7 @@ impl CommunityRecord {
         writer::check_record(self)?;
         sponsorship::check_record(self)?;
         placement::check_record(self)?;
+        reply::check_record(self)?;
         governance::check_body(&self.body, &self.published)
     }
 }
@@ -889,8 +918,9 @@ impl HeldRecord {
 /// node takes both together and the record is never shown there (6.0g).
 /// For a placement the answering node shows, its post (6.1): the original
 /// signed post, which the asking node holds against the placement before
-/// it takes either. A reply's text joins it here with 6.2; a node ignores
-/// what it doesn't know.
+/// it takes either. For a reply the answering node holds live, its text
+/// and salt (6.2), checked against what the reply commits to. A node
+/// ignores what it doesn't know.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Beside {
     /// The record, among those of the same answer, this is beside.
@@ -899,6 +929,8 @@ pub struct Beside {
     pub delete: Option<crate::SignedObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<crate::SignedObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::reply::ReplyText>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
