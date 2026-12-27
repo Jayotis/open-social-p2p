@@ -361,6 +361,7 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
 const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_walk", "handed_over", 0),
     ("community_records", "evidence", 0),
+    ("community_records", "with_target", 0),
 ];
 
 /// How many migrations those databases had run: main's when the cleanup
