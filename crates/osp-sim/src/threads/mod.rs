@@ -266,6 +266,19 @@ impl Settings {
     pub fn subscribers(&self) -> usize {
         self.founding + self.early + self.newcomer_days.len() + usize::from(self.late_day.is_some())
     }
+
+    /// World A for a size trial: `days` of it with everyone there from
+    /// day 0. The newcomers the world as planned brings in from day 4 on,
+    /// and Ken on day 35, join on day 0 beside the two who do anyway, so
+    /// a trial of two days runs the 25 subscribers of each community the
+    /// 45 days end with. Its talk is the plan's for those days; its marks
+    /// aren't the plan's, as nobody joins later.
+    pub fn world_a_size_trial(dir: PathBuf, seed: u64, days: i64) -> Settings {
+        let planned = Settings::world_a(dir.clone(), seed).subscribers();
+        let mut s = Settings::world_a_for(dir, seed, days);
+        s.early += planned - s.subscribers();
+        s
+    }
 }
 
 /// What a node was when it joined its community.
@@ -532,4 +545,24 @@ pub struct CopyOf {
     pub from_day: i64,
     pub days: i64,
     pub change: Change,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two days of world A as planned have 16 subscribers a community:
+    /// the others join from day 4 on. The size trial has all 25 from
+    /// day 0, as the 45 days do at their end.
+    #[test]
+    fn a_size_trial_of_two_days_has_world_as_full_population() {
+        let dir = PathBuf::from("unused");
+        let planned = Settings::world_a(dir.clone(), 1);
+        assert_eq!((planned.subscribers(), planned.talks.len()), (25, 2));
+        assert_eq!(Settings::world_a_for(dir.clone(), 1, 2).subscribers(), 16);
+        let trial = Settings::world_a_size_trial(dir, 1, 2);
+        assert_eq!((trial.subscribers(), trial.early), (25, 11));
+        assert!(trial.newcomer_days.is_empty() && trial.late_day.is_none());
+        assert_eq!((trial.days, trial.visitors), (2, planned.visitors));
+    }
 }

@@ -409,6 +409,7 @@ ADR 0049 asks for "one formal run" and doesn't give its size. It is 250, approve
 
 ```sh
 osp-threads a --seed 1 --dir runs/a                       # world A, 45 test days
+osp-threads a --seed 1 --dir runs/a2 --days 2 --everyone  # the size trial: two days, all 50 subscribers from day 0
 osp-threads copy --from runs/a --day 30 --change little-room --days 5 --dir runs/a-little-room
 osp-threads report --dir runs/a --search-homes            # the report again, from the files
 ```

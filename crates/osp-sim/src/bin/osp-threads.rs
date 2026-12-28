@@ -35,6 +35,11 @@ enum Command {
         /// and its marks need them: a copy needs the day it starts from.
         #[arg(long, default_value_t = 45)]
         days: i64,
+        /// For a size trial of a few days: everyone who would join later
+        /// joins on day 0, so all 50 subscribers' nodes run from the
+        /// start. Its marks aren't the plan's.
+        #[arg(long)]
+        everyone: bool,
     },
     /// A copy of world A (A′), going on from the homes it kept as `--day`
     /// started, with one thing changed. The run copied from is only read.
@@ -123,9 +128,19 @@ async fn main() -> Result<()> {
         )
         .init();
     let report = match Cli::parse().command {
-        Command::A { seed, dir, days } => {
+        Command::A {
+            seed,
+            dir,
+            days,
+            everyone,
+        } => {
             empty(&dir)?;
-            world::run(&Settings::world_a_for(dir, seed, days)).await?
+            let settings = if everyone {
+                Settings::world_a_size_trial(dir, seed, days)
+            } else {
+                Settings::world_a_for(dir, seed, days)
+            };
+            world::run(&settings).await?
         }
         Command::Copy {
             from,
