@@ -402,7 +402,7 @@ ADR 0049 asks for "one formal run" and doesn't give its size. It is 250, approve
 
 ## The harness as built (2026-12-28)
 
-**Where it is.** `osp-sim::threads`: the world (`world.rs`), what it reads off each node (`seen.rs`) and the judge (`marks.rs`); the program `osp-threads`; and the small world CI runs, `osp-sim/tests/threads_small.rs`. What it needs of the node is behind the simulator's feature (`sim`): a built node has none of it.
+**Where it is.** `osp-sim::threads`: the world (`world.rs`), what it reads off each node (`seen.rs`), Mallory's nodes and their flood (`hostile.rs`), the judge (`marks.rs`) and a world beside its control (`compare.rs`); the program `osp-threads`; and the three small worlds CI runs, `osp-sim/tests/threads_small.rs`, `threads_over.rs` and `threads_hostile.rs`. What it needs of the node is behind the simulator's feature (`sim`): a built node has none of it.
 
 **What a run writes, and how it's judged.** Each node's event log, what left its discussions and why, a line an hour (who it lists, what it holds, its horizon) and a line a day (every thread as the node shows it: which replies it holds, shows, shows as deleted, and whether it says part isn't kept). Beside them, what the harness did and every record it saw. The judge reads those files and nothing else, so a report can be made again from a saved run, and a changed file shows what a mark notices. Each mark is an integrity mark or a delivery mark and gets one of three verdicts: met, missed, or not judged (nothing in the run for it to judge, which is no success).
 
@@ -471,7 +471,7 @@ Four things differ from the plan as written:
 4. **"Confirmed" is judged the day a node first says so.** A node goes on calling a placement confirmed after it lets receipts go for room; those days are counted and reported.
 5. **A copy begins with a line of what each node held,** so what leaves during its first day is read against it.
 
-### What the small world showed
+### What the small worlds showed
 
 The little-room copy, seven nodes for one test day, shows three things about a node with far less room than its community's talk. None is a measured result: the world is CI's size, its other records grow several times over in the day against a room fixed at its start, and no cause below is shown by a test of its own yet. They're written down because the copy at world A's size would meet them, and they wait for the maintainer.
 
@@ -482,6 +482,8 @@ The little-room copy, seven nodes for one test day, shows three things about a n
 Three smaller ones: a node that lets a placement's receipts go for room goes on calling it confirmed (as built; a question, not a fault); a node keeps its owner's replies in a thread whose placement it let go for room, and so holds part of a thread it can't show (seen in two runs of about ten); and in one run of six a newcomer's node had eight replies waiting for hours with neither a wake nor a "waited out" in its log (seen once, files not kept).
 
 **The small hostile world shows nothing against the node,** and it isn't a measured result either. With room to spare (50 MB a node), every subscriber's node took the flood inside the rules: 1,710 of its 1,800 reactions on each, all but 90 of the one identity's hundred, which the day's limit kept to ten. No node read more than 2 pages of Mallory's list in a round, nothing waited at any round's end, no community paused, and no work was noted or day credited for the flood. Members' replies reached everyone within the hour, as in the control. A round took about 100 ms on the flood's day and the day after, against about 20 in the control (wall time, at CI's size). It doesn't put a node that is short of room under a flood: the node test `community_flood` does that on one node and found four misses there (#642), and the measured world does it with the rooms the plan gives.
+
+**One fault of the harness's own, found by CI and corrected.** The first small world failed twice on CI's runner as it kept its homes for the copies: a file listed in a node's home was gone when it came to be copied. Once the world's errors said which, it was a database's `-shm` file, which SQLite removes when the last connection to the database closes. A node's shutdown stops its tasks without waiting for each to end, so one can hold the database a moment after the shutdown returns; on a desktop that moment never met the copy (six runs, five of them held to two cores), on the runner it did. The world now waits for every home's database to be closed before it copies the homes or the judge reads them. A copy made in that moment could also have held a database without its last pages, which no mark would have noticed.
 
 ## Order of work
 
@@ -514,7 +516,7 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 - *A post's delete can arrive ahead of the placement it names.* Bob's node keeps a member's delete until the placement comes. If Bob placed the same post twice, the earlier placement arriving in between is shown until the named one comes: the node only keeps content out on a delete it has checked against its record. The test's rule is "a node that holds the delete and the placement it names shows the post nowhere".
 - *A reply can be left waiting for a record its node let go.* A round lets a newcomer's declaration go when no reply held names it and it is 20 minutes old. A reply that named it and was still waiting for something else then waits for the declaration, and at the store nothing asks for it again until the reply is offered again. Seen at the store only; between nodes another peer's list offers the reply again, and the harness's comparison of nodes will show whether it ever costs a reply.
 
-**What they add to CI.** A few minutes of the Rust tests' parts between them, and the small world a few more on the runners the standing worlds use. That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
+**What they add to CI.** A few minutes of the Rust tests' parts between them, and the three small worlds about a quarter of an hour on the first of the runners the standing worlds use, which took 30 minutes of its 45 with them (2026-12-28; 14 before). That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
 
 ## Decided (2026-12-27)
 

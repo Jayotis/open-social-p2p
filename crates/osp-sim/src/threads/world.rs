@@ -56,7 +56,8 @@ use super::{
 };
 use crate::{
     hosting::{
-        NETWORK_WAIT, Peer, call, clock_to, copy_dir, cpu_secs, dir_bytes, file_bytes, memory,
+        NETWORK_WAIT, Peer, call, clock_to, copy_dir, cpu_secs, dir_bytes, file_bytes,
+        homes_closed, memory,
     },
     month::rng::Rng,
     standing::{Lines, RunDay, ScheduleLine, write_events},
@@ -2123,6 +2124,8 @@ impl World {
         self.harness.flush()?;
         self.schedule.flush()?;
         self.register.flush()?;
+        // The judge reads the homes whole: not before they're closed.
+        homes_closed(&self.dir.join("homes")).await?;
         Ok(parked)
     }
 
@@ -2155,6 +2158,12 @@ impl World {
             n.gone.flush()?;
             lines.push((n.events, n.gone, n.hours, n.days));
             live.push((n.info, n.community, park, i));
+        }
+        // A node's last tasks can hold its database a moment after its
+        // shutdown returns: the homes are copied once every one is closed.
+        let waited = homes_closed(&self.dir.join("homes")).await?;
+        if !waited.is_zero() {
+            info!("waited {waited:?} for the nodes' databases to close");
         }
         copy_dir(&self.dir.join("homes"), &kept.join("homes"))?;
         let infos: Vec<NodeInfo> = live.iter().map(|(info, ..)| info.clone()).collect();

@@ -454,6 +454,44 @@ pub fn memory() -> (u64, u64) {
     (field("VmHWM:"), field("VmRSS:"))
 }
 
+/// Waits until the database of every home under `homes` is closed, and
+/// says how long that took.
+///
+/// SQLite keeps two files beside a database in use (`-wal`, `-shm`) and
+/// removes them when the last connection to it closes. A node's shutdown
+/// stops its tasks without waiting for each to end, so one of them can
+/// hold the database a moment longer. A home copied or read in that
+/// moment can list a file that is gone when it's opened, or hold a
+/// database without its last pages.
+pub async fn homes_closed(homes: &Path) -> Result<std::time::Duration> {
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+    let began = std::time::Instant::now();
+    let open = || -> Result<Option<PathBuf>> {
+        for home in std::fs::read_dir(homes)
+            .with_context(|| format!("listing {}", homes.display()))?
+            .flatten()
+        {
+            for beside in ["osp.db-wal", "osp.db-shm"] {
+                let path = home.path().join(beside);
+                if path.exists() {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    };
+    while let Some(path) = open()? {
+        if began.elapsed() > WITHIN {
+            bail!(
+                "{} is still there {WITHIN:?} after its node stopped: its database isn't closed",
+                path.display()
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    Ok(began.elapsed())
+}
+
 /// Copies every file under `from` to the same place under `to`, making
 /// `to` and the directories between.
 pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
