@@ -951,10 +951,10 @@ impl Core {
             // it worked with as a lead, for this round to try (amended
             // 2026-12-22, part 4).
             self.leads_round(community)?;
-            let began = record.is_some().then(Instant::now);
+            let began = record.is_some().then(|| (Instant::now(), pulled.clone()));
             let answered = self.pull_places(community, &mut pulled).await;
-            if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
-                r.pulled(*community, began, answered.is_ok());
+            if let (Some(r), Some((began, before))) = (record.as_deref_mut(), began) {
+                r.pulled(*community, began, answered.is_ok(), &before, &pulled);
             }
             let answered = answered?;
             // Files that missed every announcement, asked about from one
@@ -3133,16 +3133,31 @@ impl Pull<'_> {
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
         let mut passed_over = false;
+        // For the simulator's log: the discussion passed by, with why.
+        #[cfg(feature = "sim")]
+        let mut passed: Vec<(ObjectId, &'static str)> = Vec::new();
+        #[cfg(feature = "sim")]
+        let logging = discussion && db.standing_log().on();
+        #[cfg(feature = "sim")]
+        let mut pass = |id: ObjectId, why: &'static str| {
+            if logging {
+                passed.push((id, why));
+            }
+        };
+        #[cfg(not(feature = "sim"))]
+        let pass = |_: ObjectId, _: &'static str| {};
         for r in listed {
             if db.community_has(&r.id)? {
                 continue;
             }
             if db.community_waited_out(&self.peer, &r.id, now)? {
                 pulled.passed_by += 1;
+                pass(r.id, "waited_out");
                 continue;
             }
             if discussion && before_horizon(r, since) {
                 pulled.passed_by += 1;
+                pass(r.id, "before_horizon");
                 continue;
             }
             // A reply whose author's day is full here, by the replies this
@@ -3153,13 +3168,17 @@ impl Pull<'_> {
                 && db.discussion_day_full(self.community, &author, published_ms)?
             {
                 pulled.passed_by += 1;
+                pass(r.id, "day_full");
                 continue;
             }
             if full
                 && !crate::community_budget::essential_on_arrival(self.community, &r.id, &r.kind)
             {
                 match discussion {
-                    true => pulled.passed_by += 1,
+                    true => {
+                        pulled.passed_by += 1;
+                        pass(r.id, "no_room");
+                    }
                     false => passed_over = true,
                 }
                 continue;
@@ -3194,9 +3213,13 @@ impl Pull<'_> {
                 lacking.push(r);
             } else {
                 pulled.passed_by += 1;
+                pass(r.id, "unheld");
                 unheld.push((r.id, target));
             }
         }
+        #[cfg(feature = "sim")]
+        self.core
+            .log_passed_by(self.community, self.peer, std::mem::take(&mut passed));
         if passed_over {
             db.set_behind(self.community, true)?;
         }
@@ -4371,6 +4394,14 @@ impl Node {
     /// `SimSettings::record_standing_events` (ADR 0048 §5.6). For `osp-sim`.
     pub fn take_standing_events(&self) -> Vec<Logged> {
         self.core.db.standing_log().take()
+    }
+
+    /// What left this node's discussions since the last call, and why,
+    /// with `SimSettings::record_standing_events` (ADR 0049, stage 6.5).
+    /// For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn take_discussion_gone(&self) -> Result<Vec<crate::db::discussion_gone::Gone>> {
+        self.core.db.take_gone()
     }
 
     /// The time this node's writes to its work tables took since the last

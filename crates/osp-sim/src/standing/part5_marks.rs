@@ -1914,6 +1914,12 @@ mod tests {
                     after_us: (after * S as f64) as u64,
                     took_us: S / 10,
                     done: true,
+                    listed: 0,
+                    fetched: 0,
+                    stored: 0,
+                    passed_by: 0,
+                    path_pages: 0,
+                    failed: 0,
                 })
                 .collect(),
             not_pulled: left.to_vec(),

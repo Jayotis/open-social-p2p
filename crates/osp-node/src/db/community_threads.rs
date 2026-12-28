@@ -903,6 +903,8 @@ pub(super) fn closing_stored(
     ])?;
     let chain = closing::chain(&closings(tx, &c, &thread)?);
     let mut gone = 0;
+    #[cfg(feature = "sim")]
+    let _why = super::discussion_gone::because(super::discussion_gone::Why::Closed);
     for (from, until) in closing::closed_spans(&chain) {
         let out: Vec<String> = tx
             .prepare_cached(

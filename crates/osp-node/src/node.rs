@@ -794,6 +794,10 @@ impl Node {
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
         db.standing_log().set(sim.record_standing_events);
+        #[cfg(feature = "sim")]
+        if sim.record_standing_events {
+            db.record_gone()?;
+        }
         db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
