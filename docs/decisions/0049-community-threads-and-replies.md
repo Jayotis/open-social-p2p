@@ -165,6 +165,8 @@ ADR 0047's order of room (2026-12-11) gains one place and changes nothing above 
 
 **Newcomers' replies are sure of a tenth of discussion's half, and of no more** (provisional, accepted for testing). Past its tenth, a newcomer's reply is taken only into room nothing else is using. It never lets a copy or a member's reply go, and it's the first thing to go when anything else wants the room. Inside the tenth, a newcomer's new reply takes the place of the oldest tip of whichever newcomer holds the most there. That's the level cut the budget already uses between communities and between tags: one identity that floods loses its own replies first, and can't take another newcomer's place.
 
+**Clarified by the maintainer (2026-12-28).** "Newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected." What each sentence means for a node, and what was corrected to hold it, is under [Room, clarified](#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28).
+
 **A reply's part is fixed by what it names.** Its basis (6.2) shows what its author was at its signed date, and that decides its part for as long as it's held. Kim's replies from before she was a member stay in the newcomers' part after she becomes one. Bob's from when he was a member stay in the members' part after he lapses or leaves. Nothing moves when someone's standing changes, so nodes don't differ by when they heard of the change.
 
 **A member's reply is a member's, wherever it sits.** It counts in the members' part and never gives way to a newcomer's. When a member answers a newcomer, the newcomers' replies above that answer, up to the top or to the next member's reply, count with the members' from then on: a node can't keep the member's answer without them (6.0c), and a member chose to answer them. Replies under a member's reply count by their own authors. So welcoming a newcomer never puts a member's words at risk. Mallory can't move her own chain into the members' part by herself; a recognized member has to answer it, which is a [stated limit](#stated-limits).
@@ -965,7 +967,7 @@ The store's tests passed with each of these wrong. The first three tests with re
 - **A node short of room fetches a peer's whole discussion since its horizon once, to keep the newest.** After that the horizon keeps the rest from being asked for again.
 - **Waiting replies that never complete take newcomers' room for 20 minutes.** Mallory, as a peer a node pulls from, can fill the newcomers' tenth with replies that name vouchers nobody holds. On a node with no free room that keeps real newcomers' replies, and a first reply from an author it hasn't heard, from waiting there meanwhile. Members' replies it holds lose nothing. It's the same shape as filling the pending table, which has its own limit of 200 a community.
 - **A node with no free room hears few new authors in one pull.** Each new author's first reply waits a moment for the declaration, in the newcomers' tenth. Those that don't fit there together are passed by in that peer's list, and come from another peer's or not at all. It matters only where a tenth of discussion's half is a few replies: a community's room under about a megabyte.
-- **The wanted-file rule is tested in the store only:** that a file which doesn't fit takes discussion's room down to half. No node test has a file want that room.
+- **The wanted-file rule is tested in the store only:** that a file which doesn't fit takes discussion's room down to half. No node test has a file want that room. *2026-12-27:* one does now, and it found that on a node the file never came: [below](#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27).
 
 #### Tests
 
@@ -1199,6 +1201,117 @@ With real nodes on the simulated network, everything asked through the app's req
 | Six posts and six replies, and the room set below what they take. The list is served one record to a page: his node keeps what fits, says its room is used up, and holds the same, to the byte, after five more requests. The same for a thread's replies. A day after the visit began, the node's own sweep drops it, and not a minute before (finding 2) | `community_visitor_room.rs` |
 | An endpoint Iris's node never saw asks it 100 times for what a visitor's node asks, a thread and a path among them: it lists nobody and keeps nothing of the asker (mark 8) | `community_asker_endpoints.rs` |
 
+### Found by stage 6.5's tests: a wanted file never got talk's room (2026-12-27)
+
+**Status:** the correction was approved by the maintainer after an external review on 2026-12-28, and merged.
+
+6.0d says: "When a wanted file doesn't fit and discussion holds more than half, discussion's oldest tips go, down to half." The store's tests hold that rule. [6.2's limits](#limits-it-leaves) said no node test had a file want the room. The third of [stage 6.5's five tests](../testing/p12-threads.md#order-of-work) is that test, and on a real node the rule didn't work.
+
+**What happened,** reproduced with real nodes on main at 45e4bc3. Jo's node has room for 800,000 bytes. Alice, Kim and Jimmy say 637,000 bytes under one post, which is 240,000 past discussion's half, and no file is there to want the room. Gail then posts a note with a file of 300,000 bytes.
+
+1. Jo's node hears of the file and has 155,000 bytes free. The file is passed over for room.
+2. At the start of its next round the node lets its 28 oldest replies go for the file, as the rule says.
+3. In the same pass it sees that the community has free room and that its horizon was moved forward for lack of room. It takes that as room given back, moves the horizon to where it was, and starts its lists of discussion again.
+4. The round's pull fetches the 28 replies again.
+5. The file is passed over for room again.
+
+That repeated every round: 28 replies let go and fetched again every 3 minutes, and the file never came. With a second and a third file wanted it was 46 and 47 replies a round.
+
+**The cause** is in what a node counts as room for discussion, in two places (`refresh_record_rooms` and `gate` in `community_budget.rs`):
+
+- **Room a wanted file is waiting for was counted as free for discussion.** The horizon went back into it, and a new reply that arrived in the round took it. With people still talking, a new reply or two each round is enough to keep a file out even where nothing is fetched again.
+- **A copy's place was counted as room for discussion's horizon to go back into,** though past its half discussion may not take a copy's place. So a node that held any file, with discussion at its half and its horizon moved forward, fetched its older replies again each round and let them go one by one. This one showed once the first was corrected. It wasn't run apart on main.
+
+**The correction.** One rule, used in both places: of the room nothing holds, discussion may take what no file the community would fetch is waiting for; and its own side of the split is its own whatever files want (`RecordRoom::free_for_talk`). The budget now tells each community's room how many bytes of files it would fetch and doesn't hold (`Share::lacks`). Nothing else changes: when replies go for a file, which go, and how a file is picked and fetched are as they were.
+
+**What a node does now,** in the same scenario (`osp-node/tests/community_file_and_talk.rs`):
+
+- A file of 390,000 bytes is passed over once, in the round the node hears of it. In the next round the oldest replies go for it, down to half, and the file is fetched. Another round changes nothing.
+- Kim goes on talking. Her new reply takes the oldest reply's place, not the file's.
+- A second, smaller file comes while discussion is at its half. No reply goes for it: it takes the first file's place, as a new file takes the copy used least lately.
+- The files then hold less than their half and none is waiting, so discussion may use the room: the horizon goes back and the replies that went are fetched again, once.
+- Throughout: the community isn't paused or out of date, the thread's placement is where it was, and Jo's own reply and the newest replies are kept.
+
+A unit test holds the rule's cases (`discussion_takes_free_room_no_wanted_file_waits_for`).
+
+**How far it reached.** Only a node on which a community's discussion is more than half of that community's room. With the default budget of 10 GiB a busy community's month of talk is a few megabytes, so an ordinary node doesn't get there. A node with a very small budget does, and so would stage 6.5's world with little room, which is built to.
+
+**A limit it leaves.** A file that is wanted and can't be fetched, for a week at most, keeps discussion from growing past its half for as long as it's wanted. Before, the node took the room back and let it go again every round.
+
+**The order in which a file gets its room, kept for the prototype (the maintainer, 2026-12-28).** When a wanted file doesn't fit and the community holds a copy that may go, the copy goes for it at once, in the round the file is picked (ADR 0047's turnover), and discussion isn't asked. Discussion past its half gives way only at the next round's start, so only where no copy could go. On a node where talk filled the room first, each new file therefore takes the last one's place, and the files don't grow to their half while discussion holds more than its own. 6.0d's sentence can be read to ask for the other order: discussion's part past half first, then copies.
+
+The maintainer's decision: "Retain the existing file replacement order for the prototype and report its consequences during validation." So the order stays as built, and stage 6.5's world with little room reports how much of their half the files hold. The other order would put discussion inside distribution's choice of what to fetch, which stage 4.6 measured; it stays a bounded change in `community_distribution.rs` if validation shows it matters.
+
+### Room, clarified, and what a flood on a small node found (2026-12-28)
+
+**Status:** the rule is the maintainer's, given after an external review on 2026-12-28. The corrections are built and brought forward for review in [#642](https://github.com/Jayotis/open-social-p2p/pull/642). They aren't merged.
+
+Stage 6.5's fourth test ([the flood](../testing/p12-threads.md#found-by-test-4-a-flood-on-a-small-full-node)) and the harness's world with little room found a node doing things 6.0d says don't happen, all on a node whose room for a community is small and nearly full of members' talk. The maintainer clarified the rule and authorized the corrections: "The objective is bounded storage and network work, forward progress, and recovery when room genuinely becomes available. Preserve default storage limits."
+
+#### The rule, sentence by sentence
+
+Jo's node carries Gardeners. Alice, Kim and Jimmy are members. Ned and Nora are newcomers. Mallory floods.
+
+1. **"Newcomers are guaranteed their tenth of discussion's half."** While newcomers hold less than a tenth of discussion's half on Jo's node, Ned's reply is taken, whatever else holds the room.
+2. **"Members may borrow unused space, and newcomers may reclaim that allocation."** Members' talk may fill the tenth while no newcomer wants it. Ned's reply inside the tenth then takes the place of the members' oldest reply.
+3. **"Beyond the tenth, newcomers must not displace members or files."** Past the tenth, Ned's reply is taken only into room nothing is using, or in the place of another newcomer's by the level cut. No member's reply goes for it, and no file's copy. What newcomers hold past the tenth is the first to go when a member's reply, the owner's, a file or any other record wants the room.
+4. **"Pending discussion records count against the appropriate newcomer allocation."** A reply that waits on Jo's node, for the reply above it, for its author's declaration or for a voucher, counts against the newcomers' tenth while it waits, whoever signed it: nothing has shown yet whose it is. In the level cut it counts as its signer's. It was counted in the community's room and in nobody's part.
+5. **"The owner's own replies remain protected."** Jo's own replies never go, for anything. The budget no longer counts their room as room discussion could give.
+
+Default limits are as they were: the split at half, the tenth, 200 waiting records a community, 20 minutes of waiting, 10 pages a pull, the days' limits.
+
+#### Was the member's reply that went for a while a violation?
+
+Yes. With the whole flood, Jo's node held 119 of the members' 120 replies in 5 of 16 rounds, and the missing one came back from Alice's node about a quarter of an hour later.
+
+What happened: the flood's replies waited on Jo's node, up to 164 at a time, and each was counted 21 bytes larger as it waited than the room that had been taken for it. That put the community 2,667 bytes over its room. A round fits a community to its room, and asked discussion for those bytes. Discussion's answer didn't count what waited as the newcomers', so a member's oldest reply could be the one to go.
+
+At that moment what waited was more than three times the newcomers' tenth. Under sentence 4 it is the newcomers', and under sentence 3 it goes before any member's reply. So a member's reply went for newcomers' records past their tenth, which the rule forbids.
+
+A member's oldest reply going for Ned's reply *inside* the tenth is not a violation: that is sentence 2.
+
+#### What was wrong, and what is corrected
+
+Each cause was shown by a test that fails on the code as it was, before the code was changed.
+
+| What was wrong | Shown by | Corrected |
+| --- | --- | --- |
+| **Storage accounting.** A waiting reply's words were counted as they are written out to wait, a few bytes more than the room taken for them | `what_waits_takes_the_bytes_its_room_was_made_for` | It takes what was reserved, to the byte |
+| **What waits was in nobody's part.** It didn't count against the tenth, and a member's reply went before it did | `what_waits_past_the_newcomers_tenth_goes_before_a_members_reply` | It counts against the tenth and goes first, the last to come first: for a member's reply, the owner's, and the round's fit |
+| **Declaration classification.** A newcomer's declaration is filed with membership's records. One that found no room marked the community "behind", and every peer's list was read from the start | The flood test, a tenth of the flood: behind in 4 of 20 rounds | A peer's declaration is settled as discussion's. It marks nothing |
+| **A declaration with no room left its reply waiting.** The reply held its sender's list for 20 minutes, and everything listed after it was fetched again every round | `a_reply_goes_at_once_when_its_declaration_finds_no_room`, `a_declaration_takes_the_room_of_its_authors_last_waiting_reply` | The declaration takes the place of its author's last reply to come that waits for it. If that would leave none, they go with it at once |
+| **The level cut stopped at a newcomer with nothing that could go,** such as one whose replies were all answered, and counted only replies already stored | `the_level_cut_passes_a_newcomer_whose_replies_cant_go`, `the_level_cut_counts_what_waits` | It passes such a holder and asks the next, and counts what waits with what's held, by who signed it |
+| **Repeated fetching.** A list isn't read past a record that waits. Everything after it was fetched and refused again each round: 23,888 fetches for 1,630 reactions on offer | The flood test, a tenth of the flood: still fetching 622 a round in the twentieth round | The node notes how far a list was tried. A waiting reply whose path came whole and was refused goes at once, and a path isn't fetched twice in one pull. 2,110 fetches for 1,630 on offer, and about 16,550 for 16,300 |
+| **Horizon oscillation.** When lack of room pushes the horizon forward, the node goes back for what went once a tenth of the community's room is free. On a small room a tenth is less than one reply: every round the node listed everything again and fetched an older reply back, which took a newer one's place | `community_little_room`, first part: on main, after one round Jo's node held the tenth and the twelfth of twelve replies, not the newest two | The node keeps the bytes that went, were refused or were passed by for room, and goes back only when that much is free |
+| **Protected owner space.** The budget counted the owner's own replies as room discussion could give. A node full of them fetched replies it could hold none of | `community_little_room`, second part: on main, three fetched with no room for any | Her own are counted apart. Others' replies are passed by without being fetched, noted, and come when she raises her budget |
+
+Two totals are kept by triggers, as [ADR 0052](0052-rounds-do-not-read-history.md) asks: the bytes that wait, and the bytes of the owner's own replies. One migration adds them.
+
+#### What a node does now
+
+- **In the flood test** (`osp-node/tests/community_flood.rs`), after every round: no member's reply is away, the community is within its room, and it isn't marked behind. The list ends in 3 rounds with a tenth of the flood and in 8 with all of it. The four known exceptions are ordinary assertions.
+- **With little room** (`osp-node/tests/community_little_room.rs`): rounds with nothing new fetch nothing. A new reply still comes, in the oldest's place. Given room for everything, the node fetches what went, once.
+- **Full of the owner's own replies:** Kim's replies are passed by, the community isn't marked behind, and they come when Jo raises her budget.
+- **Newcomers' tenth, on a node's own budget:** with the room full of members' talk, Ned's first reply takes the members' oldest reply's place. Nora's replies take the place of Ned's last, until she holds as much as he does. After that no member's reply goes for theirs, and no file's copy. When a file or a member wants room, they keep what they hold of their tenth.
+
+#### Readings, where the rule left the how to the code
+
+These are the developer's, for the maintainer to confirm or change.
+
+- **What waits goes the last to come first.** It hasn't been shown, and its sender's list offers it again.
+- **A recognized member's reply that waits is still counted as a newcomer's while it waits.** Kim's first reply on Jo's node comes before her declaration and waits for it. If the newcomers' tenth is full of newcomers' records it finds no room, though Kim is a member. The room it wanted is noted, so it comes when that much is free. Counting it as a member's from the start would mean trusting who signed it before its basis is checked; the question is open.
+- **What has to be free before the node goes back** is everything that went since the horizon was pushed, plus what was refused or passed by. A member's reply refused for room counts by its size. One passed by unfetched counts as 1 KiB, as a list gives no sizes. A newcomer's counts for nothing: it is owed no room past the tenth.
+- **The owner is passed in the level cut,** not a stop: her replies can't go, and the next holder is asked.
+- **The owner's replies are marked as hers when they're stored.** A database from before the mark gets it in one pass as the node starts.
+
+#### Limits it leaves
+
+- **Going back is all or nothing.** A node that let 300 KB of talk go and gets 100 KB of room fetches none of it back: lists are read oldest first, so what came back would take the place of newer replies. A node short of room for months counts everything that went in that time, though only the last 30 days could come back.
+- **One early return.** Replies passed by unfetched count as 1 KiB each, so the node can go back once before they fit. It then fetches each once, finds no room, notes their real sizes, and stays.
+- **Declarations kept as a reply's evidence count in discussion, not against the tenth.** A newcomer's declaration is about as large as a reaction. Many newcomers with one reaction each can hold about as much again in declarations, in room members' replies gave up while the newcomers were inside their tenth.
+- **A chain that can't be read within a pull's pages waits its 20 minutes.** Ten pages of a path are read again each round until it does. Nothing is fetched.
+- **The order in which a file gets its room** is [as built](#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27), kept for the prototype.
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -1213,7 +1326,8 @@ With real nodes on the simulated network, everything asked through the app's req
 - **A community with fewer than three recognized members can't confirm a placement.**
 - **Someone who reaches a node first with receipts it can't check can keep a member's not-yet-checked receipt from it** ([6.1 as built](#corrected-on-review-receipts-a-node-cant-check-yet)). The node gets the receipt only if another peer offers it later, which isn't promised. Accepted for the prototype (2026-12-26).
 - **A reply taken from a node that hasn't heard of its delete isn't passed on by a node that has,** until the signed delete reaches that node again ([6.2 as built](#limits-it-leaves)). The text is never shown there meanwhile.
-- **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing.
+- **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing: what waits counts against the newcomers' tenth ([Room, clarified](#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28)).
+- **A node goes back for discussion it let go only when all of it fits,** and newcomers' declarations aren't counted against their tenth ([Room, clarified](#limits-it-leaves-1)).
 - **A newcomer author's deleted post can come back on a node that never held its placement,** if tombstones made with free identities push its own out of the newcomers' tenth ([6.3 as built](#limits-63-leaves)). A member's post, and any node that holds the placement, aren't exposed to it.
 - **A node that has heard nothing of a delete shows the post a peer brings it,** until any peer brings the delete, and a node paused for room forgets what it had checked ([6.3 as built](#what-the-maintainer-asked-to-be-looked-at)). The second is assigned to stage 12.2 with the tombstones' limit above, to be closed before any public release.
 - **A visitor sees a community as the one node he reads from holds it.** His node checks who signed each record and what each carries, and not the authors' standing, which it says ([6.4 as built](#decided-what-a-visitors-node-checks)). A lying node can show him signed replies the community never took, or leave records out. It can't change anyone's words, and what it showed him isn't shown as another node's when he reads from one. Accepted for the prototype (2026-12-27).

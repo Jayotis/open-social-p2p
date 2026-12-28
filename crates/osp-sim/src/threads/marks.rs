@@ -615,6 +615,7 @@ fn passed_why(why: &str) -> String {
         "day_full" => "passed by: its author's day is full".into(),
         "no_room" => "passed by: no room".into(),
         "unheld" => "passed by: let go here before".into(),
+        "tried" => "passed by: tried from this list before, and let go or refused".into(),
         other => format!("passed by: {other}"),
     }
 }

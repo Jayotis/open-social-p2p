@@ -544,7 +544,7 @@ mod tests {
         assert!(held(&db, &b1.0) && held(&db, &b2.0));
         assert!(held(&db, &a9.0) && held(&db, &c1.0) && held(&db, &c2.0));
         assert_eq!(since(&db, &t), Some(at(4)));
-        assert!(!db.discussion_pushed(&c).unwrap());
+        assert!(db.discussion_pushed(&c).unwrap().is_none());
         assert_eq!(opened(&db, &t), 3 * one);
         let read = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!(
@@ -580,7 +580,7 @@ mod tests {
         assert!(!held(&db, &c1.0) && held(&db, &c2.0));
         assert!(held(&db, &b2.0) && held(&db, &b3.0) && held(&db, &a9.0));
         assert_eq!(since(&db, &t), Some(at(6)));
-        assert!(db.discussion_pushed(&c).unwrap());
+        assert!(db.discussion_pushed(&c).unwrap().is_some());
 
         // The budget asks discussion for room (6.0d): the opened past
         // their half first.

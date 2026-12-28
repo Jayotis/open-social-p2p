@@ -546,8 +546,8 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 | --- | --- | --- |
 | 1 | With Alice's node and every founder's node off, a newcomer's emoji gets round. Her node then earns a voucher by real work, and her next text reply is taken on every node, and none dated before the voucher | Aim 1's path, in one piece. **Built:** `osp-node/tests/community_newcomer_to_words.rs` |
 | 2 | **Generated.** Random threads fed to two nodes in different orders, some records twice, with a restart: the same thread on both, and no deleted text shown once its delete is stored | The rules of aims 2 and 3. **Built:** on the store, five nodes a thread, `osp-node/src/db/community_threads.rs` |
-| 3 | A file every node wants takes discussion's room down to half on a real node, and no further | Aim 4: files against talk |
-| 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4 |
+| 3 | A file every node wants takes discussion's room down to half on a real node, and no further | Aim 4: files against talk. **Built:** `osp-node/tests/community_file_and_talk.rs`. It found [a defect](../decisions/0049-community-threads-and-replies.md#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27), corrected with it |
+| 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4. **Built:** `osp-node/tests/community_flood.rs`. It found [four defects](#found-by-test-4-a-flood-on-a-small-full-node), corrected in [#642](https://github.com/Jayotis/open-social-p2p/pull/642), which is brought forward for review. With them: `osp-node/tests/community_little_room.rs`, a node with room for a few replies |
 | 5 | One post placed in two communities: two threads with their own replies, receipts and withdrawal; the post's delete takes it from both | Aim 6: Doc 25 G's sixth scenario. **Built:** `osp-node/tests/community_post_two_communities.rs` |
 
 **Seen while building test 2, and left as built.** None of the three shows anyone a deleted word or changes a finished thread, and the test says each in its comments.
@@ -555,6 +555,37 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 - *A deleted reply's words can sit unseen for up to 20 minutes.* Kim's reply reaches Jo's node before the record that proves she may write, so it waits, with its words beside it. Her delete arrives meanwhile. The waiting copy isn't shown or served, and goes with the wait's 20 minutes; a post that waits is dropped at once when its delete comes, and a reply isn't. The test's rule is therefore "no deleted text is *shown*".
 - *A post's delete can arrive ahead of the placement it names.* Bob's node keeps a member's delete until the placement comes. If Bob placed the same post twice, the earlier placement arriving in between is shown until the named one comes: the node only keeps content out on a delete it has checked against its record. The test's rule is "a node that holds the delete and the placement it names shows the post nowhere".
 - *A reply can be left waiting for a record its node let go.* A round lets a newcomer's declaration go when no reply held names it and it is 20 minutes old. A reply that named it and was still waiting for something else then waits for the declaration, and at the store nothing asks for it again until the reply is offered again. Seen at the store only; between nodes another peer's list offers the reply again, and the harness's comparison of nodes will show whether it ever costs a reply.
+
+### Found by test 4: a flood on a small, full node
+
+**The setting.** Jo's node has 800 KB for Gardeners. Alice, Kim and Jimmy have said 120 long replies under Alice's post, 637 KB: past discussion's half, in room no file wants, which the rules allow. Mallory's peer, one of the two Jo's node pulls from, then lists 16,300 reactions by 1,701 identities nobody has heard of, all properly signed and dated today. The test runs it twice, with a tenth of the flood (1,630 reactions, 171 identities) and with all of it, in rounds five minutes apart.
+
+**What it found.** Four things the rules say don't happen, all while the node's room was full and records were waiting:
+
+1. **A member's reply was away from Jo's node, one at a time,** for about a quarter of an hour, in 5 of 16 rounds with the whole flood.
+2. **The community was over its room,** by 26 bytes with a tenth of the flood and 2,667 with all of it.
+3. **The community was marked "behind", and every list started again,** in 4 of 20 rounds with a tenth of the flood.
+4. **The list didn't end.** With a tenth of the flood, Jo's node was still fetching 622 records in the twentieth round and storing none: 23,888 fetches for 1,630 reactions listed.
+
+The test kept them as named exceptions until their causes were corrected. The maintainer clarified the rule of room on 2026-12-28 and authorized the corrections. The first of the four was a violation of the rule as clarified. Each cause, the test that shows it and its correction are in [ADR 0049, "Room, clarified"](../decisions/0049-community-threads-and-replies.md#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28). The corrections are in [#642](https://github.com/Jayotis/open-social-p2p/pull/642), brought forward for review and not merged.
+
+**What the test holds a node to now,** with the corrections, every one an ordinary assertion:
+
+| Mark | Seen |
+| --- | --- |
+| A pull asks Mallory's peer for at most 10 pages of lists and 10 of paths | Every round |
+| At most 200 records wait for the community | 144 at most |
+| No identity holds more than 10 reactions of a day | Every round, the one identity's 1,000 included |
+| The subscription stays active, the placement confirmed, no pull fails | Every round |
+| No member's reply is away, the community is within its room, and it isn't marked behind | After every round |
+| The list ends, and no more than twice what was on offer is fetched | In 3 rounds and 8; 2,110 fetches for 1,630 on offer, about 16,550 for 16,300 |
+| Unused room is used: the flood is held while nobody else wants the room | 105 and 107 of its reactions held |
+| Once members say 60 more replies, the flood's go first, down to newcomers' tenth, and only then the members' oldest | Within one reaction of the tenth; held are the members' newest |
+| With Mallory's peer quiet again, a round with nothing new costs the same after a tenth of the flood and after all of it | About 7,500 database steps a round after either; about 7,100 before |
+
+**What a flood costs now, and whom.** Mallory needs a node that Jo's node pulls from, about 170 identities, which cost nothing, and 1.5 MB of signed reactions. Jo's node fetches each of them about once, keeps what newcomers' room allows, and its lists end. Nobody sees a wrong thread, and no member's reply is away. It still needs a node whose room for the community is nearly full of members' talk. At the default room of 10 GiB that is a long way off, and copies of files give way first.
+
+**The node with little room** (`osp-node/tests/community_little_room.rs`) holds what the flood doesn't reach: a node that let replies go fetches nothing in rounds with nothing new and gets them back when they fit; a node full of its owner's own replies passes others' by and gets them when she raises her budget; and newcomers have their tenth on a node's own budget, and take nothing of a member's or a file's past it. Its first two parts fail on the code as it was.
 
 **What they add to CI.** A few minutes of the Rust tests' parts between them, and the three small worlds about a quarter of an hour on the first of the runners the standing worlds use, which took 30 minutes of its 45 with them (2026-12-28; 14 before). That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
 
