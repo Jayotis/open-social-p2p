@@ -178,9 +178,9 @@ pub struct Settings {
     /// Stage 6.5's world D: a community's talk laid over this world, on
     /// the same nodes (`threads::world::Over`), its files under
     /// `dir/threads`. True: a few text posts placed a day, and replies
-    /// and reactions from every subscriber. False, the control: no talk,
-    /// and each subscriber writes one text note. None: this world as it
-    /// always ran.
+    /// and reactions from every subscriber. False, the control: the same
+    /// text posts placed, no replies, and each member writes one text
+    /// note. None: this world as it always ran.
     pub threads: Option<bool>,
 }
 

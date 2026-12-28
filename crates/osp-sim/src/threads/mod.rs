@@ -357,6 +357,10 @@ pub enum Did {
         post: String,
         text_bytes: usize,
         file_bytes: usize,
+        /// Its files, by hash, thumbnails aside: what the community's
+        /// nodes fetch once it's placed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blobs: Vec<String>,
         at_ms: i64,
     },
     Sponsored {

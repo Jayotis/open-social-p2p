@@ -710,19 +710,27 @@ impl World {
         }
         // What the node made of the picture: the bytes the community's
         // nodes will be asked to hold.
-        let file_bytes = match call(&self.node(node), ClientRequest::Show { id }).await? {
-            ClientResponse::Item { item } => item
-                .attachments
-                .iter()
-                .map(|a| a.attachment.size + a.attachment.thumbnail.as_ref().map_or(0, |t| t.size))
-                .sum::<u64>() as usize,
-            _ => 0,
+        let (file_bytes, blobs) = match call(&self.node(node), ClientRequest::Show { id }).await? {
+            ClientResponse::Item { item } => (
+                item.attachments
+                    .iter()
+                    .map(|a| {
+                        a.attachment.size + a.attachment.thumbnail.as_ref().map_or(0, |t| t.size)
+                    })
+                    .sum::<u64>() as usize,
+                item.attachments
+                    .iter()
+                    .map(|a| a.attachment.blob.to_string())
+                    .collect(),
+            ),
+            _ => (0, Vec::new()),
         };
         self.did(Did::Wrote {
             node: self.name(node),
             post: id.to_string(),
             text_bytes,
             file_bytes,
+            blobs,
             at_ms: now(),
         })?;
         Ok(id)
@@ -1516,6 +1524,9 @@ impl World {
             n.gone.put(&gone)?;
             n.today.gone += 1;
         }
+        // And what its pulls received, which a restart would lose with
+        // the node's other counters.
+        n.today.received.add(&n.peer.node.take_pull_received());
         Ok(())
     }
 
@@ -1802,6 +1813,7 @@ impl World {
         for i in 0..self.nodes.len() {
             let node = self.node(i);
             let mut line = std::mem::take(&mut self.nodes[i].today);
+            line.received.add(&node.take_pull_received());
             line.start = start;
             line.day = day;
             line.at_ms = at;
@@ -2526,18 +2538,20 @@ pub struct OverSettings {
     pub dir: PathBuf,
     pub seed: u64,
     pub days: i64,
-    /// False for the control: no post is placed and nobody replies, and
-    /// each subscriber writes one text note, on the first day that
-    /// starts with her there a member. A node refuses a note from anyone
-    /// who isn't one.
+    /// False for the control: nobody replies, and each subscriber
+    /// writes one text note, on the first day that starts with her
+    /// there a member. A node refuses a note from anyone who isn't one.
+    /// Both runs have the same text posts placed: as many, in the same
+    /// rounds, of the same sizes.
     pub talk: bool,
     /// How many of the other world's nodes its founding record names,
     /// Alice the first.
     pub founding: usize,
 }
 
-/// Text posts placed a day for world D's replies to answer, and replies
-/// a day for each subscriber there: 300 for each 100.
+/// Text posts placed a day, in world D's run with talk for its replies
+/// to answer and in its control the same, and replies a day for each
+/// subscriber there: 300 for each 100.
 const OVER_POSTS: usize = 4;
 const OVER_REPLIES_EACH: usize = 3;
 
@@ -2553,6 +2567,10 @@ pub struct Over {
     acts: Vec<(i64, Act)>,
     next: usize,
     rng: Rng,
+    /// What the placed posts are drawn from, and nothing else: the run
+    /// with talk and its control draw the same ones, whatever else
+    /// either does.
+    places: Rng,
     meta: Meta,
     started: Instant,
 }
@@ -2616,6 +2634,7 @@ impl Over {
             acts: Vec::new(),
             next: 0,
             rng: Rng::new(s.seed ^ 0x6f76_6572),
+            places: Rng::new(s.seed ^ 0x706c_6163),
             meta,
             started: Instant::now(),
         })
@@ -2653,7 +2672,11 @@ impl Over {
                 break;
             }
             self.next += 1;
-            self.w.act(&mut self.rng, act).await?;
+            let rng = match act {
+                Act::Place { .. } => &mut self.places,
+                _ => &mut self.rng,
+            };
+            self.w.act(rng, act).await?;
         }
         self.w.later(&mut self.rng).await
     }
@@ -2667,18 +2690,20 @@ impl Over {
         let mut at = |rng: &mut Rng, act: Act| {
             acts.push((rng.below(ROUNDS_A_DAY as usize) as i64, act));
         };
+        // The day's text posts, placed: the first draws of the day in
+        // both runs, so the control's are in the rounds the talk's are.
+        let talk = &self.meta.settings.talks[0];
+        for _ in 0..talk.posts {
+            at(
+                &mut rng,
+                Act::Place {
+                    community: 0,
+                    file: false,
+                    sponsored: false,
+                },
+            );
+        }
         if self.talk {
-            let talk = &self.meta.settings.talks[0];
-            for _ in 0..talk.posts {
-                at(
-                    &mut rng,
-                    Act::Place {
-                        community: 0,
-                        file: false,
-                        sponsored: false,
-                    },
-                );
-            }
             // Three a day for each subscriber there as the day starts.
             for _ in 0..OVER_REPLIES_EACH * self.w.nodes.len() {
                 let crowd = rng.below(1000) < talk.crowd_in_1000;

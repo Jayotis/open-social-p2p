@@ -647,6 +647,10 @@ pub struct DayLine {
     pub round_ms_max: u64,
     pub restarts: u64,
     pub pulled: PulledSum,
+    /// What its pulls received, in the bytes of its peers' answers:
+    /// lists, paths and the answers that carry records.
+    #[serde(default)]
+    pub received: osp_node::community::PullReceived,
     pub events: u64,
     pub event_bytes: u64,
     pub gone: u64,

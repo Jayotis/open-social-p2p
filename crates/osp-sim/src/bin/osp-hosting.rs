@@ -83,7 +83,8 @@ enum Threads {
     /// A community's talk on the same nodes: a few text posts placed a
     /// day, and 3 replies or reactions a day for each subscriber.
     Talk,
-    /// The control: no talk, and each subscriber writes one text note.
+    /// The control: the same text posts placed, no replies, and each
+    /// member writes one text note.
     Control,
 }
 
