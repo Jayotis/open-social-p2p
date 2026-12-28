@@ -289,6 +289,14 @@ pub enum Did {
         contact: String,
         at_ms: i64,
     },
+    /// A text note written in the community, as stage 4.6's records
+    /// are: world D's control, which has no talk.
+    Noted {
+        node: String,
+        community: String,
+        note: String,
+        at_ms: i64,
+    },
     /// A post written, outside any community.
     Wrote {
         node: String,

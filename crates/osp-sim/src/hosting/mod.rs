@@ -219,6 +219,25 @@ impl Peer {
         &self.link
     }
 
+    /// A second handle on the same running node, for a harness laid over
+    /// the one that started it (stage 6.5's world D runs talk on stage
+    /// 4.6's nodes). It asks the node and reads it. The harness that
+    /// started the node goes on owning it: a lent handle is never
+    /// stopped, restarted or taken off the network, and is dropped before
+    /// the node shuts down.
+    pub fn lend(&self) -> Peer {
+        Peer {
+            name: self.name.clone(),
+            node: self.node.clone(),
+            media: self.media,
+            home: self.home.clone(),
+            net: self.net.clone(),
+            away: self.away,
+            spans: self.spans.clone(),
+            link: self.link.clone(),
+        }
+    }
+
     pub fn online(&self) -> bool {
         !self.away
     }
@@ -438,14 +457,18 @@ pub fn memory() -> (u64, u64) {
 /// Copies every file under `from` to the same place under `to`, making
 /// `to` and the directories between.
 pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
+    std::fs::create_dir_all(to).with_context(|| format!("making {}", to.display()))?;
+    for e in std::fs::read_dir(from).with_context(|| format!("listing {}", from.display()))? {
+        let e = e.with_context(|| format!("listing {}", from.display()))?;
         let there = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
+        let kind = e
+            .file_type()
+            .with_context(|| format!("looking at {}", e.path().display()))?;
+        if kind.is_dir() {
             copy_dir(&e.path(), &there)?;
         } else {
-            std::fs::copy(e.path(), &there)?;
+            std::fs::copy(e.path(), &there)
+                .with_context(|| format!("copying {}", e.path().display()))?;
         }
     }
     Ok(())
@@ -518,6 +541,18 @@ pub async fn found(founder: &Node, name: &str) -> Result<Founded> {
 
 /// `found`, with `others` members too, so their nodes' owners can post.
 pub async fn found_with(founder: &Node, name: &str, others: &[PublicKey]) -> Result<Founded> {
+    found_led(founder, name, others, false).await
+}
+
+/// `found_with`; and if `led`, the founding record names the node's
+/// owner a founder, who may then place posts for a discussion (ADR
+/// 0049): stage 6.5's world D, whose talk needs a thread to answer.
+pub async fn found_led(
+    founder: &Node,
+    name: &str,
+    others: &[PublicKey],
+    led: bool,
+) -> Result<Founded> {
     let key = SecretKey::generate();
     let founded = sign(
         &key,
@@ -529,7 +564,7 @@ pub async fn found_with(founder: &Node, name: &str, others: &[PublicKey]) -> Res
                 .chain(others.iter().copied())
                 .collect(),
             rules: String::new(),
-            founders: Vec::new(),
+            founders: led.then(|| founder.identity()).into_iter().collect(),
             writers: Vec::new(),
             restricted: Vec::new(),
         }),

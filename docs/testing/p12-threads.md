@@ -412,9 +412,28 @@ osp-threads copy --from runs/a --day 30 --change little-room --days 5 --dir runs
 osp-threads report --dir runs/a --search-homes            # the report again, from the files
 ```
 
-**Built:** world A (two communities, the workloads above) and its three copies. **Not built yet:** world C (Mallory's nodes and the control) and world D (stage 4.6's world with talk, at 100 beside its control and at 250). World E is a measurement, not a world. No world has been run but the small one.
+**Built:** world A (two communities, the workloads above) and its three copies; world D, as talk laid over stage 4.6's world (below). **Not built yet:** world C (Mallory's nodes and the control). World E is a measurement, not a world. No world has been run but the two small ones.
 
-**The small world** is one community of seven subscribers' nodes and a visitor's for two test days, then two one-day copies (the founders' nodes off for 4 hours; little room): about a minute and a half on a desktop, on the runners the standing worlds use. It checks the harness, not the node:
+**World D as built.** Stage 4.6's world runs as it did, its files, its marks and its report untouched, and the talk is laid over it: the threads harness is lent a second handle on each running node, writes through it, and reads the same lines off it an hour and a day as in world A, into `threads/` inside the run's folder. One judge reads both worlds' files, so `osp-threads report --dir runs/d100/threads` makes world D's threads report again.
+
+```sh
+osp-hosting growth --dir runs/d100  --subscribers 100 --days 5 --upload-mbps 20 --file-mib 4 --founding-members 4 --seed 1 --threads talk
+osp-hosting growth --dir runs/d100c --subscribers 100 --days 5 --upload-mbps 20 --file-mib 4 --founding-members 4 --seed 1 --threads control
+```
+
+- **With talk,** each day Alice places 4 posts and every subscriber's node writes 3 replies to them, spread over the day's rounds: words where its owner may write, a reaction where she may not.
+- **The control** has no placements and no replies. Each member writes one text note, stage 4.6's kind of record, once: every node tries at one round a day until its owner's note is written, so the founding members write on their first day and a newcomer on the first day her node counts her a member at her round. What a node refused is in the harness's file as not done. The report gives the notes' delivery by the lists their authors' nodes were on, in the same table as the replies'.
+- **Without `--threads`** the world is stage 4.6's as before, to the byte of its settings.
+
+Three things differ from the plan as written, and are for the maintainer to accept or change:
+
+1. **The founding record names Alice a founder, in the talk and in the control.** Stage 4.6's founding record names members and no founder, and then nobody may place a post. Both worlds of the pair get the same record, so the pair still differs in talk alone, but neither is stage 4.6's world to the letter: a founder's node keeps no horizon.
+2. **Alice alone places.** The plan gives world D no Writers. Her files still go out as stage 4.6's notes do, by the same schedule, so the file marks read the same records in both worlds.
+3. **Only members can write the control's note.** The plan had "the same subscribers each write one text note". A node refuses a note from a subscriber who isn't a member, and before stage 6 a newcomer had no record of her own to send at all. So the control shows what the lists do to a member's record; for a newcomer's there is nothing to compare her reaction with, and a reaction that stays in on a little-listed newcomer's node is put down to the lists only by the pulls recorded around it.
+
+**The second small world** (`osp-sim/tests/threads_over.rs`) is stage 4.6's world at 12 subscribers for two test days, once with talk and once as the control, about a minute and a half. It checks that the layer writes what it says (4 placements, words from members and reactions from newcomers, each reply a record; in the control no reply and one note a member), that both reports are written and no integrity mark is missed, and that stage 4.6's own report and saved figures are still made.
+
+**The small world** (`threads_small.rs`) is one community of seven subscribers' nodes and a visitor's for two test days, then two one-day copies (the founders' nodes off for 4 hours; little room): about a minute and a half on a desktop, on the runners the standing worlds use. It checks the harness, not the node:
 
 - every count against the records: replies written and reply records, placements signed and placement records, what was taken back and delete records;
 - each of the 25 marks' verdicts in the honest world: 21 met and 4 with nothing to judge there;

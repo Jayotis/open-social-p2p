@@ -1450,6 +1450,8 @@ enum Class {
     Placement,
     Withdrawal,
     Receipt,
+    /// One of stage 4.6's records: world D's, and its control's notes.
+    Note,
 }
 
 impl Class {
@@ -1464,6 +1466,7 @@ impl Class {
             Class::Placement => "a placement",
             Class::Withdrawal => "a withdrawal",
             Class::Receipt => "a receipt",
+            Class::Note => "a note (stage 4.6's record)",
         }
     }
 
@@ -1540,6 +1543,8 @@ struct Causes {
 struct Round {
     by_class: BTreeMap<Class, Spread>,
     by_bucket: [Spread; 4],
+    /// The same for stage 4.6's records: world D's and its control's.
+    notes_by_bucket: [Spread; 4],
     marks: BTreeMap<Class, Tally>,
     delete_day: Tally,
     causes: Causes,
@@ -1560,6 +1565,7 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             "placement" => Class::Placement,
             "placement_withdrawal" => Class::Withdrawal,
             "receipt" => Class::Receipt,
+            "fixture_note" => Class::Note,
             _ => continue,
         };
         let Some(author) = run.author(r) else {
@@ -1612,6 +1618,8 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
         out.by_class.entry(class).or_default().add(&sample);
         if class.reply() {
             out.by_bucket[bucket(lists)].add(&sample);
+        } else if class == Class::Note {
+            out.notes_by_bucket[bucket(lists)].add(&sample);
         }
         // The delivery marks: 95% within the hour.
         if !class.marked() || could.is_empty() {
@@ -2671,6 +2679,19 @@ impl Report<'_> {
             line(&mut o, BUCKETS[b], sp)?;
         }
         writeln!(o)?;
+        if round.by_class.contains_key(&Class::Note) {
+            writeln!(
+                o,
+                "**Notes, stage 4.6's records, by the same** (world D and its control: what the lists do to a record with no stage 6 in it):"
+            )?;
+            writeln!(o)?;
+            writeln!(o, "| Author's node | {head}")?;
+            writeln!(o, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+            for (b, sp) in round.notes_by_bucket.iter().enumerate() {
+                line(&mut o, BUCKETS[b], sp)?;
+            }
+            writeln!(o)?;
+        }
         let c = &round.causes;
         let reasons: u64 = c.reasons.values().sum();
         if c.lists + c.listed_held + c.offered + reasons > 0 {

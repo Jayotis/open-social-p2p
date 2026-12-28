@@ -240,6 +240,16 @@ enum Act {
         community: usize,
     },
     Restart,
+    /// World D: one subscriber of all, drawn by the seed, says something:
+    /// in words if she may write them, with a reaction if not.
+    Say {
+        community: usize,
+        crowd: bool,
+    },
+    /// World D's control: the subscriber writes her one text note.
+    Note {
+        node: usize,
+    },
 }
 
 struct World {
@@ -254,6 +264,8 @@ struct World {
     schedule: Lines,
     register: Register,
     scratch: PathBuf,
+    /// World D's control: the nodes whose owner has written her note.
+    noted: std::collections::HashSet<usize>,
 }
 
 fn now() -> i64 {
@@ -281,6 +293,7 @@ impl World {
             schedule: Lines::create(&dir.join("schedule.jsonl"))?,
             register,
             scratch,
+            noted: Default::default(),
         })
     }
 
@@ -904,6 +917,49 @@ impl World {
         };
         let bytes = Self::reply_bytes(rng, &talk);
         self.reply(rng, author, community, crowd, Some(bytes)).await
+    }
+
+    /// One of `community`'s subscribers online, any of them, says
+    /// something: words if she may write them, a reaction if not.
+    async fn say(&mut self, rng: &mut Rng, community: usize, crowd: bool) -> Result<()> {
+        let active = self.active(community);
+        if active.is_empty() {
+            return Ok(());
+        }
+        let author = active[rng.below(active.len())];
+        if self.may_write(author, community) {
+            let bytes = Self::reply_bytes(rng, &self.s.talks[community].clone());
+            self.reply(rng, author, community, crowd, Some(bytes)).await
+        } else {
+            self.reply(rng, author, community, false, None).await
+        }
+    }
+
+    /// `node`'s owner writes one text note in her community, as stage
+    /// 4.6's records are.
+    fn note(&mut self, node: usize) -> Result<()> {
+        let Some(community) = self.nodes[node].community else {
+            return Ok(());
+        };
+        if !self.here(node) {
+            return Ok(());
+        }
+        let id = self.state.communities[community].id;
+        let text = format!("A note from {}.", self.name(node));
+        match self.node(node).post_community_note(&id, &text, Vec::new()) {
+            Ok(note) => {
+                self.noted.insert(node);
+                let author = self.node(node);
+                self.register.of(&author, &note)?;
+                self.did(Did::Noted {
+                    node: self.name(node),
+                    community: self.cname(community),
+                    note: note.to_string(),
+                    at_ms: now(),
+                })
+            }
+            Err(e) => self.not_done(node, community, "write a note", format!("{e:#}")),
+        }
     }
 
     /// The `newcomer`th subscriber of `community` no founding record
@@ -1799,6 +1855,8 @@ impl World {
             }
             Act::Visit { visitor, community } => self.visit(rng, visitor, community).await,
             Act::Restart => self.restart(rng).await,
+            Act::Say { community, crowd } => self.say(rng, community, crowd).await,
+            Act::Note { node } => self.note(node),
         }
     }
 
@@ -1818,16 +1876,25 @@ impl World {
                     break;
                 }
                 next += 1;
-                self.act(&mut rng, act).await?;
+                self.act(&mut rng, act)
+                    .await
+                    .with_context(|| format!("day {day}, round {r}: {act:?}"))?;
             }
-            self.later(&mut rng).await?;
+            self.later(&mut rng)
+                .await
+                .with_context(|| format!("day {day}, round {r}: what was due later"))?;
             clock_to(at + ROUND_MS);
-            self.round(at + ROUND_MS).await?;
+            self.round(at + ROUND_MS)
+                .await
+                .with_context(|| format!("day {day}, round {r}: the nodes' round"))?;
             if (r + 1) % ROUNDS_AN_HOUR == 0 {
-                self.hour()?;
+                self.hour()
+                    .with_context(|| format!("day {day}, round {r}: the hour's lines"))?;
             }
         }
-        self.end_day(day).await?;
+        self.end_day(day)
+            .await
+            .with_context(|| format!("day {day}: the day's lines"))?;
         let (peak, _) = memory();
         let rd = RunDay {
             day,
@@ -1978,11 +2045,14 @@ pub async fn run(s: &Settings) -> Result<String> {
     write_meta(&s.dir, &meta)?;
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
     for community in 0..s.talks.len() {
-        w.found(community).await?;
+        w.found(community)
+            .await
+            .with_context(|| format!("founding community {community}"))?;
     }
     for v in 0..s.visitors {
         w.start(&format!("Lee-{}", v + 1), None, Role::Visitor)
-            .await?;
+            .await
+            .context("starting a visitor's node")?;
     }
     std::fs::write(
         s.dir.join("nodes.json"),
@@ -1991,7 +2061,9 @@ pub async fn run(s: &Settings) -> Result<String> {
     for day in 0..s.days {
         if s.keep_days.contains(&day) {
             clock_to(t0 + day * DAY_MS);
-            w.keep(day).await?;
+            w.keep(day)
+                .await
+                .with_context(|| format!("keeping the world as day {day} starts"))?;
         }
         w.run_day(day, &mut run_out).await?;
         std::fs::write(
@@ -1999,12 +2071,12 @@ pub async fn run(s: &Settings) -> Result<String> {
             serde_json::to_vec_pretty(&w.infos())?,
         )?;
     }
-    let parked = w.stop_all().await?;
+    let parked = w.stop_all().await.context("stopping every node")?;
     let infos: Vec<NodeInfo> = parked.iter().map(|(info, ..)| info.clone()).collect();
     std::fs::write(s.dir.join("nodes.json"), serde_json::to_vec_pretty(&infos)?)?;
     meta.wall_secs = started.elapsed().as_secs();
     write_meta(&s.dir, &meta)?;
-    let report = marks::report(&s.dir)?;
+    let report = marks::report(&s.dir).context("judging the run")?;
     std::fs::write(s.dir.join("report.md"), &report)?;
     Ok(report)
 }
@@ -2245,4 +2317,281 @@ pub fn picture(seed: u64, index: usize, bytes: usize) -> Vec<u8> {
     let mut out = format!("P6\n{side} {side}\n255\n").into_bytes();
     out.extend(file_bytes(seed, index, side * side * 3));
     out
+}
+
+/// What world D lays over stage 4.6's world (`hosting::growth`).
+#[derive(Debug, Clone)]
+pub struct OverSettings {
+    /// A directory for the talk's files, apart from the other world's.
+    pub dir: PathBuf,
+    pub seed: u64,
+    pub days: i64,
+    /// False for the control: no post is placed and nobody replies, and
+    /// each subscriber writes one text note, on the first day that
+    /// starts with her there a member. A node refuses a note from anyone
+    /// who isn't one.
+    pub talk: bool,
+    /// How many of the other world's nodes its founding record names,
+    /// Alice the first.
+    pub founding: usize,
+}
+
+/// Text posts placed a day for world D's replies to answer, and replies
+/// a day for each subscriber there: 300 for each 100.
+const OVER_POSTS: usize = 4;
+const OVER_REPLIES_EACH: usize = 3;
+
+/// A community's talk on the nodes of another world (world D). The other
+/// world starts the nodes, runs their rounds and stops them, and goes on
+/// as it would without this: its files, its marks and its report are its
+/// own. This asks the nodes for what a community's people do (a few text
+/// posts placed a day, and replies and reactions from every subscriber)
+/// and writes the files the worlds of threads are judged from.
+pub struct Over {
+    w: World,
+    talk: bool,
+    acts: Vec<(i64, Act)>,
+    next: usize,
+    rng: Rng,
+    meta: Meta,
+    started: Instant,
+}
+
+impl Over {
+    /// Begins where the other world's first hour does: day 0 starts now
+    /// on the test clock. `community` is the one it founded, as `name`.
+    pub fn new(s: &OverSettings, community: CommunityId, name: &str) -> Result<Over> {
+        std::fs::create_dir_all(&s.dir)?;
+        let t0 = now();
+        let mut talk = Talk::film(s.days);
+        talk.name = name.into();
+        talk.posts = OVER_POSTS;
+        talk.posts_with_file = 0;
+        talk.replies = 0;
+        talk.reactions = 0;
+        talk.delete_days.clear();
+        talk.withdraw_days.clear();
+        talk.closings.clear();
+        let settings = Settings {
+            dir: s.dir.clone(),
+            seed: s.seed,
+            days: s.days,
+            talks: vec![talk],
+            founding: s.founding,
+            founders: 1,
+            writers: 0,
+            early: 0,
+            newcomer_days: Vec::new(),
+            late_day: None,
+            restarts_a_day: 0,
+            visitors: 0,
+            open_older_from: None,
+            resign_day: None,
+            founders_off_hours: 0,
+            file_bytes: 0,
+            quota_mb: 0,
+            keep_days: Vec::new(),
+        };
+        let register = Register::create(&s.dir.join("records.jsonl"))?;
+        let mut w = World::new(&settings, &s.dir, t0, register)?;
+        w.state.communities.push(Com {
+            name: name.into(),
+            id: community,
+            members: Vec::new(),
+            resigned: Vec::new(),
+            recognized: None,
+        });
+        let meta = Meta {
+            settings,
+            t0_ms: t0,
+            copy: None,
+            commit: std::env::var("OSP_COMMIT").ok(),
+            wall_secs: 0,
+        };
+        write_meta(&s.dir, &meta)?;
+        Ok(Over {
+            w,
+            talk: s.talk,
+            acts: Vec::new(),
+            next: 0,
+            rng: Rng::new(s.seed ^ 0x6f76_6572),
+            meta,
+            started: Instant::now(),
+        })
+    }
+
+    /// How many of the other world's nodes this knows.
+    pub fn len(&self) -> usize {
+        self.w.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.w.nodes.is_empty()
+    }
+
+    /// The other world's next node, by a handle it lends
+    /// (`Peer::lend`), in the order it numbers them: Alice the first.
+    pub fn add(&mut self, peer: Peer, role: Role) -> Result<()> {
+        let node = self.w.add(peer, Some(0), role)?;
+        self.w.state.communities[0].members.push(node);
+        std::fs::write(
+            self.w.dir.join("nodes.json"),
+            serde_json::to_vec_pretty(&self.w.infos())?,
+        )?;
+        Ok(())
+    }
+
+    /// What is due at `round` of `day`, done: before the other world
+    /// runs that round's pulls, with the clock at the round's start.
+    pub async fn round(&mut self, day: i64, round: i64) -> Result<()> {
+        if round == 0 {
+            self.plan(day);
+        }
+        while let Some(&(due, act)) = self.acts.get(self.next) {
+            if due > round {
+                break;
+            }
+            self.next += 1;
+            self.w.act(&mut self.rng, act).await?;
+        }
+        self.w.later(&mut self.rng).await
+    }
+
+    /// The day's acts, drawn from the seed and the day.
+    fn plan(&mut self, day: i64) {
+        let mut rng = Rng::new(
+            self.meta.settings.seed ^ (day as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        );
+        let mut acts: Vec<(i64, Act)> = Vec::new();
+        let mut at = |rng: &mut Rng, act: Act| {
+            acts.push((rng.below(ROUNDS_A_DAY as usize) as i64, act));
+        };
+        if self.talk {
+            let talk = &self.meta.settings.talks[0];
+            for _ in 0..talk.posts {
+                at(
+                    &mut rng,
+                    Act::Place {
+                        community: 0,
+                        file: false,
+                        sponsored: false,
+                    },
+                );
+            }
+            // Three a day for each subscriber there as the day starts.
+            for _ in 0..OVER_REPLIES_EACH * self.w.nodes.len() {
+                let crowd = rng.below(1000) < talk.crowd_in_1000;
+                at(
+                    &mut rng,
+                    Act::Say {
+                        community: 0,
+                        crowd,
+                    },
+                );
+            }
+        } else {
+            // Each subscriber's one note, on the first day that starts
+            // with her there a member: her node refuses a note from
+            // anyone else, and she tries again the next day.
+            for node in 0..self.w.nodes.len() {
+                let round = rng.below(ROUNDS_A_DAY as usize) as i64;
+                if !self.w.noted.contains(&node) {
+                    acts.push((round, Act::Note { node }));
+                }
+            }
+        }
+        acts.sort_by_key(|a| a.0);
+        self.acts = acts;
+        self.next = 0;
+    }
+
+    /// What a node's pull of this round did, as the other world ran it.
+    pub fn pulled(
+        &mut self,
+        name: &str,
+        done: &Result<osp_node::community::Pulled>,
+        took: Duration,
+    ) {
+        let Some(n) = self.w.nodes.iter_mut().find(|n| n.info.name == name) else {
+            return;
+        };
+        if let Ok(pulled) = done {
+            n.today.pulled.add(pulled);
+        }
+        let ms = took.as_millis() as u64;
+        n.today.rounds += 1;
+        n.today.round_ms += ms;
+        n.today.round_ms_max = n.today.round_ms_max.max(ms);
+    }
+
+    /// The hour's end: every node's events and its hour's line.
+    pub fn hour(&mut self) -> Result<()> {
+        self.w.hour()
+    }
+
+    /// The day's end: every node's line.
+    pub async fn end_day(&mut self, day: i64) -> Result<()> {
+        self.w.end_day(day).await
+    }
+
+    /// The run's end, before the other world stops its nodes: what each
+    /// logged so far is written, and the handles lent go. The other world
+    /// then stops each node and hands its last events to what this
+    /// returns.
+    pub fn end(mut self) -> Result<Ending> {
+        for n in &mut self.w.nodes {
+            World::take_gone(n)?;
+            let events = n.peer.node.take_standing_events();
+            World::take(n, events)?;
+            n.hours.flush()?;
+            n.days.flush()?;
+        }
+        self.w.register.flush()?;
+        self.w.harness.flush()?;
+        std::fs::write(
+            self.w.dir.join("nodes.json"),
+            serde_json::to_vec_pretty(&self.w.infos())?,
+        )?;
+        std::fs::remove_dir_all(&self.w.scratch).ok();
+        self.meta.wall_secs = self.started.elapsed().as_secs();
+        Ok(Ending {
+            dir: self.w.dir.clone(),
+            meta: self.meta,
+            logs: self
+                .w
+                .nodes
+                .into_iter()
+                .map(|n| (n.info.name, n.events))
+                .collect(),
+        })
+    }
+}
+
+/// World D's talk once its handles on the nodes are gone: the other
+/// world stops each node and hands over the events it logged last.
+pub struct Ending {
+    dir: PathBuf,
+    meta: Meta,
+    logs: Vec<(String, Lines)>,
+}
+
+impl Ending {
+    /// The events `name`'s node logged as it stopped
+    /// (`Peer::shutdown_taking_events`).
+    pub fn last(&mut self, name: &str, events: &[osp_node::community::Logged]) -> Result<()> {
+        if let Some((_, log)) = self.logs.iter_mut().find(|(n, _)| n == name) {
+            write_events(log, events)?;
+            log.flush()?;
+        }
+        Ok(())
+    }
+
+    /// The talk's report, written beside its files.
+    pub fn report(self) -> Result<String> {
+        write_meta(&self.dir, &self.meta)?;
+        drop(self.logs);
+        let report = marks::report(&self.dir)?;
+        std::fs::write(self.dir.join("report.md"), &report)?;
+        Ok(report)
+    }
 }

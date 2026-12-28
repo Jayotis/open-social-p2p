@@ -207,9 +207,10 @@ jobs:
     # (2026-12-17), so way 6 went to the second. Part 5's world then ran a
     # third copy, 30 minutes by itself, and the first took 39 again while
     # the third took 19 (2026-12-19): part 5 went to the third.
-    # Stage 6.5's small world of threads (`threads*`) runs on the first,
-    # the one with the fewest minutes (14 of the 45, 2026-12-28): two test
-    # days and two copies, a minute and a half on a desktop.
+    # Stage 6.5's two small worlds of threads (`threads*`) run on the
+    # first, the one with the fewest minutes (14 of the 45, 2026-12-28):
+    # two test days and two copies, and stage 4.6's world at 12 subscribers
+    # twice, a minute and a half each on a desktop.
     name: standing-worlds (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'

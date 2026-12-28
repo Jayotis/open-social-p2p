@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use osp_sim::hosting::{self, fails, founders, growth};
 
 #[derive(Parser)]
@@ -77,6 +77,16 @@ impl MediaArgs {
     }
 }
 
+/// Stage 6.5's world D, laid over the growth world.
+#[derive(Clone, Copy, ValueEnum)]
+enum Threads {
+    /// A community's talk on the same nodes: a few text posts placed a
+    /// day, and 3 replies or reactions a day for each subscriber.
+    Talk,
+    /// The control: no talk, and each subscriber writes one text note.
+    Control,
+}
+
 #[derive(Subcommand)]
 enum Part {
     /// The measured run's part 1: one community growing to 1,000
@@ -127,6 +137,11 @@ enum Part {
         /// nothing from anyone; 4 is ADR 0050's smallest roster.
         #[arg(long, default_value_t = 1)]
         founding_members: usize,
+        /// Stage 6.5's world D: a community's talk on this world's nodes
+        /// (`talk`), or its control (`control`), with the talk's files and
+        /// report under `<dir>/threads`. Without it, this world as ever.
+        #[arg(long, value_enum)]
+        threads: Option<Threads>,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -286,6 +301,7 @@ async fn main() -> Result<()> {
             no_opens,
             media,
             founding_members,
+            threads,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -306,6 +322,7 @@ async fn main() -> Result<()> {
                 waits: growth::Waits::default(),
                 media: media.media(),
                 founding_members,
+                threads: threads.map(|t| matches!(t, Threads::Talk)),
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -349,6 +366,7 @@ async fn main() -> Result<()> {
                     waits,
                     media,
                     founding_members: 1,
+                    threads: None,
                 };
                 growth::run(&s).await?;
             }
@@ -391,6 +409,7 @@ async fn main() -> Result<()> {
                     waits: growth::Waits::default(),
                     media,
                     founding_members: 1,
+                    threads: None,
                 };
                 growth::run(&s).await?;
             }
