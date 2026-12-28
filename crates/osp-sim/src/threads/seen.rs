@@ -138,9 +138,10 @@ impl Register {
                 n: self.by_id.len() as u32,
                 id: id.to_string(),
                 kind: record.body.kind().to_string(),
-                community: record
-                    .community
-                    .map_or_else(|| CommunityId::of_founding(*id).to_string(), |c| c.to_string()),
+                community: record.community.map_or_else(
+                    || CommunityId::of_founding(*id).to_string(),
+                    |c| c.to_string(),
+                ),
                 author: record.actor.to_string(),
                 published_ms: osp_proto::parse_rfc3339_ms(&record.published).unwrap_or(0),
                 bytes: obj.payload_bytes().len() as u32,
@@ -214,11 +215,9 @@ impl Register {
                 match self.by_id.get(&named) {
                     Some(target) => self.post_within(target, steps - 1),
                     // A delete of the post itself, carried in.
-                    None if rec.kind == "delete" => self
-                        .posts
-                        .values()
-                        .any(|p| *p == named)
-                        .then_some(named),
+                    None if rec.kind == "delete" => {
+                        self.posts.values().any(|p| *p == named).then_some(named)
+                    }
                     None => None,
                 }
             }
@@ -314,6 +313,10 @@ struct Held {
     deleted: BTreeSet<ObjectId>,
 }
 
+/// A node's threads with what it holds of each, the vouchers it holds,
+/// its live records, and the deletes no thread could be found for.
+type HeldHere = (BTreeMap<ObjectId, Held>, BTreeSet<ObjectId>, usize, u64);
+
 /// What `node` holds of `community`, by thread, its live vouchers, its
 /// live records, and the deletes it knows that the register can put in
 /// no thread. Every live record is in the register after it.
@@ -321,7 +324,7 @@ fn held_by_thread(
     node: &Node,
     community: &CommunityId,
     register: &mut Register,
-) -> Result<(BTreeMap<ObjectId, Held>, BTreeSet<ObjectId>, usize, u64)> {
+) -> Result<HeldHere> {
     let live = node.community_live(community)?;
     for id in &live {
         register.of(node, id)?;
@@ -329,7 +332,9 @@ fn held_by_thread(
     let mut threads: BTreeMap<ObjectId, Held> = BTreeMap::new();
     let mut vouchers = BTreeSet::new();
     for id in &live {
-        let Some(rec) = register.get(id) else { continue };
+        let Some(rec) = register.get(id) else {
+            continue;
+        };
         if rec.kind == "membership_voucher" {
             vouchers.insert(*id);
             continue;
@@ -482,14 +487,18 @@ pub async fn threads_of(
         let mut listed: BTreeSet<ObjectId> = held.replies.clone();
         listed.extend(shown.keys().copied());
         for id in &listed {
-            let Some(rec) = register.get(id) else { continue };
+            let Some(rec) = register.get(id) else {
+                continue;
+            };
             // The evidence for this reply: what's above it, with the
             // deletes held of each, its own, and the vouchers it names.
             let mut parts = vec![evidence.to_hex().to_string()];
             let mut above = rec.parent.clone();
             let mut steps = 0;
             while let Some(parent) = above.take() {
-                let Ok(pid) = parent.parse::<ObjectId>() else { break };
+                let Ok(pid) = parent.parse::<ObjectId>() else {
+                    break;
+                };
                 let deleted = held.deleted.contains(&pid);
                 let here = held.replies.contains(&pid);
                 parts.push(format!("{parent}{here}{deleted}"));
@@ -620,6 +629,11 @@ pub struct CommunitySeen {
 /// A node's day, as `days.jsonl` lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DayLine {
+    /// A copy's first line: what the node held as the copy began, the
+    /// day before its first. Nothing in it is judged or counted; what
+    /// the copy's days change is read against it.
+    #[serde(default)]
+    pub start: bool,
     pub day: i64,
     pub at_ms: i64,
     pub online: bool,

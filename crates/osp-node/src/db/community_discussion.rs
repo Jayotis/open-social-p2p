@@ -430,7 +430,8 @@ pub(super) fn make_room(
     // nothing go but a newcomer's.
     let level = !own && part != Part::Members && d.newcomers + waiting + size > sure;
     #[cfg(feature = "sim")]
-    let _past = level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
+    let _past =
+        level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
         gave += give_opened(tx, &c, owner, None, need.min(d.opened - theirs), now)?;
     }
@@ -1568,7 +1569,8 @@ pub(in crate::db) mod tests {
         assert!(db.take_gone().unwrap().is_empty());
         db.record_gone().unwrap();
 
-        // Mallory's third lets her own oldest go; Kim's third, Kim's.
+        // Mallory's third, past the newcomers' tenth, lets her own oldest
+        // go; Kim's third, Kim's.
         assert!(taken(&db, &x3, full, now));
         assert!(taken(&db, &m3, full, now));
         let gone = db.take_gone().unwrap();
@@ -1590,7 +1592,7 @@ pub(in crate::db) mod tests {
                     "reply",
                     x1.0.id().to_string(),
                     "newcomers".to_string(),
-                    Why::Newcomers
+                    Why::NewcomersPast
                 ),
                 (
                     "reply",
@@ -1617,6 +1619,25 @@ pub(in crate::db) mod tests {
             assert!(held(&db, &kept.0));
         }
         assert!(db.take_gone().unwrap().is_empty());
+
+        // Inside their tenth a newcomer's reply takes room as a member's
+        // does (6.0d): Mallory's second, which the tenth still holds, lets
+        // Kim's oldest go, and the note says whose room it went for.
+        let (_dir, db) = listening(&t);
+        hear_with(&db, &m1, &kim_s, now).unwrap();
+        hear(&db, &m2, now).unwrap();
+        hear_with(&db, &x1, &mallory_s, now).unwrap();
+        db.record_gone().unwrap();
+        assert!(taken(&db, &x2, full, now));
+        let gone = db.take_gone().unwrap();
+        let noted: Vec<_> = gone
+            .iter()
+            .map(|g| (g.id.clone().unwrap(), g.part.clone().unwrap(), g.why))
+            .collect();
+        assert_eq!(
+            noted,
+            [(m1.0.id().to_string(), "members".to_string(), Why::Newcomers)]
+        );
     }
 
     /// 6.0c: the horizon. A node lists discussion from 30 days before it

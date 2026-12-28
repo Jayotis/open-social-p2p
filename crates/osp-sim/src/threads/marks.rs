@@ -218,13 +218,25 @@ impl Run {
         );
         let rec_n = recs.iter().map(|r| (r.id.clone(), r.n)).collect();
         let index = |key: fn(&NodeInfo) -> &String| -> HashMap<String, usize> {
-            nodes.iter().enumerate().map(|(i, n)| (key(n).clone(), i)).collect()
+            nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (key(n).clone(), i))
+                .collect()
         };
-        let (by_name, by_media, by_identity) =
-            (index(|n| &n.name), index(|n| &n.media), index(|n| &n.identity));
+        let (by_name, by_media, by_identity) = (
+            index(|n| &n.name),
+            index(|n| &n.media),
+            index(|n| &n.identity),
+        );
         let mut community = HashMap::new();
         for d in &did {
-            if let Did::Founded { community: name, id, .. } = d {
+            if let Did::Founded {
+                community: name,
+                id,
+                ..
+            } = d
+            {
                 community.insert(id.clone(), name.clone());
             }
         }
@@ -246,7 +258,9 @@ impl Run {
                 post_of_thread.insert(thread_id(&c, &p).to_string(), post.clone());
             }
         }
-        let (first_day, days) = meta.copy.map_or((0, meta.settings.days), |c| (c.from_day, c.days));
+        let (first_day, days) = meta
+            .copy
+            .map_or((0, meta.settings.days), |c| (c.from_day, c.days));
         let start_ms = meta.t0_ms + first_day * DAY_MS;
         let end_ms = start_ms + days * DAY_MS;
         let mut left = HashMap::new();
@@ -260,7 +274,9 @@ impl Run {
                     }
                 }
                 Did::Away { node, back, at_ms } => {
-                    let Some(&x) = by_name.get(node) else { continue };
+                    let Some(&x) = by_name.get(node) else {
+                        continue;
+                    };
                     if *back {
                         if let Some(from) = went.remove(&x) {
                             away.push((x, from, *at_ms));
@@ -294,7 +310,9 @@ impl Run {
     }
 
     fn node_dir(&self, x: usize) -> PathBuf {
-        self.dir.join("nodes").join(self.nodes[x].name.to_lowercase())
+        self.dir
+            .join("nodes")
+            .join(self.nodes[x].name.to_lowercase())
     }
 
     fn rec(&self, n: u32) -> &Rec {
@@ -368,9 +386,10 @@ impl Run {
         self.did
             .iter()
             .filter_map(|did| match did {
-                Did::Resigned { node, at_ms, .. } => {
-                    Some((self.nodes[*self.by_name.get(node)?].identity.as_str(), *at_ms))
-                }
+                Did::Resigned { node, at_ms, .. } => Some((
+                    self.nodes[*self.by_name.get(node)?].identity.as_str(),
+                    *at_ms,
+                )),
                 _ => None,
             })
             .collect()
@@ -510,7 +529,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         }
                     }
                 }
-                StandingEvent::Asked { ids, peer, at_ms, .. } => {
+                StandingEvent::Asked {
+                    ids, peer, at_ms, ..
+                } => {
                     let of = run.by_media.get(&peer.to_string()).copied();
                     for id in ids {
                         let id = id.to_string();
@@ -520,7 +541,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         asked.insert(id, (at_ms, of));
                     }
                 }
-                StandingEvent::PassedBy { why, ids, at_ms, .. } => {
+                StandingEvent::PassedBy {
+                    why, ids, at_ms, ..
+                } => {
                     let why = passed_why(&why);
                     for id in ids {
                         let id = id.to_string();
@@ -622,7 +645,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     let first = ev.vouched.entry(subject.to_string()).or_insert(at_ms);
                     *first = (*first).min(at_ms);
                 }
-                StandingEvent::Round { began_ms, pulls, .. } => {
+                StandingEvent::Round {
+                    began_ms, pulls, ..
+                } => {
                     let failed = pulls.iter().any(|p| p.failed > 0 || !p.done);
                     asked.retain(|id, (at, of)| {
                         let reply = is_reply(id, None);
@@ -657,9 +682,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                                     });
                                 }
                                 Some(false) => {}
-                                None => {
-                                    became("asked, nothing came: a record the register doesn't know")
-                                }
+                                None => became(
+                                    "asked, nothing came: a record the register doesn't know",
+                                ),
                             }
                             false
                         } else {
@@ -898,6 +923,12 @@ struct Days {
     left_why: BTreeMap<String, u64>,
     /// The first day's end each node said each placement confirmed.
     said_confirmed: HashMap<(usize, String), i64>,
+    /// Day's ends a node went on saying a placement confirmed while it
+    /// held fewer than two eligible receipts for it any more.
+    confirmed_kept: u64,
+    /// Threads a node showed and holds something of, but no placement
+    /// any more, with no withdrawal or delete.
+    placements_unheld: u64,
     deletes_unplaced: u64,
     /// Rounds after which a node's horizon stood later, and earlier.
     horizon_on: u64,
@@ -960,6 +991,24 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
     // What each node holds now, by post; and who holds each reply live.
     let mut now: Vec<HashMap<String, ThreadSeen>> = vec![HashMap::new(); run.nodes.len()];
     let mut holders: HashMap<u32, u32> = HashMap::new();
+    // A copy's nodes begin with what they held: judged by nothing, and
+    // what its days change is read against it.
+    for x in 0..run.nodes.len() {
+        let Some(line) = next[x].take_if(|l| l.start) else {
+            continue;
+        };
+        if let Some(lines) = &mut files[x] {
+            next[x] = read_day(lines, &run.node_dir(x).join("days.jsonl"))?;
+        }
+        for t in line.communities.into_iter().flat_map(|c| c.threads) {
+            for r in t.replies.iter().filter(|r| r.1 & LIVE != 0) {
+                *holders.entry(r.0).or_insert(0) += 1;
+            }
+            if !t.held.is_empty() {
+                now[x].insert(t.post.clone(), t);
+            }
+        }
+    }
     let last_day = run.day_of(run.end_ms - 1);
     for day in run.first_day..=last_day {
         let day_end = run.meta.t0_ms + (day + 1) * DAY_MS;
@@ -1024,8 +1073,22 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                 for t in c.threads {
                     let old = now[x].remove(&t.post);
                     changed.insert(t.post.clone());
-                    judge_line(run, gone, &resigned, &mut d, x, day, has_left, old.as_ref(), &t);
-                    for r in old.iter().flat_map(|o| &o.replies).filter(|r| r.1 & LIVE != 0) {
+                    judge_line(
+                        run,
+                        gone,
+                        &resigned,
+                        &mut d,
+                        x,
+                        day,
+                        has_left,
+                        old.as_ref(),
+                        &t,
+                    );
+                    for r in old
+                        .iter()
+                        .flat_map(|o| &o.replies)
+                        .filter(|r| r.1 & LIVE != 0)
+                    {
                         if let Some(n) = holders.get_mut(&r.0) {
                             *n = n.saturating_sub(1);
                         }
@@ -1083,7 +1146,11 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             cost.held_by_three += u64::from(held >= 3);
             shares += held as f64 / could.max(1) as f64;
         }
-        cost.held_share = if cost.replies == 0 { 1.0 } else { shares / cost.replies as f64 };
+        cost.held_share = if cost.replies == 0 {
+            1.0
+        } else {
+            shares / cost.replies as f64
+        };
         cost.part_unkept = now
             .iter()
             .flat_map(|threads| threads.values())
@@ -1127,8 +1194,17 @@ fn judge_line(
         )
     };
     // What was live and isn't: deleted, or let go with a reason.
-    let live: HashSet<u32> = t.replies.iter().filter(|r| r.1 & LIVE != 0).map(|r| r.0).collect();
-    for r in old.iter().flat_map(|o| &o.replies).filter(|r| r.1 & LIVE != 0) {
+    let live: HashSet<u32> = t
+        .replies
+        .iter()
+        .filter(|r| r.1 & LIVE != 0)
+        .map(|r| r.0)
+        .collect();
+    for r in old
+        .iter()
+        .flat_map(|o| &o.replies)
+        .filter(|r| r.1 & LIVE != 0)
+    {
         if live.contains(&r.0) {
             continue;
         }
@@ -1160,6 +1236,13 @@ fn judge_line(
     // A post shown doesn't stop being shown but by its author's doing.
     if let Some(o) = old.filter(|o| o.state.as_deref() == Some("shown")) {
         let by_author = t.post_gone || t.withdrawals != o.withdrawals;
+        if t.placements.is_empty() && !by_author {
+            // The node holds no placement of it any more, and so has
+            // nothing to show: it let the record go. Counted, and no
+            // world with room for its records has any.
+            d.placements_unheld += 1;
+            return;
+        }
         d.stays_shown
             .check(t.state.as_deref() == Some("shown") || by_author, || {
                 format!(
@@ -1177,13 +1260,14 @@ fn judge_line(
         });
     }
     if t.post_gone {
-        d.deleted_shown.check(t.state.as_deref() != Some("shown"), || {
-            format!(
-                "{} on day {day}: knows the post of thread {} deleted and shows it",
-                run.name(x),
-                Run::short(&t.post)
-            )
-        });
+        d.deleted_shown
+            .check(t.state.as_deref() != Some("shown"), || {
+                format!(
+                    "{} on day {day}: knows the post of thread {} deleted and shows it",
+                    run.name(x),
+                    Run::short(&t.post)
+                )
+            });
     }
     d.moved += t.replies.iter().filter(|r| r.1 & MOVED != 0).count() as u64;
     // No reply is kept that is dated in a closed interval.
@@ -1191,15 +1275,23 @@ fn judge_line(
     if !spans.is_empty() {
         for r in t.replies.iter().filter(|r| r.1 & LIVE != 0) {
             let dated = run.rec(r.0).published_ms;
-            d.closed_kept
-                .check(!spans.iter().any(|&(from, to)| dated >= from && dated < to), || {
-                    format!("{}: dated {} while the thread was closed, and kept", at(r.0), run.when(dated))
-                });
+            d.closed_kept.check(
+                !spans.iter().any(|&(from, to)| dated >= from && dated < to),
+                || {
+                    format!(
+                        "{}: dated {} while the thread was closed, and kept",
+                        at(r.0),
+                        run.when(dated)
+                    )
+                },
+            );
         }
     }
     // Confirmed means two eligible, independent witnesses.
     for p in &t.placements {
-        let Some(rec) = run.rec_by_id(&p.placement) else { continue };
+        let Some(rec) = run.rec_by_id(&p.placement) else {
+            continue;
+        };
         let after_resigning = resigned
             .get(rec.author.as_str())
             .is_some_and(|&since| rec.published_ms > since);
@@ -1219,6 +1311,19 @@ fn judge_line(
             .entry((x, p.placement.clone()))
             .or_insert(day);
         let witnesses = run.witnesses(rec, t.receipts.iter().copied());
+        // Once a node has said so it goes on saying so, whatever it has
+        // let go since: judged the day it first does.
+        let said_before = old.is_some_and(|o| {
+            o.placements
+                .iter()
+                .any(|q| q.placement == p.placement && q.confirmed)
+        });
+        if said_before {
+            if witnesses.len() < 2 {
+                d.confirmed_kept += 1;
+            }
+            continue;
+        }
         d.confirmed_two.check(witnesses.len() >= 2, || {
             format!(
                 "{} on day {day}: placement {} confirmed with {} eligible witnesses among the {} receipts it holds",
@@ -1238,8 +1343,12 @@ fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[HashMap<String, T
     type Answers = BTreeMap<(u8, bool), Vec<usize>>;
     // By reply, the evidence held for it and what the node says of the
     // post.
-    let mut replies: BTreeMap<(u32, u32, Option<&str>), (Answers, BTreeSet<u8>)> = BTreeMap::new();
-    let mut placements: BTreeMap<(&str, Vec<u32>), BTreeMap<bool, Vec<usize>>> = BTreeMap::new();
+    // A reply and its evidence to each answer's nodes; a placement and
+    // its receipts to who says it's confirmed and who doesn't.
+    type Said<'a> = BTreeMap<(u32, u32, Option<&'a str>), (Answers, BTreeSet<u8>)>;
+    type Confirmed<'a> = BTreeMap<(&'a str, Vec<u32>), BTreeMap<bool, Vec<usize>>>;
+    let mut replies: Said = BTreeMap::new();
+    let mut placements: Confirmed = BTreeMap::new();
     for (x, threads) in now.iter().enumerate() {
         let Some(t) = threads.get(post) else { continue };
         for r in &t.replies {
@@ -1278,10 +1387,26 @@ fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[HashMap<String, T
                         "{} and {} more: {}{}{}{}{}",
                         run.name(nodes[0]),
                         nodes.len() - 1,
-                        if flags & LIVE != 0 { "kept" } else { "not kept" },
-                        if flags & SHOWN != 0 { ", shown" } else { ", not shown" },
-                        if flags & TEXT != 0 { ", with its words" } else { ", without words" },
-                        if flags & MOVED != 0 { ", under another parent" } else { "" },
+                        if flags & LIVE != 0 {
+                            "kept"
+                        } else {
+                            "not kept"
+                        },
+                        if flags & SHOWN != 0 {
+                            ", shown"
+                        } else {
+                            ", not shown"
+                        },
+                        if flags & TEXT != 0 {
+                            ", with its words"
+                        } else {
+                            ", without words"
+                        },
+                        if flags & MOVED != 0 {
+                            ", under another parent"
+                        } else {
+                            ""
+                        },
                         if *closed { ", thread closed" } else { "" },
                     )
                 })
@@ -1343,7 +1468,10 @@ impl Class {
     }
 
     fn reply(self) -> bool {
-        matches!(self, Class::Reaction | Class::NewcomerText | Class::MemberReply)
+        matches!(
+            self,
+            Class::Reaction | Class::NewcomerText | Class::MemberReply
+        )
     }
 
     /// Whether the plan marks its delivery within the hour.
@@ -1434,7 +1562,9 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             "receipt" => Class::Receipt,
             _ => continue,
         };
-        let Some(author) = run.author(r) else { continue };
+        let Some(author) = run.author(r) else {
+            continue;
+        };
         let made = r.published_ms;
         if made < run.start_ms || made >= run.end_ms {
             continue;
@@ -1457,7 +1587,9 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             .collect();
         let (no_room, could): (Vec<usize>, Vec<usize>) = there.into_iter().partition(|&x| {
             run.held_at(ev, x, r).is_none()
-                && ev.reason[x].get(&r.n).is_some_and(|w| w.contains("no room"))
+                && ev.reason[x]
+                    .get(&r.n)
+                    .is_some_and(|w| w.contains("no room"))
         });
         let mut times: Vec<i64> = could
             .iter()
@@ -1497,7 +1629,9 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
                 class.word(),
                 run.name(author),
                 run.when(made),
-                lists.map_or("lists not recorded".to_string(), |l| format!("its node on {l} lists")),
+                lists.map_or("lists not recorded".to_string(), |l| format!(
+                    "its node on {l} lists"
+                )),
                 reached,
                 could.len()
             )
@@ -1510,7 +1644,10 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
                 out.delete_day.check(reached == could.len(), || {
                     let lacking: Vec<&str> = could
                         .iter()
-                        .filter(|&&x| run.held_at(ev, x, r).is_none_or(|at| at > made + 24 * HOUR_MS))
+                        .filter(|&&x| {
+                            run.held_at(ev, x, r)
+                                .is_none_or(|at| at > made + 24 * HOUR_MS)
+                        })
                         .map(|&x| run.name(x))
                         .collect();
                     format!(
@@ -1533,11 +1670,10 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
                 *out.causes.reasons.entry(why.clone()).or_insert(0) += 1;
             } else if ev.offered[x].get(&r.n).is_some_and(|&at| at <= deadline) {
                 out.causes.offered += 1;
-            } else if hours
-                .listed_by(x, made, deadline)
-                .iter()
-                .any(|&p| run.held_at(ev, p, r).is_some_and(|at| at + TAKEN_WITHIN_MS <= deadline))
-            {
+            } else if hours.listed_by(x, made, deadline).iter().any(|&p| {
+                run.held_at(ev, p, r)
+                    .is_some_and(|at| at + TAKEN_WITHIN_MS <= deadline)
+            }) {
                 out.causes.listed_held += 1;
             } else {
                 out.causes.lists += 1;
@@ -1570,18 +1706,28 @@ fn placed(run: &Run, ev: &Events, days: &Days, bad_days: &BTreeSet<i64>) -> Plac
             Did::AskedToPlace { post, at_ms, .. } => {
                 asked.insert(post.as_str(), *at_ms);
             }
-            Did::Signed { post, published_ms, .. } => {
+            Did::Signed {
+                post, published_ms, ..
+            } => {
                 if let Some(at) = asked.remove(post.as_str()) {
-                    out.to_sign.push((published_ms - at).max(0) as f64 / HOUR_MS as f64);
+                    out.to_sign
+                        .push((published_ms - at).max(0) as f64 / HOUR_MS as f64);
                 }
             }
             _ => {}
         }
     }
     let resigned = run.resigned();
-    let receipts: Vec<u32> = run.recs.iter().filter(|r| r.kind == "receipt").map(|r| r.n).collect();
+    let receipts: Vec<u32> = run
+        .recs
+        .iter()
+        .filter(|r| r.kind == "receipt")
+        .map(|r| r.n)
+        .collect();
     for p in run.recs.iter().filter(|r| r.kind == "placement") {
-        let Some(author) = run.author(p) else { continue };
+        let Some(author) = run.author(p) else {
+            continue;
+        };
         let made = p.published_ms;
         if made < run.start_ms || resigned.get(p.author.as_str()).is_some_and(|&at| made > at) {
             continue;
@@ -1679,7 +1825,10 @@ fn words(run: &Run) -> (Tally, Vec<f64>, usize, usize) {
             });
         } else if r.founding {
             tally.check(run.founding(&r.author), || {
-                format!("{}: names founding standing, and its author is no founding member", who())
+                format!(
+                    "{}: names founding standing, and its author is no founding member",
+                    who()
+                )
             });
         } else {
             let good = !r.vouchers.is_empty()
@@ -1706,10 +1855,16 @@ fn words(run: &Run) -> (Tally, Vec<f64>, usize, usize) {
             *at = (*at).min(v.published_ms);
         }
     }
-    let newcomers: Vec<&NodeInfo> = run.nodes.iter().filter(|n| n.role == Role::Newcomer).collect();
+    let newcomers: Vec<&NodeInfo> = run
+        .nodes
+        .iter()
+        .filter(|n| n.role == Role::Newcomer)
+        .collect();
     let mut days: Vec<f64> = newcomers
         .iter()
-        .filter_map(|n| Some((first.get(n.identity.as_str())? - n.joined_ms).max(0) as f64 / DAY_MS as f64))
+        .filter_map(|n| {
+            Some((first.get(n.identity.as_str())? - n.joined_ms).max(0) as f64 / DAY_MS as f64)
+        })
         .collect();
     days.sort_by(f64::total_cmp);
     let never = newcomers.len() - days.len();
@@ -1764,7 +1919,11 @@ fn search_homes(run: &Run) -> Result<Tally> {
             }
         }
         tally.check(found.is_empty(), || {
-            format!("{}: {}", n.name, found.iter().cloned().collect::<Vec<_>>().join("; "))
+            format!(
+                "{}: {}",
+                n.name,
+                found.iter().cloned().collect::<Vec<_>>().join("; ")
+            )
         });
     }
     Ok(tally)
@@ -1902,10 +2061,19 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         match d {
             Did::NotDone { what, .. } if what == "place after resigning" => resigned_after.ok(),
             Did::AskedToPlace { node, at_ms, .. } => {
-                let who = run.by_name.get(node).map(|&x| run.nodes[x].identity.as_str());
-                if who.and_then(|w| resigned_at.get(w)).is_some_and(|&since| *at_ms > since) {
+                let who = run
+                    .by_name
+                    .get(node)
+                    .map(|&x| run.nodes[x].identity.as_str());
+                if who
+                    .and_then(|w| resigned_at.get(w))
+                    .is_some_and(|&since| *at_ms > since)
+                {
                     resigned_after.fail(|| {
-                        format!("{node}'s node took her request to place at {}, after she resigned", run.when(*at_ms))
+                        format!(
+                            "{node}'s node took her request to place at {}, after she resigned",
+                            run.when(*at_ms)
+                        )
                     });
                 }
             }
@@ -1913,7 +2081,10 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         }
     }
     for p in run.recs.iter().filter(|r| r.kind == "placement") {
-        if resigned_at.get(p.author.as_str()).is_some_and(|&since| p.published_ms > since) {
+        if resigned_at
+            .get(p.author.as_str())
+            .is_some_and(|&since| p.published_ms > since)
+        {
             resigned_after.fail(|| {
                 format!(
                     "placement {} is dated {}, after its author resigned",
@@ -1961,6 +2132,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         costs,
         left_why,
         deletes_unplaced,
+        confirmed_kept,
+        placements_unheld,
         horizon_on,
         horizon_back,
         moved,
@@ -2095,8 +2268,10 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "confirmed_needs_two",
             6,
             Sort::Integrity,
-            "No node says a placement confirmed while it holds fewer than two receipts by eligible, independent witnesses.",
-            "Eligible: a founding member or one whose receipt names vouchers, signed from 10 minutes before the placement to 24 hours after. Independent: neither the author nor the sponsor, and two different people.",
+            "No node comes to say a placement confirmed while it holds fewer than two receipts by eligible, independent witnesses.",
+            format!(
+                "Eligible: a founding member or one whose receipt names vouchers, signed from 10 minutes before the placement to 24 hours after. Independent: neither the author nor the sponsor, and two different people. Judged the day a node first says so: it goes on saying so after it lets receipts go, which happened at {confirmed_kept} node-days' ends here."
+            ),
         ),
         placements_agree.mark(
             "agreement_placements",
@@ -2127,7 +2302,9 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             6,
             Sort::Integrity,
             "A post a node shows doesn't stop being shown but by its author's withdrawal or delete.",
-            "",
+            format!(
+                "Judged while the node holds a placement of the post. A node that holds none any more, and still holds something of the thread, let the record go: {placements_unheld} times here, each to be read."
+            ),
         ),
         Tally {
             judged: resigned.judged + resigned_after.judged,
@@ -2181,7 +2358,13 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Did::Replied { words: true, .. } => count("did_replied_words".into(), 1),
             Did::Replied { words: false, .. } => count("did_replied_emoji".into(), 1),
             Did::NotDone { what, why, .. } => {
-                let why: String = why.split(':').next().unwrap_or(why).chars().take(80).collect();
+                let why: String = why
+                    .split(':')
+                    .next()
+                    .unwrap_or(why)
+                    .chars()
+                    .take(80)
+                    .collect();
                 *not_done.entry((what.clone(), why)).or_insert(0) += 1;
             }
             _ => {}
@@ -2199,6 +2382,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("deletes_unplaced".into(), deletes_unplaced);
     count("gone_rows".into(), gone.rows.len() as u64);
     count("behind_no_room_hours".into(), behind_full);
+    count("confirmed_kept_without_two".into(), confirmed_kept);
+    count("placements_no_longer_held".into(), placements_unheld);
     // A reply a node let go, fetched again and let go again.
     let mut went: HashMap<(usize, &str), u64> = HashMap::new();
     for (x, row) in &gone.rows {
@@ -2207,8 +2392,14 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         }
     }
     count("gone_replies".into(), went.values().sum());
-    count("gone_replies_again".into(), went.values().map(|n| n - 1).sum());
-    count("gone_most_one_reply".into(), went.values().copied().max().unwrap_or(0));
+    count(
+        "gone_replies_again".into(),
+        went.values().map(|n| n - 1).sum(),
+    );
+    count(
+        "gone_most_one_reply".into(),
+        went.values().copied().max().unwrap_or(0),
+    );
     count("horizon_on".into(), days_horizon.0);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
@@ -2237,7 +2428,11 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         bad_days: &bad_days,
     }
     .write()?;
-    Ok(Judged { marks, counts, report })
+    Ok(Judged {
+        marks,
+        counts,
+        report,
+    })
 }
 
 /// The report of the run under `dir`, which is also written beside it
@@ -2261,7 +2456,11 @@ fn mib(bytes: f64) -> String {
 fn mid(values: &[f64]) -> (Option<f64>, Option<f64>, Option<f64>) {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    (quantile(&sorted, 0.5), quantile(&sorted, 0.9), sorted.last().copied())
+    (
+        quantile(&sorted, 0.5),
+        quantile(&sorted, 0.9),
+        sorted.last().copied(),
+    )
 }
 
 struct Report<'a> {
@@ -2311,7 +2510,9 @@ impl Report<'_> {
             run.meta.copy.map_or(String::new(), |c| format!(
                 " from day {} of the world it copies, changed by `{}`",
                 c.from_day,
-                serde_json::to_string(&c.change).unwrap_or_default().trim_matches('"')
+                serde_json::to_string(&c.change)
+                    .unwrap_or_default()
+                    .trim_matches('"')
             )),
             n("subscribers"),
             roles(Role::Founder),
@@ -2358,13 +2559,20 @@ impl Report<'_> {
 
         writeln!(o, "## Marks")?;
         writeln!(o)?;
-        writeln!(o, "| Aim | Mark | | Verdict | Judged | Failed | Not judged |")?;
+        writeln!(
+            o,
+            "| Aim | Mark | | Verdict | Judged | Failed | Not judged |"
+        )?;
         writeln!(o, "|---:|---|---|---|---:|---:|---:|")?;
         for m in marks.iter() {
             writeln!(
                 o,
                 "| {} | {} | {} | {} | {} | {} | {} |",
-                if m.aim == 0 { "–".to_string() } else { m.aim.to_string() },
+                if m.aim == 0 {
+                    "–".to_string()
+                } else {
+                    m.aim.to_string()
+                },
                 m.says,
                 match m.sort {
                     Sort::Integrity => "integrity",
@@ -2391,7 +2599,11 @@ impl Report<'_> {
             writeln!(o)?;
         }
         for m in marks.iter().filter(|m| m.verdict == Verdict::Missed) {
-            writeln!(o, "**Missed: {}** {} of {}. {}", m.says, m.failed, m.judged, m.note)?;
+            writeln!(
+                o,
+                "**Missed: {}** {} of {}. {}",
+                m.says, m.failed, m.judged, m.note
+            )?;
             writeln!(o)?;
             for e in &m.examples {
                 writeln!(o, "- {e}")?;
@@ -2605,7 +2817,10 @@ impl Report<'_> {
             o,
             "| Day | Nodes | Replies of the last 30 days | Held by no node | By 3 or more | Mean share of nodes holding one | Node-threads saying part isn't kept | Records, MiB (median node) | Files, MiB | Database, MiB | Home, MiB (most) |"
         )?;
-        writeln!(o, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+        writeln!(
+            o,
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        )?;
         let every = (costs.len() / 12).max(1);
         let shown: Vec<&DayCost> = costs
             .iter()
@@ -2641,7 +2856,10 @@ impl Report<'_> {
             o,
             "| Day | Rounds a node | Mean round, ms | Longest, ms | Listed | Fetched | Stored | Passed by | Pulls failed | Left for room | Most waiting | Log, MiB | Wall, s | Processor, s | Memory, MiB |"
         )?;
-        writeln!(o, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+        writeln!(
+            o,
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        )?;
         for c in &shown {
             let rd = run_days.iter().find(|r| r.day == c.day);
             writeln!(
@@ -2691,7 +2909,11 @@ impl Report<'_> {
             run.recs.len(),
             counts
                 .iter()
-                .filter_map(|(k, v)| Some(format!("{} {}", v, k.strip_prefix("records_")?.replace('_', " "))))
+                .filter_map(|(k, v)| Some(format!(
+                    "{} {}",
+                    v,
+                    k.strip_prefix("records_")?.replace('_', " ")
+                )))
                 .collect::<Vec<_>>()
                 .join(", "),
         )?;

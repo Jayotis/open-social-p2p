@@ -198,7 +198,13 @@ pub struct Settings {
 impl Settings {
     /// World A: Philosophy and Film for 45 days.
     pub fn world_a(dir: PathBuf, seed: u64) -> Settings {
-        let days = 45;
+        Settings::world_a_for(dir, seed, 45)
+    }
+
+    /// World A cut to `days`, to try the harness: what it plans for a
+    /// later day doesn't happen.
+    pub fn world_a_for(dir: PathBuf, seed: u64, days: i64) -> Settings {
+        let within = |day: i64| Some(day).filter(|d| *d < days);
         Settings {
             dir,
             seed,
@@ -208,25 +214,22 @@ impl Settings {
             founders: 3,
             writers: 2,
             early: 2,
-            newcomer_days: (1..=8).map(|n| n * 4).collect(),
-            late_day: Some(35),
+            newcomer_days: (1..=8).map(|n| n * 4).filter(|d| *d < days).collect(),
+            late_day: within(35),
             restarts_a_day: 2,
             visitors: 4,
-            open_older_from: Some(30),
-            resign_day: Some(25),
+            open_older_from: within(30),
+            resign_day: within(25),
             founders_off_hours: 48,
             file_bytes: 2 << 20,
             quota_mb: 400,
-            keep_days: vec![20, 30],
+            keep_days: [20, 30].into_iter().filter(|d| *d < days).collect(),
         }
     }
 
     /// Each community's subscribers once everyone has joined.
     pub fn subscribers(&self) -> usize {
-        self.founding
-            + self.early
-            + self.newcomer_days.len()
-            + usize::from(self.late_day.is_some())
+        self.founding + self.early + self.newcomer_days.len() + usize::from(self.late_day.is_some())
     }
 }
 

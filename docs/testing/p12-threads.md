@@ -168,7 +168,7 @@ Each has the same five parts: what's established, what isn't, which tier it need
 
 **Workload, measurements, marks.**
 - World C: one community of 20 honest nodes with [world A's busy workload](#world-as-two-communities), and Mallory's three nodes, 23 in all. Two calm days; then a day each of one identity signing *1,000 replies*, *1,000 free identities signing 10 emoji replies each*, a chain *2,000 deep*, and *5,000 replies under one reply*; then two days after. The control is the same seed and the same 20 nodes, without Mallory's three.
-- Marked: no honest node lets a member's reply, a file or a copy go to make room for a newcomer's reply: zero, from the event each removal logs.
+- Marked: no honest node lets a member's reply, a file or a copy go to make room for a newcomer's reply past the newcomers' tenth: zero, from the event each removal logs. (Wording corrected with the harness, 2026-12-28. As first written it left out "past the newcomers' tenth", and so asked for more than the rule: newcomers' replies are sure of a tenth of discussion's half, and inside it a newcomer's reply takes room as a member's does, [6.0d](../decisions/0049-community-threads-and-replies.md). What goes for a newcomer's reply inside the tenth is reported.)
 - Marked: every member's reply reaches *95% within 1 hour*, as under aim 1, on the hostile days too. Every new post's file reaches 95% of the subscribers within 6 hours, stage 4.6's mark, as in the control.
 - Marked: no community is paused. Essential bytes at each day's end are the control's, to the byte, on nodes that hold the same essential records.
 - Marked: no day's work is credited for carrying a record no member stands behind: zero, judged by stage 5.6's judge. Mallory's three nodes serving each other's identities earn no voucher.
@@ -399,6 +399,45 @@ ADR 0049 asks for "one formal run" and doesn't give its size. It is 250, approve
 - **A voucher past its 60 days.** Covered by store tests; a world would need more than 60 days for one case.
 - **Routine outages and prolonged time offline.** Nodes stay online once joined ([the permanent assumption](README.md#nodes-stay-online)). The copy with Alice's and the founders' nodes off for 48 hours is an ordinary interruption and the one aim 1 names, so it carries aim 1's marks. The copy that loses a fifth of its nodes for good is the fault each stage must test: its integrity marks are judged, and what stays available is reported and gates nothing. No node is away for weeks in any world.
 - **Processor time as a mark.** Reported, not judged, as the maintainer decided for stage 5.6. Only the bound on a round is a mark.
+
+## The harness as built (2026-12-28)
+
+**Where it is.** `osp-sim::threads`: the world (`world.rs`), what it reads off each node (`seen.rs`) and the judge (`marks.rs`); the program `osp-threads`; and the small world CI runs, `osp-sim/tests/threads_small.rs`. What it needs of the node is behind the simulator's feature (`sim`): a built node has none of it.
+
+**What a run writes, and how it's judged.** Each node's event log, what left its discussions and why, a line an hour (who it lists, what it holds, its horizon) and a line a day (every thread as the node shows it: which replies it holds, shows, shows as deleted, and whether it says part isn't kept). Beside them, what the harness did and every record it saw. The judge reads those files and nothing else, so a report can be made again from a saved run, and a changed file shows what a mark notices. Each mark is an integrity mark or a delivery mark and gets one of three verdicts: met, missed, or not judged (nothing in the run for it to judge, which is no success).
+
+```sh
+osp-threads a --seed 1 --dir runs/a                       # world A, 45 test days
+osp-threads copy --from runs/a --day 30 --change little-room --days 5 --dir runs/a-little-room
+osp-threads report --dir runs/a --search-homes            # the report again, from the files
+```
+
+**Built:** world A (two communities, the workloads above) and its three copies. **Not built yet:** world C (Mallory's nodes and the control) and world D (stage 4.6's world with talk, at 100 beside its control and at 250). World E is a measurement, not a world. No world has been run but the small one.
+
+**The small world** is one community of seven subscribers' nodes and a visitor's for two test days, then two one-day copies (the founders' nodes off for 4 hours; little room): about a minute and a half on a desktop, on the runners the standing worlds use. It checks the harness, not the node:
+
+- every count against the records: replies written and reply records, placements signed and placement records, what was taken back and delete records;
+- each of the 25 marks' verdicts in the honest world: 21 met and 4 with nothing to judge there;
+- for each mark, a change made to a copy of the run's files that the mark must notice and no other mark may: 17 changes, one fault each (a deleted reply's words shown, a reply kept that is dated inside a closure, a placement called confirmed on one receipt, a line missing from an event log, a visitor's identity in a subscriber's home, and so on);
+- that every mark was reached but two no world this small can reach: a newcomer's words (a voucher takes days) and a reply let go outside a closure's dates.
+
+**What building it corrected in this plan:**
+
+1. **Aim 4's room mark** asked for more than the rule (see the mark, above). The node's reason for letting a reply go now tells a newcomer's reply inside the tenth from one past it, and only the second is judged.
+2. **The Writer who resigns** is a member a founder recognizes the day before, who accepts. A Writer the founding record names holds no recognition to give up, and her node refuses to resign.
+3. **"Behind" is judged by whether the node had anything to give.** A node whose own replies and other records fill its room is rightly behind and says so; the mark counts the hours a node was behind while it held others' replies that could have gone.
+4. **"Confirmed" is judged the day a node first says so.** A node goes on calling a placement confirmed after it lets receipts go for room; those days are counted and reported.
+5. **A copy begins with a line of what each node held,** so what leaves during its first day is read against it.
+
+### What the small world showed
+
+The little-room copy, seven nodes for one test day, shows three things about a node with far less room than its community's talk. None is a measured result: the world is CI's size, its other records grow several times over in the day against a room fixed at its start, and no cause below is shown by a test of its own yet. They're written down because the copy at world A's size would meet them, and they wait for the maintainer.
+
+- **A node lets the same replies go again and again.** Six squeezed nodes let replies go about 2,800 times in the day; about 2,600 of those times the node had let the same reply go before and fetched it again, one reply up to 50 times. Their horizons moved on after about 95 rounds and back after about 75. Read in the code and not yet shown by a test: the horizon goes back, and discussion is listed from the start again, as soon as a tenth of the community's room is free, which in a small room is a few replies' worth and happens by itself. At the default room it would take 40 MB coming free.
+- **A node whose own replies fill discussion's half fetches everything and keeps nothing.** Kim's node fetched about 21,000 records in the day and stored 11 to 48. Read in the code: a node skips discussion in a peer's list only when discussion holds less than its half, counting the owner's own replies, which never give way.
+- **A node is behind for hours while it holds others' replies:** 44 to 59 node-hours of 153. Not explained.
+
+Three smaller ones: a node that lets a placement's receipts go for room goes on calling it confirmed (as built; a question, not a fault); a node keeps its owner's replies in a thread whose placement it let go for room, and so holds part of a thread it can't show (seen in two runs of about ten); and in one run of six a newcomer's node had eight replies waiting for hours with neither a wake nor a "waited out" in its log (seen once, files not kept).
 
 ## Order of work
 

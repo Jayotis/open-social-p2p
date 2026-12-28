@@ -38,11 +38,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use osp_node::{
-    Node, SimSettings,
-    community::Received,
-    simnet::SimNet,
-};
+use osp_node::{Node, SimSettings, community::Received, simnet::SimNet};
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityId, FixtureFounding},
@@ -57,7 +53,9 @@ use super::{
     seen::{self, CommunitySeen, DayLine, HourLine, HourSeen, Register},
 };
 use crate::{
-    hosting::{NETWORK_WAIT, Peer, call, clock_to, copy_dir, cpu_secs, dir_bytes, file_bytes, memory},
+    hosting::{
+        NETWORK_WAIT, Peer, call, clock_to, copy_dir, cpu_secs, dir_bytes, file_bytes, memory,
+    },
     month::rng::Rng,
     standing::{Lines, RunDay, ScheduleLine, write_events},
 };
@@ -91,8 +89,6 @@ const PLACE_FOR_MS: i64 = DAY_MS;
 const TALK_DAYS: i64 = 3;
 /// A reply answers one of the thread's last so many.
 const LAST_REPLIES: usize = 20;
-/// A copy's founders are off for this long.
-
 /// A node of the world, running.
 struct Live {
     peer: Peer,
@@ -136,21 +132,33 @@ enum Later {
         until_ms: i64,
     },
     /// The harness looks for the placement her node signed.
-    Sign { thread: usize },
+    Sign {
+        thread: usize,
+    },
     TakeBack {
         node: usize,
         thread: usize,
         reply: ObjectId,
     },
-    Reopen { thread: usize },
+    Reopen {
+        thread: usize,
+    },
     /// The member a founder recognized looks for the offer and accepts
     /// it, each round until it's there or `until_ms` passes.
-    Accept { node: usize, until_ms: i64 },
+    Accept {
+        node: usize,
+        until_ms: i64,
+    },
     /// Alice offers again: her node wasn't ready to (its own membership
     /// is settled a round or two after it starts).
-    Recognize { community: usize, tries: u32 },
+    Recognize {
+        community: usize,
+        tries: u32,
+    },
     /// A copy's founder comes back.
-    Back { node: usize },
+    Back {
+        node: usize,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,23 +187,58 @@ struct State {
     replies: usize,
     /// Nodes that left for good (a copy's).
     left: Vec<usize>,
+    /// The room a copy set for a node's communities, in bytes: set again
+    /// when the node restarts, which starts it with its settings' room.
+    #[serde(default)]
+    rooms: HashMap<usize, u64>,
 }
 
 /// What the harness does at a round of a day.
 #[derive(Debug, Clone, Copy)]
 enum Act {
-    Join { community: usize, late: bool },
-    Place { community: usize, file: bool, sponsored: bool },
-    Reply { community: usize, crowd: bool },
-    React { community: usize, newcomer: usize },
-    DeletePost { community: usize },
-    Withdraw { community: usize },
-    Close { community: usize, reopen_day: Option<i64> },
-    Recognize { community: usize },
-    Resign { community: usize },
-    PlaceResigned { community: usize },
-    OpenOlder { node: usize },
-    Visit { visitor: usize, community: usize },
+    Join {
+        community: usize,
+        late: bool,
+    },
+    Place {
+        community: usize,
+        file: bool,
+        sponsored: bool,
+    },
+    Reply {
+        community: usize,
+        crowd: bool,
+    },
+    React {
+        community: usize,
+        newcomer: usize,
+    },
+    DeletePost {
+        community: usize,
+    },
+    Withdraw {
+        community: usize,
+    },
+    Close {
+        community: usize,
+        reopen_day: Option<i64>,
+    },
+    Recognize {
+        community: usize,
+    },
+    Resign {
+        community: usize,
+    },
+    PlaceResigned {
+        community: usize,
+    },
+    OpenOlder {
+        node: usize,
+    },
+    Visit {
+        visitor: usize,
+        community: usize,
+    },
     Restart,
 }
 
@@ -287,7 +330,12 @@ impl World {
             community: community.map_or_else(String::new, |c| self.s.talks[c].name.clone()),
             identity: peer.node.identity().to_string(),
             media: peer.media.to_string(),
-            endpoints: peer.node.endpoint_ids().iter().map(|e| e.to_string()).collect(),
+            endpoints: peer
+                .node
+                .endpoint_ids()
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
             role,
             joined_ms: now(),
         };
@@ -340,9 +388,8 @@ impl World {
                         .node
                         .community_subscriptions()
                         .is_ok_and(|subs| {
-                            subs.iter().any(|s| {
-                                s.community == id && s.state == SubscriptionState::Active
-                            })
+                            subs.iter()
+                                .any(|s| s.community == id && s.state == SubscriptionState::Active)
                         })
             })
             .collect()
@@ -500,9 +547,7 @@ impl World {
             ClientResponse::Item { item } => item
                 .attachments
                 .iter()
-                .map(|a| {
-                    a.attachment.size + a.attachment.thumbnail.as_ref().map_or(0, |t| t.size)
-                })
+                .map(|a| a.attachment.size + a.attachment.thumbnail.as_ref().map_or(0, |t| t.size))
                 .sum::<u64>() as usize,
             _ => 0,
         };
@@ -593,7 +638,9 @@ impl World {
                     sponsorship: sponsorship.to_string(),
                     at_ms: now(),
                 })?,
-                Ok(other) => return self.not_done(sponsor, community, "sponsor", format!("{other:?}")),
+                Ok(other) => {
+                    return self.not_done(sponsor, community, "sponsor", format!("{other:?}"));
+                }
                 Err(e) => return self.not_done(sponsor, community, "sponsor", format!("{e:#}")),
             }
         }
@@ -625,7 +672,9 @@ impl World {
         };
         // A Writer who resigned asks once: her node is to refuse, and
         // what it says is the record of it.
-        let resigned = self.state.communities[t.community].resigned.contains(&t.author);
+        let resigned = self.state.communities[t.community]
+            .resigned
+            .contains(&t.author);
         let (until_ms, what) = if resigned {
             (now(), "place after resigning")
         } else {
@@ -665,7 +714,12 @@ impl World {
 
     /// Where `post` stands on `node`, and whether its thread is closed
     /// there.
-    async fn stands(&self, node: usize, community: usize, post: ObjectId) -> (Option<PostState>, bool) {
+    async fn stands(
+        &self,
+        node: usize,
+        community: usize,
+        post: ObjectId,
+    ) -> (Option<PostState>, bool) {
         let req = ClientRequest::CommunityPlacements {
             community: self.state.communities[community].id,
             post,
@@ -697,17 +751,23 @@ impl World {
             })
             .collect();
         if crowd
-            && let Some(&first) = recent
-                .iter()
-                .find(|&&t| self.state.threads[t].signed_ms.is_some_and(|at| at >= today))
-            && self.stands(node, community, self.state.threads[first].post).await
+            && let Some(&first) = recent.iter().find(|&&t| {
+                self.state.threads[t]
+                    .signed_ms
+                    .is_some_and(|at| at >= today)
+            })
+            && self
+                .stands(node, community, self.state.threads[first].post)
+                .await
                 == (Some(PostState::Shown), false)
         {
             return Some(first);
         }
         for _ in 0..4 {
             let &t = recent.get(rng.below(recent.len().max(1)))?;
-            if self.stands(node, community, self.state.threads[t].post).await
+            if self
+                .stands(node, community, self.state.threads[t].post)
+                .await
                 == (Some(PostState::Shown), false)
             {
                 return Some(t);
@@ -729,7 +789,12 @@ impl World {
         let talk = self.s.talks[community].clone();
         let id = self.state.communities[community].id;
         let Some(thread) = self.thread_shown(rng, node, community, crowd).await else {
-            return self.not_done(node, community, "reply", "her node shows no open thread".into());
+            return self.not_done(
+                node,
+                community,
+                "reply",
+                "her node shows no open thread".into(),
+            );
         };
         let post = self.state.threads[thread].post;
         // The post itself, or one of the last replies her node holds.
@@ -990,9 +1055,15 @@ impl World {
         let c = self.state.communities[community].clone();
         let Some(writer) = c.recognized.filter(|w| self.here(*w)) else {
             let alice = c.members[0];
-            return self.not_done(alice, community, "resign", "no recognized Writer accepted".into());
+            return self.not_done(
+                alice,
+                community,
+                "resign",
+                "no recognized Writer accepted".into(),
+            );
         };
-        self.place(rng, community, false, false, Some(writer)).await?;
+        self.place(rng, community, false, false, Some(writer))
+            .await?;
         let req = ClientRequest::CommunityResignWriter { community: c.id };
         match call(&self.node(writer), req).await {
             Ok(_) => {
@@ -1019,7 +1090,12 @@ impl World {
             .rev()
             .find(|m| self.nodes[**m].info.role == Role::Member && self.here(**m))
         else {
-            return self.not_done(alice, community, "recognize a Writer", "no member without office".into());
+            return self.not_done(
+                alice,
+                community,
+                "recognize a Writer",
+                "no member without office".into(),
+            );
         };
         let req = ClientRequest::CommunityRecognizeWriter {
             community: c.id,
@@ -1075,7 +1151,12 @@ impl World {
                     .push((now() + ROUND_MS, Later::Accept { node, until_ms }));
                 return Ok(());
             }
-            return self.not_done(node, community, "accept being a Writer", "no offer reached her node".into());
+            return self.not_done(
+                node,
+                community,
+                "accept being a Writer",
+                "no offer reached her node".into(),
+            );
         };
         let req = ClientRequest::CommunityAcceptWriter {
             community: id,
@@ -1254,6 +1335,9 @@ impl World {
             .await
             .with_context(|| format!("restarting {}", n.info.name))?;
         n.peer = peer;
+        if let Some(&bytes) = self.state.rooms.get(&i) {
+            n.peer.node.set_community_quota(bytes).await?;
+        }
         Self::take(&mut n, last)?;
         n.today.restarts += 1;
         let name = n.info.name.clone();
@@ -1400,8 +1484,7 @@ impl World {
         let newest = match self.node(t.author).handle(req).await {
             ClientResponse::Placements { placements, .. } => placements
                 .into_iter()
-                .filter(|p| p.published_ms >= t.asked_ms)
-                .next_back(),
+                .rfind(|p| p.published_ms >= t.asked_ms),
             _ => None,
         };
         match newest {
@@ -1423,8 +1506,14 @@ impl World {
             None if now() < t.asked_ms + 3 * DAY_MS => {
                 // Within the round it's signed in while that's soon, then
                 // each hour.
-                let wait = if now() < t.asked_ms + HOUR_MS { ROUND_MS } else { HOUR_MS };
-                self.state.later.push((now() + wait, Later::Sign { thread }));
+                let wait = if now() < t.asked_ms + HOUR_MS {
+                    ROUND_MS
+                } else {
+                    HOUR_MS
+                };
+                self.state
+                    .later
+                    .push((now() + wait, Later::Sign { thread }));
                 Ok(())
             }
             None => self.not_done(
@@ -1480,10 +1569,17 @@ impl World {
 
     /// The day's line of every node: what it holds and shows.
     async fn end_day(&mut self, day: i64) -> Result<()> {
+        self.day_line(day, false).await
+    }
+
+    /// Each node's line for `day`. `start`: a copy's first, of what each
+    /// node held as it began.
+    async fn day_line(&mut self, day: i64, start: bool) -> Result<()> {
         let at = now();
         for i in 0..self.nodes.len() {
             let node = self.node(i);
             let mut line = std::mem::take(&mut self.nodes[i].today);
+            line.start = start;
             line.day = day;
             line.at_ms = at;
             line.online = self.nodes[i].peer.online();
@@ -1517,13 +1613,9 @@ impl World {
                 for (_, subject) in node.community_valid_vouchers(&c.id)? {
                     *vouched.entry(subject).or_insert(0) += 1;
                 }
-                let (threads, live, deletes_unplaced) = seen::threads_of(
-                    &node,
-                    &c.id,
-                    &mut self.register,
-                    &mut self.nodes[i].last,
-                )
-                .await?;
+                let (threads, live, deletes_unplaced) =
+                    seen::threads_of(&node, &c.id, &mut self.register, &mut self.nodes[i].last)
+                        .await?;
                 line.communities.push(CommunitySeen {
                     community: c.name,
                     state: format!("{:?}", sub.state).to_lowercase(),
@@ -1557,18 +1649,37 @@ impl World {
         let mut acts = Vec::new();
         // Acts of a day's first round.
         let mut first = Vec::new();
-        let mut at = |rng: &mut Rng, act: Act| acts.push((rng.below(ROUNDS_A_DAY as usize) as i64, act));
+        let mut at =
+            |rng: &mut Rng, act: Act| acts.push((rng.below(ROUNDS_A_DAY as usize) as i64, act));
         for (community, talk) in s.talks.iter().enumerate() {
             if day == 0 {
                 for _ in 0..s.early {
-                    at(rng, Act::Join { community, late: false });
+                    at(
+                        rng,
+                        Act::Join {
+                            community,
+                            late: false,
+                        },
+                    );
                 }
             }
             if s.newcomer_days.contains(&day) {
-                at(rng, Act::Join { community, late: false });
+                at(
+                    rng,
+                    Act::Join {
+                        community,
+                        late: false,
+                    },
+                );
             }
             if s.late_day == Some(day) {
-                at(rng, Act::Join { community, late: true });
+                at(
+                    rng,
+                    Act::Join {
+                        community,
+                        late: true,
+                    },
+                );
             }
             for n in 0..talk.posts {
                 // Every fifth post is a sponsored subscriber's.
@@ -1588,7 +1699,13 @@ impl World {
             let newcomers = s.early + s.newcomer_days.len() + usize::from(s.late_day.is_some());
             for newcomer in 0..newcomers {
                 for _ in 0..talk.reactions {
-                    at(rng, Act::React { community, newcomer });
+                    at(
+                        rng,
+                        Act::React {
+                            community,
+                            newcomer,
+                        },
+                    );
                 }
             }
             if talk.delete_days.contains(&day) {
@@ -1618,7 +1735,10 @@ impl World {
             if s.resign_day == Some(day) {
                 let half = ROUNDS_A_DAY as usize / 2;
                 first.push((rng.below(half) as i64, Act::Resign { community }));
-                first.push(((half + rng.below(half)) as i64, Act::PlaceResigned { community }));
+                first.push((
+                    (half + rng.below(half)) as i64,
+                    Act::PlaceResigned { community },
+                ));
             }
             if s.resign_day == Some(day - 1) {
                 at(rng, Act::PlaceResigned { community });
@@ -1861,7 +1981,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         w.found(community).await?;
     }
     for v in 0..s.visitors {
-        w.start(&format!("Lee-{}", v + 1), None, Role::Visitor).await?;
+        w.start(&format!("Lee-{}", v + 1), None, Role::Visitor)
+            .await?;
     }
     std::fs::write(
         s.dir.join("nodes.json"),
@@ -1891,7 +2012,13 @@ pub async fn run(s: &Settings) -> Result<String> {
 /// Runs a copy of the world at `from`, as it was kept at `day`'s start,
 /// for `days` days under `dir`, with `change`. The copy takes the acts
 /// the world's schedule gives those days.
-pub async fn run_copy(from: &Path, day: i64, change: Change, days: i64, dir: &Path) -> Result<String> {
+pub async fn run_copy(
+    from: &Path,
+    day: i64,
+    change: Change,
+    days: i64,
+    dir: &Path,
+) -> Result<String> {
     let started = Instant::now();
     let kept = from.join("kept").join(format!("day-{day}"));
     ensure!(
@@ -1921,7 +2048,11 @@ pub async fn run_copy(from: &Path, day: i64, change: Change, days: i64, dir: &Pa
         let peer = Peer::open(home, &w.net, &info.name, w.sim.clone())
             .await
             .with_context(|| format!("starting the copy of {}", info.name))?;
-        let community = w.state.communities.iter().position(|c| c.name == info.community);
+        let community = w
+            .state
+            .communities
+            .iter()
+            .position(|c| c.name == info.community);
         let (events, gone, hours, days) = World::lines_of(dir, &info.name)?;
         w.nodes.push(Live {
             peer,
@@ -1952,6 +2083,8 @@ pub async fn run_copy(from: &Path, day: i64, change: Change, days: i64, dir: &Pa
         dir.join("nodes.json"),
         serde_json::to_vec_pretty(&w.infos())?,
     )?;
+    // What each node held as the copy began, before anything changes.
+    w.day_line(day - 1, true).await?;
     let mut rng = Rng::new(s.seed ^ 0x636f_7079 ^ day as u64);
     w.change(&mut rng, change).await?;
     let mut run_out = Lines::create(&dir.join("run.jsonl"))?;
@@ -2029,6 +2162,7 @@ impl World {
                     // the talk.
                     let bytes = all.saturating_sub(talk) + talk * 2 / 3;
                     self.node(node).set_community_quota(bytes).await?;
+                    self.state.rooms.insert(node, bytes);
                     self.did(Did::Room {
                         node: self.name(node),
                         bytes,
@@ -2057,7 +2191,12 @@ impl World {
             .iter()
             .find(|m| self.nodes[**m].info.role == Role::Newcomer && self.here(**m))
         else {
-            return self.not_done(alice, community, "have a delete carried", "no newcomer online".into());
+            return self.not_done(
+                alice,
+                community,
+                "have a delete carried",
+                "no newcomer online".into(),
+            );
         };
         // A post of Alice's that stands; she writes and places none for
         // this, so there may be none.
@@ -2069,10 +2208,16 @@ impl World {
                 && !t.withdrawn
                 && t.signed_ms.is_some()
         }) else {
-            return self.not_done(alice, community, "have a delete carried", "no post of hers stands".into());
+            return self.not_done(
+                alice,
+                community,
+                "have a delete carried",
+                "no post of hers stands".into(),
+            );
         };
         let post = self.state.threads[thread].post;
-        let ClientResponse::Ticket { ticket } = call(&self.node(alice), ClientRequest::Invite).await?
+        let ClientResponse::Ticket { ticket } =
+            call(&self.node(alice), ClientRequest::Invite).await?
         else {
             bail!("no ticket from {}", self.name(alice));
         };

@@ -122,7 +122,7 @@ jobs:
       - run: scripts/release-run.sh
 
   rust-test:
-    # Every test but the standing worlds (below), split over 4 runners. The
+    # Every test but the small worlds (below), split over 4 runners. The
     # tests are bound by the 4-core runner's CPU (77 min of tests ran in 20
     # on one runner, 2026-12-05), so each runner builds the tests and runs a
     # quarter of them.
@@ -187,7 +187,7 @@ jobs:
           cargo nextest run --workspace --profile ci
           --features osp-cli/community-fixtures
           --partition hash:${{ matrix.shard }}/4
-          -E 'not binary_id(/^osp-sim::standing/)'
+          -E 'not (binary_id(/^osp-sim::standing/) | binary_id(/^osp-sim::threads/))'
       # nextest doesn't run doc tests; they're quick, so one shard runs them.
       - if: matrix.shard == 1
         run: cargo test --workspace --doc
@@ -207,6 +207,9 @@ jobs:
     # (2026-12-17), so way 6 went to the second. Part 5's world then ran a
     # third copy, 30 minutes by itself, and the first took 39 again while
     # the third took 19 (2026-12-19): part 5 went to the third.
+    # Stage 6.5's small world of threads (`threads*`) runs on the first,
+    # the one with the fewest minutes (14 of the 45, 2026-12-28): two test
+    # days and two copies, a minute and a half on a desktop.
     name: standing-worlds (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -218,13 +221,14 @@ jobs:
         include:
           - shard: 1
             worlds: >-
-              binary_id(/^osp-sim::standing/)
+              (binary_id(/^osp-sim::standing/)
               and not (binary_id(=osp-sim::standing_part2)
               | binary_id(=osp-sim::standing_part3_oracle)
               | binary_id(=osp-sim::standing_part6)
               | binary_id(=osp-sim::standing_part10)
               | binary_id(=osp-sim::standing_part5)
-              | binary_id(/^osp-sim::standing_part[78]/))
+              | binary_id(/^osp-sim::standing_part[78]/)))
+              | binary_id(/^osp-sim::threads/)
           - shard: 2
             worlds: >-
               binary_id(=osp-sim::standing_part2)
