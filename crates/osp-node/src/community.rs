@@ -217,8 +217,16 @@ pub struct Pulled {
     pub stored: usize,
     /// Times a peer's epoch was new, so its list began from the start.
     pub new_epochs: usize,
+    /// Pulls made of a peer: a connection to it was asked for. One that a
+    /// pause stopped before that isn't one.
+    pub pulls: usize,
     /// Pulls that stopped on an error, such as a peer out of reach.
     pub failed: usize,
+    /// Of those that failed, the ones that stopped on a wait that ran out:
+    /// the peer's endpoint didn't connect within it, or a request had no
+    /// answer within it. The others are a busy peer, a refusal or a
+    /// connection that broke.
+    pub timed_out: usize,
     /// Records listed that weren't fetched and that the cursor moved past
     /// (ADR 0049, 6.0f): discussion outside the horizon or with no room,
     /// and what waited out its 20 minutes from that peer.
@@ -2783,6 +2791,9 @@ impl Core {
     ) -> Result<PullAnswer> {
         let before = pulled.stored;
         let done = self.pull_community_once(community, peer, pulled).await;
+        if done.as_ref().is_err_and(timed_out) {
+            pulled.timed_out += 1;
+        }
         self.record(|| {
             Ok(CommunityDecision::Pulled {
                 community: *community,
@@ -2811,6 +2822,7 @@ impl Core {
         let Some(run) = self.db.subscription_run(community)? else {
             return Ok(PullAnswer::Stopped);
         };
+        pulled.pulls += 1;
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         // Paused or ended while the connection was made.
         if self.interrupted(community, run)? {
@@ -2972,6 +2984,26 @@ impl std::fmt::Display for ConnectFailure {
 }
 
 impl std::error::Error for ConnectFailure {}
+
+/// A request that had no answer within the wait. On the error, so a pull
+/// that timed out can be counted apart from one that failed otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnswerTimedOut;
+
+impl std::fmt::Display for AnswerTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its node didn't answer in time")
+    }
+}
+
+impl std::error::Error for AnswerTimedOut {}
+
+/// Whether a pull stopped on a wait that ran out: the connection's
+/// (`ConnectFailure::TimedOut`) or a request's (`AnswerTimedOut`).
+fn timed_out(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ConnectFailure>() == Some(&ConnectFailure::TimedOut)
+        || e.downcast_ref::<AnswerTimedOut>().is_some()
+}
 
 /// Times the phases of a round, one after another.
 struct Timer<'a> {
@@ -4108,7 +4140,7 @@ async fn ask_sized(conn: &Connection, req: &CommunityRequest) -> Result<(Communi
             Some(reason) if closed_busy(&reason) => Err(e.context(PeerBusy)),
             _ => Err(e),
         },
-        Err(_) => bail!("its node didn't answer in time"),
+        Err(_) => Err(anyhow::Error::new(AnswerTimedOut)),
     }
 }
 
