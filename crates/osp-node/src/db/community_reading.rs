@@ -148,21 +148,24 @@ pub(super) fn opened_least_lately(
 }
 
 /// The oldest reply counted as opened in `thread` that the node holds no
-/// reply to, and that isn't `owner`'s.
+/// reply to, and that isn't `owner`'s, nor `under`: the reply that one
+/// coming in is under.
 pub(super) fn oldest_opened_tip(
     tx: &Transaction,
     community: &str,
     thread: &str,
     owner: &str,
+    under: Option<&str>,
 ) -> Result<Option<String>> {
     Ok(tx
         .prepare_cached(
             "SELECT r.id FROM community_replies r INDEXED BY community_replies_opened
              WHERE r.community = ?1 AND r.thread = ?2 AND r.opened AND r.author <> ?3
+               AND r.id IS NOT ?4
                AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
              ORDER BY r.published_ms, r.id LIMIT 1",
         )?
-        .query_row(params![community, thread, owner], |r| r.get(0))
+        .query_row(params![community, thread, owner, under], |r| r.get(0))
         .optional()?)
 }
 
