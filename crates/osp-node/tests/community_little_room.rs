@@ -4,7 +4,7 @@
 //! The store's tests hold the rules of room one record at a time. These
 //! have a node's own budget and its rounds apply them, where what the
 //! budget counts and what the store does have to agree. Jo's node is
-//! given room for a few replies, four times over:
+//! given room for a few replies, five times over:
 //!
 //! - **What went comes back when it fits, and not before.** Jo's node
 //!   lets the members' oldest replies go for want of room. Left with
@@ -28,6 +28,13 @@
 //!   reply, each new one is fetched once from each list and no more.
 //!   With room for all of it, all of it comes: what was refused is
 //!   counted once, not once for each peer that offered it.
+//! - **A record with no room is tried again when there's more.** Gail's
+//!   note is larger than everything that could go for it. It's fetched,
+//!   refused, and the community is behind. Its lists start over once,
+//!   since talk could give way, and it's refused again. After that
+//!   nothing is fetched for it until there's a tenth of the room more
+//!   than when it was last tried: it used to be fetched every round.
+//!   Talk goes on meanwhile, and when Jo gives it room the note comes.
 //! - **Newcomers have their tenth, and no more than it at anyone's
 //!   cost.** The room is full of members' talk when Ned and Nora, two
 //!   newcomers, answer. A member's oldest reply goes for theirs while
@@ -433,6 +440,84 @@ async fn what_the_owner_answered_stays(dir: &Path) {
     }
 }
 
+/// A record larger than all that could go for it is tried once, and
+/// again when there's more room.
+async fn a_record_with_no_room_is_tried_again_when_theres_more(dir: &Path) {
+    let net = SimNet::new(675);
+    let alice = start(dir, &net, "Alice").await;
+    let kim = start(dir, &net, "Kim").await;
+    let jimmy = start(dir, &net, "Jimmy").await;
+    let jo = start(dir, &net, "Jo").await;
+    let gail = SecretKey::generate();
+    let (community, tomatoes) = open_thread_with(&alice, &kim, &jimmy, &[gail.public()]).await;
+    jo.set_community_quota(PLENTY).await.unwrap();
+    jo.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    hears(&jo, community, &[&alice, &alice]).await;
+
+    // Six replies by the members, and room for two of them and 500
+    // bytes: the newest two stay, and they could go for another record.
+    let members = [&alice, &kim, &jimmy];
+    let (mut said, one, beside) = members_say(&members, &jo, community, tomatoes, 2).await;
+    let room = beside + 2 * one + 500;
+    jo.set_community_quota(room).await.unwrap();
+    rounds(&jo, 1).await;
+    let holds = async |said: &[ObjectId]| among(&thread(&jo, community, tomatoes).await, said);
+    assert_eq!(holds(&said).await, [4, 5]);
+    whole(&jo, community, tomatoes, room, "with room for two").await;
+
+    // Gail's note is larger than those two and what's free together, and
+    // a tenth of the room is less than they are: "room again", by the
+    // rule that starts a community's lists over.
+    let note = discussion::note(
+        &gail,
+        community,
+        &"a long note ".repeat(1000),
+        discussion::now(),
+    );
+    let size = serde_json::to_string(&note).unwrap().len() as u64;
+    assert!(
+        size > 2 * one + 500 && room / 10 < 2 * one,
+        "{size}, {one} a reply"
+    );
+    write(&alice, &note);
+
+    // It's fetched, finds no room, and the community is behind. The
+    // lists start over once, as there's room that wasn't tried, and it's
+    // refused again. After that it isn't fetched: nothing has changed.
+    // It used to be, every round.
+    let fetched = rounds(&jo, 8).await;
+    assert!(!discussion::stored(&jo, &note), "the note found room");
+    assert!(jo.community_behind(&community).unwrap(), "not behind");
+    assert!(fetched <= 2, "the note was fetched {fetched} times");
+    assert_eq!(holds(&said).await, [4, 5], "a reply went for nothing");
+
+    // Talk goes on in the same room: Kim's next reply comes in the
+    // oldest's place, and the note isn't tried for that.
+    said.push(reply(&kim, community, tomatoes, None, &long(2, "Kim")).await);
+    hears(&alice, community, &[&kim]).await;
+    let fetched = rounds(&jo, 4).await;
+    assert_eq!(fetched, 1, "Kim's reply, once");
+    assert_eq!(holds(&said).await, [5, 6]);
+    assert!(jo.community_behind(&community).unwrap());
+
+    // Jo gives it room for the note: it comes, the replies stay, and the
+    // community isn't behind.
+    let room = room + size + size / 4;
+    jo.set_community_quota(room).await.unwrap();
+    let fetched = rounds(&jo, 2).await;
+    assert!(discussion::stored(&jo, &note), "the note didn't come");
+    assert_eq!(fetched, 1, "the note, once");
+    assert_eq!(holds(&said).await, [5, 6]);
+    assert_eq!(rounds(&jo, 3).await, 0);
+    whole(&jo, community, tomatoes, room, "with room for the note").await;
+
+    for node in [alice, kim, jimmy, jo] {
+        node.shutdown().await.unwrap();
+    }
+}
+
 /// A file of `kb` thousand bytes that no other file shares.
 fn some_file(dir: &Path, name: &str, kb: u64) -> std::path::PathBuf {
     let path = dir.join(name);
@@ -621,12 +706,13 @@ async fn newcomers_have_their_tenth_and_no_more(dir: &Path) {
 async fn talk_keeps_to_a_little_room_and_comes_back_when_theres_more() {
     osp_node::community::set_network_wait(std::time::Duration::from_millis(500));
     let dir = tempfile::tempdir().unwrap();
-    for part in ["back", "own", "answered", "tenth"] {
+    for part in ["back", "own", "answered", "large", "tenth"] {
         std::fs::create_dir(dir.path().join(part)).unwrap();
     }
     what_went_comes_back_when_it_fits(&dir.path().join("back")).await;
     a_room_full_of_the_owners_own_replies(&dir.path().join("own")).await;
     what_the_owner_answered_stays(&dir.path().join("answered")).await;
+    a_record_with_no_room_is_tried_again_when_theres_more(&dir.path().join("large")).await;
     newcomers_have_their_tenth_and_no_more(&dir.path().join("tenth")).await;
     osp_proto::clock::reset();
 }

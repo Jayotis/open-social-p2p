@@ -330,12 +330,12 @@ impl RecordRooms {
     }
 
     /// Whether `community` has less room than a small record takes, its
-    /// copies and its discussion counted, which give way to it, so its
-    /// ordinary records aren't fetched. Each that is fetched is still let
-    /// in only if it fits.
+    /// copies and what its discussion could give counted, which give way
+    /// to it, so its ordinary records aren't fetched. Each that is
+    /// fetched is still let in only if it fits.
     pub(crate) fn ordinary_full(&self, community: &CommunityId) -> bool {
         self.by.get(community).is_some_and(|r| {
-            r.records.saturating_sub(r.discussion) + SMALL_RECORD > r.room
+            r.records.saturating_sub(r.talk_gives()) + SMALL_RECORD > r.room
                 || SMALL_RECORD > self.left + r.copies + r.talk_gives()
         })
     }
@@ -471,18 +471,45 @@ impl Core {
             {
                 debug!(community = %c.fmt_short(), "room again: discussion is listed from further back");
             }
-            // For the records passed over, discussion's room counts: it
-            // gives way to them.
+            // For the records passed over, the room discussion could
+            // give counts: it gives way to them.
             let for_records = room
                 .room
-                .saturating_sub(room.records.saturating_sub(room.discussion))
+                .saturating_sub(room.records.saturating_sub(room.talk_gives()))
                 .min(budget.left + room.copies + room.talk_gives());
-            if for_records >= SMALL_RECORD.max(room.room / 10) && self.db.behind(c)? {
-                self.db.catch_up_passed_over(c)?;
-                debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
+            let wants = SMALL_RECORD.max(room.room / 10);
+            let mut tried = self
+                .community_room
+                .tried_room
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !self.db.behind(c)? {
+                tried.remove(c);
+            } else {
+                // Its lists were started over with this much room or
+                // more, and a record still found none: one larger than
+                // all that could go for it, or one that has to wait for
+                // what it names, which waits only in room that's free.
+                // Started over with the same room, the same record is
+                // fetched and refused again, every round. A tenth more
+                // is room that wasn't tried.
+                let least = tried.get(c).copied();
+                if for_records >= least.map_or(wants, |least| least.saturating_add(wants)) {
+                    self.db.catch_up_passed_over(c)?;
+                    tried.insert(*c, for_records);
+                    debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
+                } else if least.is_some_and(|least| for_records < least) {
+                    tried.insert(*c, for_records);
+                }
             }
+            drop(tried);
             by.insert(*c, room);
         }
+        self.community_room
+            .tried_room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c, _| by.contains_key(c));
         *self
             .community_room
             .records
@@ -1268,6 +1295,17 @@ mod tests {
         assert!(r.ordinary_full(&c), "less than a small record could go");
         assert!(take(&mut r, &c, 501, false).is_none());
         assert_eq!(take(&mut r, &c, 500, false), Some(500));
+        // The same with budget to spare, as when other communities leave
+        // some: its own room is what's full.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 5_000);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 5_500;
+        }
+        assert!(r.ordinary_full(&c), "its room is full of what stays");
+        assert!(take(&mut r, &c, 501, false).is_none());
 
         // With 2,000 that could go, a small record is fetched, and one
         // of 2,001 bytes is refused before anything goes for it.
