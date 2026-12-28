@@ -64,6 +64,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("delivery_delete_day", Verdict::Met),
     ("left_for_a_reason", Verdict::Met),
     ("members_not_let_go_for_newcomers", Verdict::NotJudged),
+    ("files_not_let_go_for_newcomers", Verdict::NotJudged),
     ("never_behind", Verdict::Met),
     ("says_part_unkept", Verdict::NotJudged),
     ("confirmed_needs_two", Verdict::Met),
@@ -78,6 +79,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("rounds_in_time", Verdict::Met),
     ("pending_bounded", Verdict::Met),
     ("never_paused", Verdict::Met),
+    ("delivery_file", Verdict::Met),
     // World C's: nothing to judge without Mallory's nodes. The small
     // hostile world (`threads_hostile`) reaches both and shows each a
     // fault, and shows the three above one each too.
@@ -201,6 +203,50 @@ async fn a_small_world() {
     ] {
         assert_eq!(n(none), 0, "{none}");
     }
+
+    // Every placement judged was one two members could witness, and
+    // none of them went unwitnessed.
+    assert_eq!(n("placements_unwitnessed"), 0);
+    // With room for every record no node is left out of who could hold
+    // one, so the shares over all the subscribers there are the marks'.
+    assert_eq!(n("no_room_left_out"), 0);
+    for key in ["reaction", "member_reply", "closure", "delete_hour"] {
+        let mark = judged.mark(&format!("delivery_{key}")).unwrap();
+        assert_eq!(
+            (
+                n(&format!("all_there_judged_{key}")),
+                n(&format!("all_there_reached_{key}"))
+            ),
+            (mark.judged, mark.judged - mark.failed),
+            "{key}, over all the subscribers there"
+        );
+    }
+    assert!(judged.report.contains("Of all there, after 1 h"));
+    // The newcomers' first vouchers are the community's own.
+    let newcomers = nodes(&world)
+        .iter()
+        .filter(|n| n["role"] == "newcomer")
+        .count() as u64;
+    assert!(newcomers > 0);
+    assert_eq!(n("newcomers_film"), newcomers);
+    assert_eq!(n("first_voucher_film") + n("never_vouched_film"), newcomers);
+    assert!(judged.report.contains("| Film |"));
+    // A post's file was placed, and what the pulls received was taken.
+    assert!(n("files_placed") >= 1);
+    for what in [
+        "received_discussion_lists",
+        "received_discussion_list_bytes",
+        "received_other_list_bytes",
+        "received_get_bytes",
+        "received_replies",
+        "received_reply_bytes",
+    ] {
+        assert!(n(what) > 0, "{what}");
+    }
+    assert!(
+        n("received_replies") >= n("did_replied"),
+        "each reply written was fetched by a node at least"
+    );
 
     // Each mark's verdict.
     let honest = verdicts(&judged);
@@ -335,6 +381,26 @@ async fn a_small_world() {
             "{key} in little room"
         );
     }
+    // Nodes that said they had no room are left out of the marks and
+    // counted among everyone a record was for: over all of them no more
+    // records reach 95% than over those that could hold them.
+    for key in ["reaction", "member_reply"] {
+        let mark = judged.mark(&format!("delivery_{key}")).unwrap();
+        assert!(
+            n(&format!("all_there_reached_{key}")) <= mark.judged - mark.failed,
+            "{key}, over all the subscribers there"
+        );
+        assert!(n(&format!("all_there_judged_{key}")) >= mark.judged);
+    }
+    eprintln!(
+        "little room: {} nodes left out for no room; member replies reaching 95%: {} of {} that could hold them, {} of {} of all there",
+        n("no_room_left_out"),
+        judged.mark("delivery_member_reply").unwrap().judged
+            - judged.mark("delivery_member_reply").unwrap().failed,
+        judged.mark("delivery_member_reply").unwrap().judged,
+        n("all_there_reached_member_reply"),
+        n("all_there_judged_member_reply"),
+    );
     seen.extend(missed_or_met(&judged));
 
     // Every mark was either shown a fault it caught or judged something
@@ -403,6 +469,36 @@ fn plant_gone(dir: &Path, why: &str) {
         rows.push(row);
         true
     });
+}
+
+/// Adds to Kim's node's rows that it let copies of files go an hour
+/// before the end, for `why`.
+fn plant_copies_gone(dir: &Path, why: &str) {
+    let days = lines(&dir.join(KIM));
+    let last = days.last().unwrap();
+    let community = lines(&dir.join("records.jsonl"))[0]["community"].clone();
+    let row = json!({
+        "community": community, "kind": "copy", "why": why,
+        "count": 2, "bytes": 131_072,
+        "at_ms": last["at_ms"].as_i64().unwrap() - 3_600_000,
+    });
+    change_lines(dir, "nodes/film-kim/gone.jsonl", |rows| {
+        rows.push(row);
+        true
+    });
+}
+
+/// The posts with a file, by what the harness wrote: each one's author
+/// and its files' hashes.
+fn file_posts(dir: &Path) -> Vec<(Value, Vec<Value>)> {
+    lines(&dir.join("harness.jsonl"))
+        .into_iter()
+        .filter_map(|d| {
+            let wrote = d.get("wrote")?;
+            let blobs = wrote.get("blobs")?.as_array()?.clone();
+            Some((wrote["node"].clone(), blobs))
+        })
+        .collect()
 }
 
 /// The run's files without its nodes' homes.
@@ -571,6 +667,105 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             "a member's reply let go for a newcomer's inside the tenth, and nothing said of its thread",
             &["+members_not_let_go_for_newcomers", "says_part_unkept"],
             Box::new(|dir| plant_gone(dir, "newcomers")),
+        ),
+        (
+            "copies of files let go for a newcomer's reply past the newcomers' tenth",
+            &["files_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_copies_gone(dir, "newcomers_past")),
+        ),
+        (
+            // Inside their tenth a newcomer's reply takes room as a
+            // member's does, from files too.
+            "copies of files let go for a newcomer's reply inside the tenth",
+            &["+files_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_copies_gone(dir, "newcomers")),
+        ),
+        (
+            // Its receipts are there and dated a day late: nobody
+            // witnessed it in time, though the members' nodes held it.
+            // Judged on who could have witnessed it, that is a miss; and
+            // the nodes that call it confirmed do so on no witness.
+            "a placement the members' nodes held and nobody witnessed in time",
+            &["delivery_confirmed", "confirmed_needs_two"],
+            Box::new(|dir| {
+                let harness = lines(&dir.join("harness.jsonl"));
+                let deleted: Vec<Value> = harness
+                    .iter()
+                    .filter_map(|d| d.get("deleted_post").map(|d| d["post"].clone()))
+                    .collect();
+                // A post with a file is left alone: its file's mark
+                // leaves an unconfirmed placement to this one.
+                let with_file: Vec<Value> = harness
+                    .iter()
+                    .filter_map(|d| d.get("wrote"))
+                    .filter(|w| w.get("blobs").is_some())
+                    .map(|w| w["post"].clone())
+                    .collect();
+                change_lines(dir, "records.jsonl", |records| {
+                    let withdrawn: Vec<Value> = records
+                        .iter()
+                        .filter(|r| r["kind"] == "placement_withdrawal")
+                        .map(|r| r["names"].clone())
+                        .collect();
+                    // The first placement its author left alone.
+                    let Some(placement) = records
+                        .iter()
+                        .filter(|r| {
+                            r["kind"] == "placement"
+                                && !withdrawn.contains(&r["id"])
+                                && !deleted.contains(&r["names"])
+                                && !with_file.contains(&r["names"])
+                        })
+                        .min_by_key(|r| r["published_ms"].as_i64())
+                        .cloned()
+                    else {
+                        return false;
+                    };
+                    let late = placement["published_ms"].as_i64().unwrap() + 25 * 3_600_000;
+                    let mut changed = false;
+                    for r in records
+                        .iter_mut()
+                        .filter(|r| r["kind"] == "receipt" && r["names"] == placement["id"])
+                    {
+                        r["published_ms"] = json!(late);
+                        changed = true;
+                    }
+                    changed
+                })
+            }),
+        ),
+        (
+            "a post's file that reached one node seven hours late",
+            &["delivery_file"],
+            Box::new(|dir| {
+                let posts = file_posts(dir);
+                // A founding member who wrote none of them: her node was
+                // there for each.
+                let who = nodes(dir)
+                    .into_iter()
+                    .find(|n| {
+                        n["role"] == "member" && !posts.iter().any(|(by, _)| *by == n["name"])
+                    })
+                    .unwrap();
+                let file = format!(
+                    "nodes/{}/events.jsonl",
+                    who["name"].as_str().unwrap().to_lowercase()
+                );
+                change_lines(dir, &file, |events| {
+                    let mut changed = false;
+                    for e in events.iter_mut() {
+                        let Some(done) = e["event"].get_mut("FileDone") else {
+                            continue;
+                        };
+                        if posts.iter().any(|(_, blobs)| blobs.contains(&done["blob"])) {
+                            let at = done["at_ms"].as_i64().unwrap();
+                            done["at_ms"] = json!(at + 7 * 3_600_000);
+                            changed = true;
+                        }
+                    }
+                    changed
+                })
+            }),
         ),
         (
             "a closure dated before replies a node keeps",

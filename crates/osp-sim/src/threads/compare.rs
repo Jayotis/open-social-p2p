@@ -30,6 +30,10 @@ struct Day {
     fetched: u64,
     stored: u64,
     pending_most: u64,
+    /// Bytes the nodes' pulls received: discussion's lists and paths,
+    /// and the answers that carry records.
+    lists_bytes: u64,
+    records_bytes: u64,
 }
 
 fn days_of(dir: &Path) -> Result<BTreeMap<i64, Day>> {
@@ -57,6 +61,8 @@ fn days_of(dir: &Path) -> Result<BTreeMap<i64, Day>> {
             d.fetched += line.pulled.fetched;
             d.stored += line.pulled.stored;
             d.pending_most = d.pending_most.max(line.pending_most.0);
+            d.lists_bytes += line.received.discussion_list_bytes + line.received.path_bytes;
+            d.records_bytes += line.received.get_bytes;
             for c in &line.communities {
                 d.essential.push(c.essential_bytes as f64);
                 d.discussion.push(c.discussion_bytes as f64);
@@ -138,14 +144,14 @@ pub fn compare(run: &Path, control: &Path) -> Result<String> {
     writeln!(o)?;
     writeln!(
         o,
-        "Essential records and discussion: the median node's bytes at the day's end. A round: its mean and its longest, in wall time. Fetched and stored: records, over all nodes. The control's figure follows each after a slash."
+        "Essential records and discussion: the median node's bytes at the day's end. A round: its mean and its longest, in wall time. Fetched and stored: records, over all nodes. Received: what the nodes' pulls received in discussion's lists and paths, and in the answers that carry records, in KiB over all nodes. The control's figure follows each after a slash."
     )?;
     writeln!(o)?;
     writeln!(
         o,
-        "| Day | Essential | Discussion | A round, ms | Longest, ms | Fetched | Stored | Most waiting on a node |"
+        "| Day | Essential | Discussion | A round, ms | Longest, ms | Fetched | Stored | Most waiting on a node | Received: discussion's lists and paths, KiB | Records, KiB |"
     )?;
-    writeln!(o, "|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+    writeln!(o, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
     let (a, b) = (days_of(run)?, days_of(control)?);
     let none = Day::default();
     for (day, d) in &a {
@@ -158,7 +164,7 @@ pub fn compare(run: &Path, control: &Path) -> Result<String> {
         let mean = |d: &Day| d.round_ms.checked_div(d.rounds).unwrap_or(0);
         writeln!(
             o,
-            "| {day} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} |",
+            "| {day} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} | {} / {} |",
             mid(&d.essential),
             mid(&c.essential),
             mid(&d.discussion),
@@ -172,7 +178,11 @@ pub fn compare(run: &Path, control: &Path) -> Result<String> {
             d.stored,
             c.stored,
             d.pending_most,
-            c.pending_most
+            c.pending_most,
+            d.lists_bytes / 1024,
+            c.lists_bytes / 1024,
+            d.records_bytes / 1024,
+            c.records_bytes / 1024
         )?;
     }
     writeln!(o)?;

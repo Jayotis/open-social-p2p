@@ -123,6 +123,18 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
         assert_eq!(mark.verdict, Verdict::Met, "{key}: {:?}", mark.examples);
     }
     assert!(judged.report.contains("## The flood"));
+    // Stage 4.6's mark for a placed post's file is measured here, and
+    // what the nodes' pulls received was taken, lists included.
+    let file = judged.mark("delivery_file").unwrap();
+    assert!(file.judged > 0, "no post's file was judged");
+    for what in [
+        "received_discussion_lists",
+        "received_discussion_list_bytes",
+        "received_get_bytes",
+        "received_replies",
+    ] {
+        assert!(n(what) > 0, "{what}");
+    }
     // What the world showed of the node under a flood is the plan's to
     // say, and the measured world's to judge: printed, not asserted.
     eprintln!(
@@ -177,6 +189,53 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
             .collect()
     });
     assert_eq!(vouched.mark("flood_earns_nothing").unwrap().failed, 1);
+    // A file that reached one member's node seven hours late.
+    let posts: Vec<(String, Vec<String>)> = std::fs::read_to_string(with.join("harness.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter_map(|did| {
+            let wrote = did.get("wrote")?;
+            let blobs = wrote.get("blobs")?.as_array()?;
+            Some((
+                wrote["node"].as_str()?.to_string(),
+                blobs
+                    .iter()
+                    .filter_map(|b| b.as_str().map(str::to_string))
+                    .collect(),
+            ))
+        })
+        .collect();
+    let nodes: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(with.join("nodes.json")).unwrap()).unwrap();
+    let member = nodes
+        .iter()
+        .find(|n| n["role"] == "member" && !posts.iter().any(|(by, _)| n["name"] == by.as_str()))
+        .and_then(|n| n["name"].as_str())
+        .unwrap()
+        .to_lowercase();
+    let late = changed(
+        &with,
+        &dir.join("late"),
+        &format!("nodes/{member}/events.jsonl"),
+        |text| {
+            text.lines()
+                .map(|line| {
+                    let mut e: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if let Some(done) = e["event"].get_mut("FileDone")
+                        && posts
+                            .iter()
+                            .any(|(_, blobs)| blobs.iter().any(|b| done["blob"] == b.as_str()))
+                    {
+                        let at = done["at_ms"].as_i64().unwrap();
+                        done["at_ms"] = (at + 7 * 3_600_000).into();
+                    }
+                    e.to_string() + "\n"
+                })
+                .collect()
+        },
+    );
+    assert!(late.mark("delivery_file").unwrap().failed > before("delivery_file"));
     // And the three every world is held to.
     let line_of = |from: &Path| {
         let nodes = from.join("nodes");
@@ -220,6 +279,8 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     for key in ["pulls_bounded", "flood_day_limit", "flood_earns_nothing"] {
         assert_eq!(control.mark(key).unwrap().verdict, Verdict::NotJudged);
     }
+    // The file's mark is measured in the control as it is with them.
+    assert!(control.mark("delivery_file").unwrap().judged > 0);
     assert_eq!(
         missed(&control, Sort::Integrity),
         Vec::<&str>::new(),
@@ -232,5 +293,7 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     let compared = compare::compare(&with, &without).unwrap();
     eprintln!("{compared}");
     assert!(compared.contains("| pulls_bounded |"));
+    assert!(compared.contains("| delivery_file |"));
+    assert!(compared.contains("Received: discussion's lists and paths, KiB"));
     assert!(compared.contains("| 2 |"));
 }

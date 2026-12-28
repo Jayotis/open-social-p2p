@@ -27,9 +27,13 @@ use std::{
 use anyhow::{Context, Result};
 use osp_node::{
     DiscussionGone, GoneWhy,
-    community::{CameAs, Logged, StandingEvent},
+    community::{CameAs, Logged, PullReceived, StandingEvent},
 };
-use osp_proto::community::{CommunityId, thread_id};
+use osp_proto::{
+    community::{CommunityId, thread_id},
+    placement::WITNESS_WITHIN_MS,
+    standing::{MIN_ISSUERS, valid_at},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -48,6 +52,8 @@ const TAKEN_WITHIN_MS: i64 = 2 * ROUND_MS;
 const WAITS_MS: i64 = 20 * MINUTE_MS;
 /// A delivery mark's share.
 const SHARE: f64 = 0.95;
+/// A placed post's file is held within this (stage 4.6's mark).
+const FILE_WITHIN_MS: i64 = 6 * HOUR_MS;
 /// A day on which more than this share of a node's rounds had a pull
 /// that failed has its time marks read as inconclusive.
 const FAILED_PULLS: f64 = 0.02;
@@ -172,19 +178,29 @@ const NOT_JUDGED: &[&str] = &[
     "Aim 2: agreement leaves out how a node says a reply's author stands (member, vouched, newcomer): that \
      answer rests on every voucher the node holds, which the lines don't list. Where two nodes with the same \
      evidence differ on it, it is counted above.",
+    "Aim 4: that the newcomers are sure of their tenth of discussion's half: where members' replies have \
+     borrowed it, a newcomer's reply takes it back, up to the tenth and no further. A run's files say what \
+     went and why, never what a node's newcomers held at the moment something was refused, so this is a \
+     node-test mark: the store's test `newcomers_are_sure_of_a_tenth_and_one_who_floods_loses_its_own_first` \
+     holds the rule, and the node test `community_flood` the bound from above on a node under a flood. \
+     The marks here hold the other side: nothing of a member's and no copy of a file goes for a \
+     newcomer's reply past the tenth.",
     "Aim 5: that Ken's node asks for no reply dated before its horizon but as context. A node's asks don't say \
      which were for context.",
     "Aim 5: a page of an opened thread is at most 100 records and a request at most 60 seconds. The node \
      tests hold both; the harness's log has what each opening brought.",
     "Aim 6: that a witness's node had read its peers' lists to their end before it signed. A receipt doesn't \
-     say, and the node test holds it; witnesses are judged here on who they are and when they signed.",
-    "Aim 7: stage 4.6's marks for files and stage 5.6's for credited work, which their own worlds' judges \
-     read (`osp-hosting`, `osp-standing`).",
+     say, and the node test holds it; witnesses are judged here on who they are and when they signed. Who \
+     could have witnessed a placement is judged the same way: a member whose node took it in time counts, \
+     whether or not that node had read its lists to their end, so a miss of that mark names the members \
+     for its reader.",
+    "Aim 7: stage 4.6's other marks for files (their copies and who holds them) and stage 5.6's for \
+     credited work, which their own worlds' judges read (`osp-hosting`, `osp-standing`). A placed post's \
+     file within 6 hours is judged above. The checks of credited work here are for exploration: before a \
+     formal acceptance the credited work is to be verified independently, by stage 5.6's judge where it \
+     can be run on these worlds' files (the plan, \"Before formal acceptance\").",
     "Aim 8: that every request served for an opened thread came from a viewing endpoint. The serving node \
      logs no asker's endpoint, by design, so a run's files have nothing to read it from: the node tests hold it.",
-    "Every world: the bytes a node receives for a reply, lists included. The record's signed bytes are \
-     reported; what its lists cost on the wire is in the node's traffic counters, which these worlds don't \
-     take yet.",
 ];
 
 struct Run {
@@ -215,6 +231,13 @@ struct Run {
     /// The flood's identities, and the endpoints of Mallory's nodes.
     flood_authors: HashSet<String>,
     mallory: HashSet<String>,
+    /// Every voucher the register holds, by its subject: its issuer and
+    /// its date.
+    vouchers: HashMap<String, Vec<(String, i64)>>,
+    /// The notes the harness had members write for a comparison (world
+    /// D's control), by ID: the other `fixture_note` records are stage
+    /// 4.6's own, its posts' announcements.
+    noted: HashSet<String>,
 }
 
 impl Run {
@@ -326,6 +349,22 @@ impl Run {
                 .collect(),
             None => HashSet::new(),
         };
+        let mut vouchers: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+        for v in recs.iter().filter(|r| r.kind == "membership_voucher") {
+            if let Some(subject) = &v.subject {
+                vouchers
+                    .entry(subject.clone())
+                    .or_default()
+                    .push((v.author.clone(), v.published_ms));
+            }
+        }
+        let noted = did
+            .iter()
+            .filter_map(|d| match d {
+                Did::Noted { note, .. } => Some(note.clone()),
+                _ => None,
+            })
+            .collect();
         Ok(Run {
             dir: dir.to_path_buf(),
             meta,
@@ -347,6 +386,8 @@ impl Run {
             asked,
             flood_authors,
             mallory,
+            vouchers,
+            noted,
         })
     }
 
@@ -431,6 +472,47 @@ impl Run {
             .is_some_and(|&x| self.nodes[x].role.founding())
     }
 
+    /// Whether `x`'s owner was a recognized member at `at_ms`, as far as
+    /// a run's files say: a founding member, or one the register holds
+    /// vouchers for from two issuers, each valid then. (A node walks each
+    /// issuer's own standing too; the files don't hold that walk.)
+    fn member_at(&self, x: usize, at_ms: i64) -> bool {
+        let n = &self.nodes[x];
+        if n.role.founding() {
+            return true;
+        }
+        let issuers: BTreeSet<&str> = self
+            .vouchers
+            .get(&n.identity)
+            .into_iter()
+            .flatten()
+            .filter(|(issuer, published)| *issuer != n.identity && valid_at(*published, at_ms))
+            .map(|(issuer, _)| issuer.as_str())
+            .collect();
+        issuers.len() >= MIN_ISSUERS
+    }
+
+    /// The subscribers who could have witnessed placement `p`, whatever
+    /// receipts came of it (ADR 0049, 6.1): a recognized member at the
+    /// placement's date, neither its author nor its sponsor, whose node
+    /// took the placement within 24 hours of that date and was there and
+    /// reachable when it did. Not read: whether her node had read its
+    /// peers' lists to their end then (`NOT_JUDGED`).
+    fn could_witness(&self, ev: &Events, p: &Rec) -> Vec<usize> {
+        let made = p.published_ms;
+        (0..self.nodes.len())
+            .filter(|&x| {
+                let n = &self.nodes[x];
+                n.identity != p.author
+                    && Some(&n.identity) != p.subject.as_ref()
+                    && self.member_at(x, made)
+                    && self.held_at(ev, x, p).is_some_and(|at| {
+                        at <= made + WITNESS_WITHIN_MS && self.there(x, &p.community, at, at)
+                    })
+            })
+            .collect()
+    }
+
     /// The identity of each Writer who resigned, and when.
     fn resigned(&self) -> HashMap<&str, i64> {
         self.did
@@ -500,6 +582,9 @@ struct Events {
     /// People vouched for, as the issuers' nodes logged it: the first
     /// time each.
     vouched: HashMap<String, i64>,
+    /// When each node first held each file whole, by its hash: fetched,
+    /// or found there already when it set out to fetch it.
+    file_held: Vec<HashMap<String, i64>>,
     bad_lines: usize,
     /// World C: work noted and days credited, each judged for whether
     /// it's the flood's; and how many items of work came from Mallory's
@@ -541,11 +626,13 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         let mut arrived: HashMap<u32, i64> = HashMap::new();
         let mut offered: HashMap<u32, i64> = HashMap::new();
         let mut reason: HashMap<u32, String> = HashMap::new();
+        let mut file_held: HashMap<String, i64> = HashMap::new();
         if !path.exists() {
             whole.fail(|| format!("{} has no event log", run.name(x)));
             ev.arrived.push(arrived);
             ev.offered.push(offered);
             ev.reason.push(reason);
+            ev.file_held.push(file_held);
             continue;
         }
         let stream = check_stream(&path)?;
@@ -743,6 +830,15 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     let first = ev.vouched.entry(subject.to_string()).or_insert(at_ms);
                     *first = (*first).min(at_ms);
                 }
+                StandingEvent::FileAsked {
+                    blob,
+                    held_before: true,
+                    at_ms,
+                    ..
+                }
+                | StandingEvent::FileDone { blob, at_ms, .. } => {
+                    file_held.entry(blob.to_string()).or_insert(at_ms);
+                }
                 StandingEvent::Round {
                     began_ms, pulls, ..
                 } => {
@@ -816,6 +912,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         ev.arrived.push(arrived);
         ev.offered.push(offered);
         ev.reason.push(reason);
+        ev.file_held.push(file_held);
     }
     Ok(ev)
 }
@@ -985,6 +1082,8 @@ struct DayCost {
     stored: u64,
     passed_by: u64,
     failed: u64,
+    /// What the nodes' pulls received, in the bytes of the answers.
+    received: PullReceived,
     db: Vec<f64>,
     home: Vec<f64>,
     records: Vec<f64>,
@@ -1197,6 +1296,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             cost.stored += line.pulled.stored;
             cost.passed_by += line.pulled.passed_by;
             cost.failed += line.pulled.failed;
+            cost.received.add(&line.received);
             if line.rounds > 0 {
                 rounds_failed.push(line.pulled.failed as f64 / line.rounds as f64);
             }
@@ -1664,8 +1764,14 @@ enum Class {
     Placement,
     Withdrawal,
     Receipt,
-    /// One of stage 4.6's records: world D's, and its control's notes.
+    /// A note the harness had a member write for a comparison: world
+    /// D's control, whose members write one each where the other run's
+    /// write replies.
     Note,
+    /// Stage 4.6's own record: a post's announcement, which names its
+    /// file. World D's and its control's, as the other world writes
+    /// them.
+    Announcement,
 }
 
 impl Class {
@@ -1680,8 +1786,21 @@ impl Class {
             Class::Placement => "a placement",
             Class::Withdrawal => "a withdrawal",
             Class::Receipt => "a receipt",
-            Class::Note => "a note (stage 4.6's record)",
+            Class::Note => "a comparison note (the control's)",
+            Class::Announcement => "a file's announcement (stage 4.6's)",
         }
+    }
+
+    /// Its delivery mark's name, after `delivery_`.
+    fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Class::Reaction => "reaction",
+            Class::NewcomerText => "newcomer_text",
+            Class::MemberReply => "member_reply",
+            Class::Delete => "delete_hour",
+            Class::Closure => "closure",
+            _ => return None,
+        })
     }
 
     fn reply(self) -> bool {
@@ -1713,6 +1832,11 @@ struct Spread {
     nobody: [u64; 3],
     /// Nodes that said they had no room, left out of who could hold it.
     no_room: u64,
+    /// The same shares over everyone the record was for: the
+    /// subscribers there when it was signed, those that said they had
+    /// no room for it among them.
+    judged_all: [u64; 3],
+    share_all: [f64; 3],
 }
 
 /// One record's getting round.
@@ -1729,6 +1853,15 @@ impl Spread {
     fn add(&mut self, s: &Sample) {
         self.records += 1;
         self.no_room += s.no_room;
+        let all = s.could + s.no_room as usize;
+        if all > 0 {
+            for (w, reached) in s.reached.iter().enumerate() {
+                if let Some(reached) = reached {
+                    self.judged_all[w] += 1;
+                    self.share_all[w] += *reached as f64 / all as f64;
+                }
+            }
+        }
         if s.could == 0 {
             return;
         }
@@ -1757,9 +1890,14 @@ struct Causes {
 struct Round {
     by_class: BTreeMap<Class, Spread>,
     by_bucket: [Spread; 4],
-    /// The same for stage 4.6's records: world D's and its control's.
+    /// The same for the comparison notes of world D's control.
     notes_by_bucket: [Spread; 4],
     marks: BTreeMap<Class, Tally>,
+    /// Each marked class over all the subscribers there, those without
+    /// room for the record among them: the records judged, and those
+    /// that reached 95% of them within the hour. Reported beside the
+    /// marks, which leave those nodes out.
+    all_there: BTreeMap<Class, (u64, u64)>,
     delete_day: Tally,
     causes: Causes,
     /// Deletes of records from before a copy began: not judged.
@@ -1779,7 +1917,8 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             "placement" => Class::Placement,
             "placement_withdrawal" => Class::Withdrawal,
             "receipt" => Class::Receipt,
-            "fixture_note" => Class::Note,
+            "fixture_note" if run.noted.contains(&r.id) => Class::Note,
+            "fixture_note" => Class::Announcement,
             _ => continue,
         };
         let Some(author) = run.author(r) else {
@@ -1836,15 +1975,26 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             out.notes_by_bucket[bucket(lists)].add(&sample);
         }
         // The delivery marks: 95% within the hour.
-        if !class.marked() || could.is_empty() {
+        if !class.marked() {
+            continue;
+        }
+        let judged = made + HOUR_MS <= run.end_ms && !bad_days.contains(&run.day_of(made));
+        let reached = times.partition_point(|&t| t <= HOUR_MS);
+        // Beside each mark: the same over everyone it was for.
+        let all = could.len() + no_room.len();
+        if judged && all > 0 {
+            let over_all = out.all_there.entry(class).or_default();
+            over_all.0 += 1;
+            over_all.1 += u64::from(reached >= ((SHARE * all as f64).ceil() as usize).max(1));
+        }
+        if could.is_empty() {
             continue;
         }
         let tally = out.marks.entry(class).or_default();
-        if made + HOUR_MS > run.end_ms || bad_days.contains(&run.day_of(made)) {
+        if !judged {
             tally.inconclusive += 1;
             continue;
         }
-        let reached = times.partition_point(|&t| t <= HOUR_MS);
         tally.check(reached >= need(SHARE), || {
             format!(
                 "{} by {} at {} ({}): on {} of {} within the hour",
@@ -1909,8 +2059,16 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
 #[derive(Default)]
 struct Placed {
     delivery: Tally,
-    /// Placements with fewer than two eligible witnesses in the run.
+    /// Placements that fewer than two eligible witnesses could have
+    /// confirmed: unconfirmed by the rule, and not a miss.
     few_witnesses: Vec<String>,
+    /// Placements two eligible witnesses could have confirmed that
+    /// fewer than two signed a receipt for in time: judged, and missed
+    /// unless their author took them back first.
+    unwitnessed: u64,
+    /// Of those, the ones their author withdrew, or whose post she
+    /// deleted, within the 24 hours: not judged.
+    taken_back: u64,
     /// Hours from the owner's request to the signature, and from the
     /// signature to half the nodes holding two eligible receipts.
     to_sign: Vec<f64>,
@@ -1955,16 +2113,44 @@ fn placed(run: &Run, ev: &Events, days: &Days, bad_days: &BTreeSet<i64>) -> Plac
             continue;
         }
         let witnesses = run.witnesses(p, receipts.iter().copied());
-        if witnesses.len() < 2 {
+        // Who could have confirmed it is judged apart from what was
+        // signed: the members whose nodes took it in time, with those
+        // who did sign. Two of them who signed nothing are a miss, not
+        // something left out.
+        let took = run.could_witness(ev, p);
+        let mut able: BTreeSet<&str> = witnesses.keys().map(String::as_str).collect();
+        able.extend(took.iter().map(|&x| run.nodes[x].identity.as_str()));
+        if able.len() < 2 {
             out.few_witnesses.push(format!(
-                "{} by {} at {}: {} eligible witnesses",
+                "{} by {} at {}: the nodes of {} members other than its author and its sponsor took it within 24 hours, and {} signed an eligible receipt",
                 Run::short(&p.id),
                 run.name(author),
                 run.when(made),
+                took.len(),
                 witnesses.len()
             ));
             out.delivery.inconclusive += 1;
             continue;
+        }
+        if witnesses.len() < 2 {
+            out.unwitnessed += 1;
+            // Her own doing ends it: a placement withdrawn, or one whose
+            // post is deleted, is nothing a member's node signs for.
+            let until = made + WITNESS_WITHIN_MS;
+            let withdrawn = run.recs.iter().any(|r| {
+                r.kind == "placement_withdrawal"
+                    && r.names.as_ref() == Some(&p.id)
+                    && r.published_ms <= until
+            });
+            let deleted = run.did.iter().any(|d| {
+                matches!(d, Did::DeletedPost { post, at_ms, .. }
+                    if Some(post) == p.names.as_ref() && *at_ms <= until)
+            });
+            if withdrawn || deleted {
+                out.taken_back += 1;
+                out.delivery.inconclusive += 1;
+                continue;
+            }
         }
         let could: Vec<usize> = (0..run.nodes.len())
             .filter(|&x| run.there(x, &p.community, made, made))
@@ -2007,10 +2193,16 @@ fn placed(run: &Run, ev: &Events, days: &Days, bad_days: &BTreeSet<i64>) -> Plac
         let need = ((SHARE * could.len() as f64).ceil() as usize).max(1);
         out.delivery.check(within >= need, || {
             format!(
-                "placement {} by {} at {}: with two receipts on {} of {} nodes within 24 hours",
+                "placement {} by {} at {}: {} eligible witnesses could confirm it ({}) and {} signed a receipt in time; with two receipts on {} of {} nodes within 24 hours",
                 Run::short(&p.id),
                 run.name(author),
                 run.when(made),
+                able.len(),
+                took.iter()
+                    .map(|&x| run.name(x))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                witnesses.len(),
                 within,
                 could.len()
             )
@@ -2019,10 +2211,177 @@ fn placed(run: &Run, ev: &Events, days: &Days, bad_days: &BTreeSet<i64>) -> Plac
     out
 }
 
-/// Words need standing, read from every reply's basis; and the days from
-/// subscribing to the first voucher, with how many newcomers never got
-/// one, of how many.
-fn words(run: &Run) -> (Tally, Vec<f64>, usize, usize) {
+/// Stage 4.6's mark for the files of the posts a world of threads
+/// places: each held by 95% of the subscribers within 6 hours.
+#[derive(Default)]
+struct Files {
+    delivery: Tally,
+    /// Posts with a file that were placed in the run.
+    placed: u64,
+    /// Hours from the placement to 95% of the subscribers holding the
+    /// file, for those that got there.
+    to_most: Vec<f64>,
+    /// Not judged: the placement never had two eligible receipts in
+    /// time, and its author withdrew it or deleted the post within the
+    /// 6 hours.
+    unconfirmed: u64,
+    taken_back: u64,
+}
+
+fn files(run: &Run, ev: &Events, bad_days: &BTreeSet<i64>) -> Files {
+    let mut out = Files::default();
+    let receipts: Vec<u32> = run
+        .recs
+        .iter()
+        .filter(|r| r.kind == "receipt")
+        .map(|r| r.n)
+        .collect();
+    for d in &run.did {
+        let Did::Wrote {
+            node, post, blobs, ..
+        } = d
+        else {
+            continue;
+        };
+        if blobs.is_empty() {
+            continue;
+        }
+        // Its first placement: the file is the community's from then.
+        let placement = run
+            .recs
+            .iter()
+            .filter(|r| r.kind == "placement" && r.names.as_ref() == Some(post))
+            .min_by_key(|r| r.published_ms);
+        let (Some(p), Some(&author)) = (placement, run.by_name.get(node)) else {
+            continue;
+        };
+        let made = p.published_ms;
+        if made < run.start_ms || made >= run.end_ms {
+            continue;
+        }
+        out.placed += 1;
+        let until = made + FILE_WITHIN_MS;
+        if until > run.end_ms || bad_days.contains(&run.day_of(made)) {
+            out.delivery.inconclusive += 1;
+            continue;
+        }
+        let withdrawn = run.recs.iter().any(|r| {
+            r.kind == "placement_withdrawal"
+                && r.names.as_ref() == Some(&p.id)
+                && r.published_ms <= until
+        });
+        let deleted = run.did.iter().any(|d| {
+            matches!(d, Did::DeletedPost { post: gone, at_ms, .. }
+                if gone == post && *at_ms <= until)
+        });
+        if withdrawn || deleted {
+            out.taken_back += 1;
+            out.delivery.inconclusive += 1;
+            continue;
+        }
+        if run.witnesses(p, receipts.iter().copied()).len() < 2 {
+            out.unconfirmed += 1;
+            out.delivery.inconclusive += 1;
+            continue;
+        }
+        let there: Vec<usize> = (0..run.nodes.len())
+            .filter(|&x| x != author && run.there(x, &p.community, made, made))
+            .collect();
+        if there.is_empty() {
+            continue;
+        }
+        // A node holds the post's files once it holds the last of them.
+        let mut times: Vec<i64> = there
+            .iter()
+            .filter_map(|&x| {
+                blobs
+                    .iter()
+                    .map(|blob| ev.file_held[x].get(blob).copied())
+                    .collect::<Option<Vec<i64>>>()
+                    .and_then(|at| at.into_iter().max())
+            })
+            .map(|at| (at - made).max(0))
+            .collect();
+        times.sort_unstable();
+        let need = ((SHARE * there.len() as f64).ceil() as usize).max(1);
+        if let Some(&t) = times.get(need - 1) {
+            out.to_most.push(t as f64 / HOUR_MS as f64);
+        }
+        let within = times.partition_point(|&t| t <= FILE_WITHIN_MS);
+        out.delivery.check(within >= need, || {
+            let lacking: Vec<&str> = there
+                .iter()
+                .filter(|&&x| {
+                    blobs.iter().any(|blob| {
+                        ev.file_held[x]
+                            .get(blob)
+                            .is_none_or(|&at| at > made + FILE_WITHIN_MS)
+                    })
+                })
+                .map(|&x| run.name(x))
+                .collect();
+            format!(
+                "the file of post {} by {}, placed at {}: on {} of {} nodes within 6 hours (not on {})",
+                Run::short(post),
+                run.name(author),
+                run.when(made),
+                within,
+                there.len(),
+                lacking.join(", ")
+            )
+        });
+    }
+    out
+}
+
+/// A community's newcomers and their first vouchers.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct FirstVouchers {
+    newcomers: usize,
+    /// The days from subscribing to her first voucher, for each newcomer
+    /// who got one, in order.
+    days: Vec<f64>,
+    /// The days each newcomer no voucher names had been there at the
+    /// run's end, in order: she never qualified to write in words.
+    never: Vec<f64>,
+}
+
+/// Each community's newcomers and their first vouchers, by its name: a
+/// community with subscribers and no newcomer among them has a line too.
+fn first_vouchers(
+    nodes: &[NodeInfo],
+    recs: &[Rec],
+    end_ms: i64,
+) -> BTreeMap<String, FirstVouchers> {
+    let mut first: HashMap<&str, i64> = HashMap::new();
+    for v in recs.iter().filter(|r| r.kind == "membership_voucher") {
+        if let Some(subject) = &v.subject {
+            let at = first.entry(subject.as_str()).or_insert(v.published_ms);
+            *at = (*at).min(v.published_ms);
+        }
+    }
+    let mut by: BTreeMap<String, FirstVouchers> = BTreeMap::new();
+    for n in nodes.iter().filter(|n| n.role != Role::Visitor) {
+        let c = by.entry(n.community.clone()).or_default();
+        if n.role != Role::Newcomer {
+            continue;
+        }
+        c.newcomers += 1;
+        let days = |to_ms: i64| (to_ms - n.joined_ms).max(0) as f64 / DAY_MS as f64;
+        match first.get(n.identity.as_str()) {
+            Some(&at) => c.days.push(days(at)),
+            None => c.never.push(days(end_ms)),
+        }
+    }
+    for c in by.values_mut() {
+        c.days.sort_by(f64::total_cmp);
+        c.never.sort_by(f64::total_cmp);
+    }
+    by
+}
+
+/// Words need standing, read from every reply's basis.
+fn words(run: &Run) -> Tally {
     let mut tally = Tally::default();
     let wrote: HashMap<&str, bool> = run
         .did
@@ -2070,27 +2429,7 @@ fn words(run: &Run) -> (Tally, Vec<f64>, usize, usize) {
             });
         }
     }
-    let mut first: HashMap<&str, i64> = HashMap::new();
-    for v in run.recs.iter().filter(|r| r.kind == "membership_voucher") {
-        if let Some(subject) = &v.subject {
-            let at = first.entry(subject.as_str()).or_insert(v.published_ms);
-            *at = (*at).min(v.published_ms);
-        }
-    }
-    let newcomers: Vec<&NodeInfo> = run
-        .nodes
-        .iter()
-        .filter(|n| n.role == Role::Newcomer)
-        .collect();
-    let mut days: Vec<f64> = newcomers
-        .iter()
-        .filter_map(|n| {
-            Some((first.get(n.identity.as_str())? - n.joined_ms).max(0) as f64 / DAY_MS as f64)
-        })
-        .collect();
-    days.sort_by(f64::total_cmp);
-    let never = newcomers.len() - days.len();
-    (tally, days, never, newcomers.len())
+    tally
 }
 
 /// Looks through every subscriber's home, and every subscriber's event
@@ -2216,10 +2555,13 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         .collect();
     let mut round = get_round(&run, &ev, &hours, &bad_days);
     let placed = placed(&run, &ev, &days, &bad_days);
-    let (words, voucher_days, never_vouched, newcomers) = words(&run);
+    let files = files(&run, &ev, &bad_days);
+    let words = words(&run);
+    let first_vouchers = first_vouchers(&run.nodes, &run.recs, run.end_ms);
 
     // What went, by the rows.
     let mut room = Tally::default();
+    let mut files_room = Tally::default();
     let mut closed_let_go = Tally::default();
     let mut gone_table: BTreeMap<(String, &str), (u64, u64)> = BTreeMap::new();
     for (x, row) in &gone.rows {
@@ -2233,6 +2575,20 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         let cell = gone_table.entry((what, why_word(row.why))).or_default();
         cell.0 += row.count.max(1);
         cell.1 += row.bytes;
+        // Past their tenth the newcomers' replies take room from each
+        // other alone: no copy of a file goes for one, as no member's
+        // reply does.
+        if row.kind == "copy" {
+            files_room.check(row.why != GoneWhy::NewcomersPast, || {
+                format!(
+                    "{} let {} copies of files go ({} bytes) at {} for a newcomer's reply past the newcomers' tenth",
+                    run.name(*x),
+                    row.count.max(1),
+                    row.bytes,
+                    run.when(row.at_ms)
+                )
+            });
+        }
         if row.kind != "reply" {
             continue;
         }
@@ -2371,6 +2727,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let Placed {
         delivery: confirmed_in_time,
         few_witnesses,
+        unwitnessed,
+        taken_back,
         to_sign,
         to_confirm,
         unsaid,
@@ -2515,6 +2873,13 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "No member's reply is let go for a newcomer's reply once the newcomers' replies fill their tenth of discussion's half.",
             "Inside that tenth a newcomer's reply takes room as a member's does (ADR 0049, 6.0d), and so does any reply while it waits for what it names: those are in the table of what left.",
         ),
+        files_room.mark(
+            "files_not_let_go_for_newcomers",
+            4,
+            Sort::Integrity,
+            "No copy of a file is let go for a newcomer's reply once the newcomers' replies fill their tenth of discussion's half.",
+            "Judged on every row of copies a node let go for discussion's room. Copies that went for a member's reply, for the owner's own, or for a newcomer's inside the tenth are in the table of what left. The other half of the rule, that the newcomers are sure of their tenth and take it back from members' replies that borrowed it, isn't judged from a run's files: a node test holds it (`NOT_JUDGED`).",
+        ),
         behind.mark(
             "never_behind",
             5,
@@ -2552,9 +2917,9 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "delivery_confirmed",
             6,
             Sort::Delivery,
-            "A placement with two eligible witnesses is confirmed on 95% of the nodes within 24 hours.",
+            "A placement two eligible witnesses could confirm is confirmed on 95% of the nodes within 24 hours.",
             format!(
-                "Not judged: placements of the last 24 hours, and {} with fewer than two eligible witnesses in the run.",
+                "Judged on who could have witnessed it, not on the receipts signed: two members other than its author and its sponsor whose nodes took the placement within 24 hours of its date (or who signed an eligible receipt). {unwitnessed} such placements had fewer than two eligible receipts: each is a miss, but {taken_back} their author withdrew, or deleted the post of, within those 24 hours. Not judged: those, placements of the last 24 hours, and {} that fewer than two such members' nodes took in time.",
                 few_witnesses.len()
             ),
         ),
@@ -2633,6 +2998,16 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "No subscriber's node pauses its community.",
             "Judged at each day's end for each node.",
         ),
+        files.delivery.mark(
+            "delivery_file",
+            4,
+            Sort::Delivery,
+            "A placed post's file is held by 95% of the subscribers within 6 hours.",
+            format!(
+                "Stage 4.6's mark, read from each node's log of the files it fetched: from the placement's signed date, among the subscribers there then, its author's node aside. Not judged: posts placed in the run's last 6 hours or on a day the machine didn't keep up, {} whose placement never had two eligible receipts in time (the placements' mark has those), and {} their author withdrew or deleted within the 6 hours.",
+                files.unconfirmed, files.taken_back
+            ),
+        ),
         pulls.mark(
             "pulls_bounded",
             4,
@@ -2697,6 +3072,18 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("behind_no_room_hours".into(), behind_full);
     count("confirmed_kept_without_two".into(), confirmed_kept);
     count("placements_no_longer_held".into(), placements_unheld);
+    for (community, v) in &first_vouchers {
+        let c = community.to_lowercase();
+        count(format!("newcomers_{c}"), v.newcomers as u64);
+        count(format!("first_voucher_{c}"), v.days.len() as u64);
+        count(format!("never_vouched_{c}"), v.never.len() as u64);
+    }
+    count(
+        "placements_few_witnesses".into(),
+        few_witnesses.len() as u64,
+    );
+    count("placements_unwitnessed".into(), unwitnessed);
+    count("placements_unwitnessed_taken_back".into(), taken_back);
     // A reply a node let go, fetched again and let go again.
     let mut went: HashMap<(usize, &str), u64> = HashMap::new();
     for (x, row) in &gone.rows {
@@ -2735,6 +3122,39 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         "mallory_sent".into(),
         run.asked.iter().map(|a| a.sent as u64).sum(),
     );
+    for (class, (judged, reached)) in &round.all_there {
+        if let Some(key) = class.key() {
+            count(format!("all_there_judged_{key}"), *judged);
+            count(format!("all_there_reached_{key}"), *reached);
+        }
+    }
+    let records_of = |class: Class| round.by_class.get(&class).map_or(0, |sp| sp.records);
+    count("comparison_notes".into(), records_of(Class::Note));
+    count("file_announcements".into(), records_of(Class::Announcement));
+    count(
+        "no_room_left_out".into(),
+        round.by_class.values().map(|sp| sp.no_room).sum(),
+    );
+    count("files_placed".into(), files.placed);
+    count("files_unconfirmed".into(), files.unconfirmed);
+    count("files_taken_back".into(), files.taken_back);
+    let mut received = PullReceived::default();
+    for c in &costs {
+        received.add(&c.received);
+    }
+    for (name, n) in [
+        ("discussion_lists", received.discussion_lists),
+        ("discussion_list_bytes", received.discussion_list_bytes),
+        ("other_list_bytes", received.other_list_bytes),
+        ("path_bytes", received.path_bytes),
+        ("thread_bytes", received.thread_bytes),
+        ("get_bytes", received.get_bytes),
+        ("records", received.records),
+        ("replies", received.replies),
+        ("reply_bytes", received.reply_bytes),
+    ] {
+        count(format!("received_{name}"), n);
+    }
     count("horizon_on".into(), days_horizon.0);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
@@ -2755,9 +3175,9 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         few_witnesses: &few_witnesses,
         to_sign: &to_sign,
         to_confirm: &to_confirm,
-        voucher_days: &voucher_days,
-        never_vouched,
-        newcomers,
+        first_vouchers: &first_vouchers,
+        files_placed: files.placed,
+        files_to_most: &files.to_most,
         costs: &costs,
         hours: &hours,
         bad_days: &bad_days,
@@ -2811,9 +3231,9 @@ struct Report<'a> {
     few_witnesses: &'a [String],
     to_sign: &'a [f64],
     to_confirm: &'a [f64],
-    voucher_days: &'a [f64],
-    never_vouched: usize,
-    newcomers: usize,
+    first_vouchers: &'a BTreeMap<String, FirstVouchers>,
+    files_placed: u64,
+    files_to_most: &'a [f64],
     costs: &'a [DayCost],
     hours: &'a Hours,
     bad_days: &'a BTreeSet<i64>,
@@ -2953,7 +3373,7 @@ impl Report<'_> {
         if !self.few_witnesses.is_empty() {
             writeln!(
                 o,
-                "Placements with fewer than two eligible witnesses, which stay unconfirmed by the rule and aren't a miss:"
+                "Placements that fewer than two eligible witnesses could have confirmed, which stay unconfirmed by the rule and aren't a miss:"
             )?;
             writeln!(o)?;
             for p in self.few_witnesses.iter().take(20) {
@@ -2966,23 +3386,26 @@ impl Report<'_> {
         writeln!(o)?;
         writeln!(
             o,
-            "For each record, among the subscribers who were there when it was signed, its author's node aside and those that said they had no room for it left out. A delete is for the nodes that held what it deletes."
+            "For each record, among the subscribers who were there when it was signed, its author's node aside. A delete is for the nodes that held what it deletes. Two shares are given. The first, which the marks are judged on, is of the nodes that could hold the record: those that said they had no room for it are left out. The second is of all of them, everyone the record was for, with those nodes counted as not reached."
         )?;
         writeln!(o)?;
-        let head = "Records | Minutes to half (median) | Minutes to 95% (median) | Share after 1 h | 6 h | 24 h | Reached nobody in 1 h | No room |";
+        let head = "Records | Minutes to half (median) | Minutes to 95% (median) | Share after 1 h | 6 h | 24 h | Reached nobody in 1 h | No room | Of all there, after 1 h | 6 h | 24 h |";
+        let rule = "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|";
         writeln!(o, "| | {head}")?;
-        writeln!(o, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+        writeln!(o, "{rule}")?;
         let line = |o: &mut String, name: &str, sp: &Spread| -> std::fmt::Result {
-            let share = |w: usize| {
-                if sp.judged[w] == 0 {
+            let of = |sum: f64, judged: u64| {
+                if judged == 0 {
                     "–".to_string()
                 } else {
-                    format!("{:.1}%", 100.0 * sp.share[w] / sp.judged[w] as f64)
+                    format!("{:.1}%", 100.0 * sum / judged as f64)
                 }
             };
+            let share = |w: usize| of(sp.share[w], sp.judged[w]);
+            let all = |w: usize| of(sp.share_all[w], sp.judged_all[w]);
             writeln!(
                 o,
-                "| {name} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 sp.records,
                 show(mid(&sp.to_half).0),
                 show(mid(&sp.to_most).0),
@@ -2991,19 +3414,47 @@ impl Report<'_> {
                 share(2),
                 sp.nobody[0],
                 sp.no_room,
+                all(0),
+                all(1),
+                all(2),
             )
         };
         for (class, sp) in &round.by_class {
             line(&mut o, class.word(), sp)?;
         }
         writeln!(o)?;
+        if !round.all_there.is_empty() {
+            writeln!(
+                o,
+                "**The marked records over all the subscribers there.** Each mark above is judged over the nodes that could hold the record. The same records over everyone they were for, the nodes without room for them counted as not reached:"
+            )?;
+            writeln!(o)?;
+            writeln!(
+                o,
+                "| | Judged by its mark | Reached 95% of those that could hold it within the hour | Judged over all there | Reached 95% of all there within the hour |"
+            )?;
+            writeln!(o, "|---|---:|---:|---:|---:|")?;
+            for (class, (judged, reached)) in &round.all_there {
+                let mark = class
+                    .key()
+                    .and_then(|key| marks.iter().find(|m| m.key == format!("delivery_{key}")));
+                writeln!(
+                    o,
+                    "| {} | {} | {} | {judged} | {reached} |",
+                    class.word(),
+                    mark.map_or(0, |m| m.judged),
+                    mark.map_or(0, |m| m.judged - m.failed),
+                )?;
+            }
+            writeln!(o)?;
+        }
         writeln!(
             o,
             "**Replies and reactions, by how many other nodes listed their author's node** when they were signed (the known problem of peer retention: a record leaves a node only when a node that lists it pulls):"
         )?;
         writeln!(o)?;
         writeln!(o, "| Author's node | {head}")?;
-        writeln!(o, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+        writeln!(o, "{rule}")?;
         for (b, sp) in round.by_bucket.iter().enumerate() {
             line(&mut o, BUCKETS[b], sp)?;
         }
@@ -3011,11 +3462,11 @@ impl Report<'_> {
         if round.by_class.contains_key(&Class::Note) {
             writeln!(
                 o,
-                "**Notes, stage 4.6's records, by the same** (world D and its control: what the lists do to a record with no stage 6 in it):"
+                "**The control's comparison notes, by the same** (one text note a member, a record with no stage 6 in it: what the lists do to it, to read the other run's replies beside). Stage 4.6's own announcements of its posts' files are a row of their own in the table above, in both runs, and aren't among these:"
             )?;
             writeln!(o)?;
             writeln!(o, "| Author's node | {head}")?;
-            writeln!(o, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+            writeln!(o, "{rule}")?;
             for (b, sp) in round.notes_by_bucket.iter().enumerate() {
                 line(&mut o, BUCKETS[b], sp)?;
             }
@@ -3049,6 +3500,22 @@ impl Report<'_> {
             for (why, times) in &c.reasons {
                 writeln!(o, "| Not taken: {why} | {times} |")?;
             }
+            writeln!(o)?;
+        }
+        if self.files_placed > 0 {
+            let file = marks.iter().find(|m| m.key == "delivery_file");
+            let (m, _, most) = mid(self.files_to_most);
+            writeln!(
+                o,
+                "**Files of placed posts** (stage 4.6's mark, 95% of the subscribers within 6 hours of the placement): {} posts with a file were placed, {} judged, {} missed, {} not judged. Hours from the placement to 95% of the subscribers holding the file: {} at the median, {} at the most ({} files got there).",
+                self.files_placed,
+                file.map_or(0, |m| m.judged),
+                file.map_or(0, |m| m.failed),
+                file.map_or(0, |m| m.inconclusive),
+                show(m),
+                show(most),
+                self.files_to_most.len(),
+            )?;
             writeln!(o)?;
         }
         let lists: Vec<f64> = {
@@ -3147,16 +3614,37 @@ impl Report<'_> {
             show(mid(self.to_confirm).2),
         )?;
         writeln!(o)?;
-        let (m, p90, most) = mid(self.voucher_days);
         writeln!(
             o,
-            "Of {} newcomers, {} got a voucher: {} days after subscribing at the median, {} at the 90th percentile, {} at the most. {} never did. The nodes' own logs show {} people vouched for.",
-            self.newcomers,
-            self.voucher_days.len(),
-            show(m),
-            show(p90),
-            show(most),
-            self.never_vouched,
+            "A newcomer's first voucher, each community by itself. Days are from subscribing. Never: no voucher names her by the run's end, so she never qualified to write in words; the days are how long she had been there by then."
+        )?;
+        writeln!(o)?;
+        writeln!(
+            o,
+            "| Community | Newcomers | Got a first voucher | Days to it: median | 90th percentile | Most | Never got one | Days there, least to most |"
+        )?;
+        writeln!(o, "|---|---:|---:|---:|---:|---:|---:|---|")?;
+        for (community, v) in self.first_vouchers {
+            let (m, p90, most) = mid(&v.days);
+            writeln!(
+                o,
+                "| {community} | {} | {} | {} | {} | {} | {} | {} |",
+                v.newcomers,
+                v.days.len(),
+                show(m),
+                show(p90),
+                show(most),
+                v.never.len(),
+                match (v.never.first(), v.never.last()) {
+                    (Some(least), Some(most)) => format!("{least:.1} to {most:.1}"),
+                    _ => "–".to_string(),
+                },
+            )?;
+        }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "The nodes' own logs show {} people vouched for.",
             self.ev.vouched.len(),
         )?;
         writeln!(o)?;
@@ -3301,6 +3789,57 @@ impl Report<'_> {
             )?;
         }
         writeln!(o)?;
+        writeln!(
+            o,
+            "What the nodes' pulls received, in the bytes of their peers' answers, summed over the nodes. A list is read every round whether or not anything is new. An answer with records carries whatever a round asked for, of every kind, and the posts that come beside placements; the replies among them are counted by their records as signed."
+        )?;
+        writeln!(o)?;
+        writeln!(
+            o,
+            "| Day | Discussion's lists, pages | KiB | Other lists, pages | KiB | Paths, pages | KiB | Opened threads, KiB | Answers with records | KiB | Records in them | Replies among them | The replies, KiB | List and path bytes for each reply |"
+        )?;
+        writeln!(
+            o,
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        )?;
+        let kib = |bytes: u64| format!("{:.1}", bytes as f64 / 1024.0);
+        let for_each = |r: &PullReceived| {
+            (r.discussion_list_bytes + r.path_bytes)
+                .checked_div(r.replies)
+                .map_or("–".to_string(), |b| b.to_string())
+        };
+        let mut all = PullReceived::default();
+        for c in costs.iter() {
+            all.add(&c.received);
+        }
+        for c in &shown {
+            let r = &c.received;
+            writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                c.day,
+                r.discussion_lists,
+                kib(r.discussion_list_bytes),
+                r.other_lists,
+                kib(r.other_list_bytes),
+                r.paths,
+                kib(r.path_bytes),
+                kib(r.thread_bytes),
+                r.gets,
+                kib(r.get_bytes),
+                r.records,
+                r.replies,
+                kib(r.reply_bytes),
+                for_each(r),
+            )?;
+        }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "Over the run: {} bytes of discussion's lists and paths for each reply a node received, beside the reply's own record. That is the lists' whole cost spread over the replies that came, not what one more reply adds: a round with nothing new reads its lists too.",
+            for_each(&all),
+        )?;
+        writeln!(o)?;
         let bytes = |pick: fn(&Rec) -> bool| -> Vec<f64> {
             run.recs
                 .iter()
@@ -3343,5 +3882,108 @@ impl Report<'_> {
             writeln!(o, "- {line}")?;
         }
         Ok(o)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, community: &str, role: Role, joined_day: i64) -> NodeInfo {
+        NodeInfo {
+            name: name.into(),
+            community: community.into(),
+            identity: name.to_lowercase(),
+            media: format!("{name}-media"),
+            endpoints: Vec::new(),
+            role,
+            joined_ms: joined_day * DAY_MS,
+        }
+    }
+
+    fn voucher(n: u32, by: &str, subject: &str, day: i64) -> Rec {
+        Rec {
+            n,
+            id: format!("v{n}"),
+            kind: "membership_voucher".into(),
+            author: by.into(),
+            subject: Some(subject.into()),
+            published_ms: day * DAY_MS,
+            ..Rec::default()
+        }
+    }
+
+    /// Philosophy's newcomers and Film's are counted apart: each one's
+    /// days to her first voucher in her own community, and those no
+    /// voucher names with how long they had been there.
+    #[test]
+    fn first_vouchers_are_each_communitys_own() {
+        let nodes = [
+            node("Alice", "Philosophy", Role::Founder, 0),
+            node("Jimmy", "Philosophy", Role::Newcomer, 1),
+            node("Sam", "Philosophy", Role::Newcomer, 2),
+            node("Kim", "Film", Role::Member, 0),
+            node("Gail", "Film", Role::Newcomer, 3),
+            node("Faye", "Film", Role::Newcomer, 4),
+            node("Ken", "Film", Role::Newcomer, 8),
+            node("Lee", "", Role::Visitor, 0),
+        ];
+        let recs = [
+            // Jimmy's second voucher is no first one.
+            voucher(0, "alice", "jimmy", 5),
+            voucher(1, "kim", "jimmy", 3),
+            voucher(2, "kim", "gail", 10),
+        ];
+        let by = first_vouchers(&nodes, &recs, 10 * DAY_MS);
+        assert_eq!(
+            by.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Film", "Philosophy"],
+            "a visitor is in no community"
+        );
+        assert_eq!(
+            by["Philosophy"],
+            FirstVouchers {
+                newcomers: 2,
+                days: vec![2.0],
+                never: vec![8.0],
+            }
+        );
+        assert_eq!(
+            by["Film"],
+            FirstVouchers {
+                newcomers: 3,
+                days: vec![7.0],
+                never: vec![2.0, 6.0],
+            }
+        );
+    }
+
+    /// A record's share over everyone it was for counts the nodes that
+    /// said they had no room as not reached; the share the marks are
+    /// judged on leaves them out.
+    #[test]
+    fn a_spread_gives_both_shares() {
+        let mut spread = Spread::default();
+        // Held by 3 of the 4 that could hold it; 4 more had no room.
+        spread.add(&Sample {
+            no_room: 4,
+            could: 4,
+            to_half: Some(3.0),
+            to_most: None,
+            reached: [Some(3), Some(4), None],
+        });
+        // Nobody could hold this one: it is in the second share alone.
+        spread.add(&Sample {
+            no_room: 2,
+            could: 0,
+            to_half: None,
+            to_most: None,
+            reached: [Some(0), None, None],
+        });
+        assert_eq!((spread.records, spread.no_room), (2, 6));
+        assert_eq!(spread.judged, [1, 1, 0]);
+        assert_eq!(spread.share, [0.75, 1.0, 0.0]);
+        assert_eq!(spread.judged_all, [2, 1, 0]);
+        assert_eq!(spread.share_all, [0.375, 0.5, 0.0]);
     }
 }
