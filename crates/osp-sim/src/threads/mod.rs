@@ -1,0 +1,466 @@
+//! The worlds of community threads (ADR 0049, stage 6.5), as
+//! `docs/testing/p12-threads.md` sets them out: real nodes on the
+//! simulated network and the test clock, a round each 3 minutes as the
+//! node's own loop does, with owners who place posts, answer, react,
+//! take back, delete, withdraw, close and read, each through the request
+//! the app sends. `osp-threads` runs it.
+//!
+//! **Every mark is judged from files**, as stage 5.6's are
+//! (`crate::standing`). A run writes, under its directory:
+//!
+//! - `meta.json`: the world's settings, its seed and the test clock at
+//!   day 0;
+//! - `nodes.json`: each node's name, community, identity, endpoint, what
+//!   it was in the community when it joined, and when;
+//! - `harness.jsonl`: what each owner did and when (`Did`), with what
+//!   couldn't be done and why;
+//! - `records.jsonl`: every community record some node held at a day's
+//!   end or the harness saw signed, once: its kind, author, date and what
+//!   it names (`seen::Rec`). The other files name records by ID;
+//! - `nodes/<name>/events.jsonl`: the node's event log
+//!   (`osp_node::community::Logged`), taken each hour and at shutdown:
+//!   what it asked peers for and passed by, what came and what became of
+//!   it, the vouchers it signed, each round;
+//! - `nodes/<name>/gone.jsonl`: what left its discussions and why
+//!   (`osp_node::DiscussionGone`), taken each hour and before a restart;
+//! - `nodes/<name>/hours.jsonl`: each hour, the peers it lists in its
+//!   community, what waits, and whether it calls the community behind;
+//! - `nodes/<name>/days.jsonl`: each day's end, what it holds and shows:
+//!   bytes against its room, its rounds, and each thread that changed
+//!   since the last day's line, as the node shows it (`seen::ThreadSeen`);
+//! - `run.jsonl`: each test day's wall time and the process's CPU and
+//!   memory; `schedule.jsonl`: each round as the harness ran it.
+//!
+//! `report.md` is built from these only (`marks::report`).
+//!
+//! - `world`: the world, its owners' acts and their schedule;
+//! - `seen`: what a node holds and shows at a day's end, and the records'
+//!   register;
+//! - `marks`: the marks and measures, read from a run's files.
+
+pub mod marks;
+pub mod seen;
+pub mod world;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::hosting::{DAY_MS, HOUR_MS, MINUTE_MS, ROUND_MS};
+
+pub const ROUNDS_A_DAY: i64 = DAY_MS / ROUND_MS;
+pub const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
+
+/// What a community's owners do in a day (`docs/testing/p12-threads.md`,
+/// "World A's two communities"). Every figure there in italics is
+/// provisional, and so is each here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Talk {
+    pub name: String,
+    /// Posts placed a day, and how many of them carry a file.
+    pub posts: usize,
+    pub posts_with_file: usize,
+    /// A text post's length, least and most.
+    pub post_bytes: (usize, usize),
+    /// Text replies a day, all who may write words together.
+    pub replies: usize,
+    /// A text reply's length: least, most and median.
+    pub reply_bytes: (usize, usize, usize),
+    /// Reactions a day, each newcomer.
+    pub reactions: usize,
+    /// Of ten replies, how many answer the post and not another reply.
+    pub to_post_in_10: usize,
+    /// Of a day's replies, the share in a thousand that go to one thread
+    /// of that day. The rest are spread over the last 3 days' threads.
+    pub crowd_in_1000: usize,
+    /// Of a thousand replies, how many their author takes back within a
+    /// day.
+    pub taken_back_in_1000: usize,
+    /// A post is deleted by its author on these days, and every `every`
+    /// days from the first if `weekly`.
+    pub delete_days: Vec<i64>,
+    /// A post is withdrawn on these days and placed again 2 days later.
+    pub withdraw_days: Vec<i64>,
+    /// A thread is closed on a day and reopened on another (None: never).
+    pub closings: Vec<(i64, Option<i64>)>,
+}
+
+impl Talk {
+    /// Philosophy, the quiet one, over `days`.
+    pub fn philosophy(days: i64) -> Talk {
+        Talk {
+            name: "Philosophy".into(),
+            posts: 2,
+            posts_with_file: 0,
+            post_bytes: (200, 4096),
+            replies: 10,
+            reply_bytes: (200, 1000, 500),
+            reactions: 1,
+            to_post_in_10: 7,
+            crowd_in_1000: 0,
+            taken_back_in_1000: 33,
+            delete_days: one_day(20, days),
+            withdraw_days: one_day(12, days),
+            closings: one_day(15, days)
+                .into_iter()
+                .map(|d| (d, Some(22).filter(|r| *r < days)))
+                .collect(),
+        }
+    }
+
+    /// Film, the busy one, over `days`.
+    pub fn film(days: i64) -> Talk {
+        let weekly = |first: i64| (first..days).step_by(7).collect::<Vec<i64>>();
+        Talk {
+            name: "Film".into(),
+            posts: 10,
+            posts_with_file: 6,
+            post_bytes: (200, 4096),
+            replies: 300,
+            reply_bytes: (50, 4000, 300),
+            reactions: 5,
+            to_post_in_10: 5,
+            crowd_in_1000: 333,
+            taken_back_in_1000: 30,
+            delete_days: weekly(6),
+            withdraw_days: weekly(5),
+            // Every second one is reopened after 2 days.
+            closings: weekly(4)
+                .into_iter()
+                .enumerate()
+                .map(|(n, d)| (d, (n % 2 == 1).then_some(d + 2).filter(|r| *r < days)))
+                .collect(),
+        }
+    }
+}
+
+fn one_day(day: i64, days: i64) -> Vec<i64> {
+    (day < days).then_some(day).into_iter().collect()
+}
+
+/// What a copy of a world changes (the plan's A′).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// Alice's node and every founder's node are cut off for 48 hours
+    /// (`Settings::founders_off_hours`) and come back. A newcomer's node carries Alice's delete of a post while
+    /// hers is off.
+    FoundersOff,
+    /// A fifth of each community's nodes, no founder among them,
+    /// unsubscribe and don't come back.
+    FifthGone,
+    /// Every subscriber's budget is set so that the talk held is about
+    /// three times discussion's half, and one post's file is then wanted
+    /// by every node.
+    LittleRoom,
+}
+
+/// A world's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub dir: PathBuf,
+    pub seed: u64,
+    pub days: i64,
+    pub talks: Vec<Talk>,
+    /// Founding members of each community, Alice the first; how many of
+    /// them are founders; and how many after the founders are Writers.
+    pub founding: usize,
+    pub founders: usize,
+    pub writers: usize,
+    /// Subscribers who join on day 0 and are no founding members.
+    pub early: usize,
+    /// Days a newcomer joins each community, one each.
+    pub newcomer_days: Vec<i64>,
+    /// The day Ken subscribes to each community.
+    pub late_day: Option<i64>,
+    /// Nodes restarted each day, in the middle of a round.
+    pub restarts_a_day: usize,
+    /// Visitors, on nodes of their own subscribed to nothing: each reads
+    /// each community once a day and opens one thread there.
+    pub visitors: usize,
+    /// From this day each owner opens one thread older than her node's
+    /// horizon a week.
+    pub open_older_from: Option<i64>,
+    /// The day one Writer of each community resigns: a founding member a
+    /// founder recognized the day before, who accepted. The day after,
+    /// she asks her node to place one more post.
+    pub resign_day: Option<i64>,
+    /// In the copy with the founders' nodes off: for how long.
+    pub founders_off_hours: i64,
+    /// A post's file, and a subscriber's room for a community.
+    pub file_bytes: usize,
+    pub quota_mb: u64,
+    /// Days whose start the world is kept at, for copies: every node
+    /// stops, the homes are copied, and every node starts again.
+    pub keep_days: Vec<i64>,
+}
+
+impl Settings {
+    /// World A: Philosophy and Film for 45 days.
+    pub fn world_a(dir: PathBuf, seed: u64) -> Settings {
+        let days = 45;
+        Settings {
+            dir,
+            seed,
+            days,
+            talks: vec![Talk::philosophy(days), Talk::film(days)],
+            founding: 14,
+            founders: 3,
+            writers: 2,
+            early: 2,
+            newcomer_days: (1..=8).map(|n| n * 4).collect(),
+            late_day: Some(35),
+            restarts_a_day: 2,
+            visitors: 4,
+            open_older_from: Some(30),
+            resign_day: Some(25),
+            founders_off_hours: 48,
+            file_bytes: 2 << 20,
+            quota_mb: 400,
+            keep_days: vec![20, 30],
+        }
+    }
+
+    /// Each community's subscribers once everyone has joined.
+    pub fn subscribers(&self) -> usize {
+        self.founding
+            + self.early
+            + self.newcomer_days.len()
+            + usize::from(self.late_day.is_some())
+    }
+}
+
+/// What a node was when it joined its community.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// A founding member who is a founder: Alice the first.
+    Founder,
+    /// A founding member who is a Writer.
+    Writer,
+    /// Another founding member.
+    Member,
+    /// A subscriber no founding record names.
+    Newcomer,
+    /// A visitor's node: subscribed to nothing.
+    Visitor,
+}
+
+impl Role {
+    /// A recognized member from the founding record.
+    pub fn founding(self) -> bool {
+        matches!(self, Role::Founder | Role::Writer | Role::Member)
+    }
+}
+
+/// A node of the run, as `nodes.json` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub name: String,
+    /// Empty for a visitor.
+    pub community: String,
+    pub identity: String,
+    /// The media endpoint: others reach it by this.
+    pub media: String,
+    /// Every endpoint of its own, the media one among them. A visitor's
+    /// must be in no other node's home.
+    pub endpoints: Vec<String>,
+    pub role: Role,
+    /// When it subscribed, or started, on the test clock.
+    pub joined_ms: i64,
+}
+
+/// Something an owner did, or the harness to a node, as `harness.jsonl`
+/// lists it. `node` is the node's name; IDs are whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Did {
+    Founded {
+        community: String,
+        id: String,
+        at_ms: i64,
+    },
+    Joined {
+        node: String,
+        community: String,
+        contact: String,
+        at_ms: i64,
+    },
+    /// A post written, outside any community.
+    Wrote {
+        node: String,
+        post: String,
+        text_bytes: usize,
+        file_bytes: usize,
+        at_ms: i64,
+    },
+    Sponsored {
+        node: String,
+        author: String,
+        community: String,
+        post: String,
+        sponsorship: String,
+        at_ms: i64,
+    },
+    /// The owner asked her node to place the post: it signs once another
+    /// node has read its list (`Signed`).
+    AskedToPlace {
+        node: String,
+        community: String,
+        post: String,
+        again: bool,
+        at_ms: i64,
+    },
+    /// Her node's placement, seen signed: its ID and its signed date.
+    Signed {
+        node: String,
+        community: String,
+        post: String,
+        placement: String,
+        published_ms: i64,
+        at_ms: i64,
+    },
+    Replied {
+        node: String,
+        community: String,
+        post: String,
+        parent: Option<String>,
+        reply: String,
+        /// Words, or a reaction in emoji.
+        words: bool,
+        text_bytes: usize,
+        at_ms: i64,
+    },
+    TookBack {
+        node: String,
+        community: String,
+        post: String,
+        reply: String,
+        at_ms: i64,
+    },
+    DeletedPost {
+        node: String,
+        post: String,
+        at_ms: i64,
+    },
+    Withdrew {
+        node: String,
+        community: String,
+        post: String,
+        at_ms: i64,
+    },
+    Closed {
+        node: String,
+        community: String,
+        post: String,
+        at_ms: i64,
+    },
+    Reopened {
+        node: String,
+        community: String,
+        post: String,
+        at_ms: i64,
+    },
+    /// A founder offered `subject` to be a Writer.
+    Recognized {
+        node: String,
+        subject: String,
+        community: String,
+        at_ms: i64,
+    },
+    AcceptedWriter {
+        node: String,
+        community: String,
+        at_ms: i64,
+    },
+    Resigned {
+        node: String,
+        community: String,
+        at_ms: i64,
+    },
+    /// The owner opened a thread older than her node keeps: what the page
+    /// brought, and what the node says of the thread after it.
+    OpenedOlder {
+        node: String,
+        community: String,
+        post: String,
+        stored: u32,
+        not_kept: u32,
+        part_unkept: bool,
+        more: bool,
+        at_ms: i64,
+    },
+    /// A visitor read a community from `from`'s node and opened a thread
+    /// there: the threads its cache holds, and the replies of the one.
+    Visited {
+        node: String,
+        community: String,
+        from: String,
+        threads: usize,
+        post: Option<String>,
+        replies: usize,
+        at_ms: i64,
+    },
+    Restarted {
+        node: String,
+        cut_round: bool,
+        at_ms: i64,
+    },
+    /// A copy's change: a node cut off, or back.
+    Away {
+        node: String,
+        back: bool,
+        at_ms: i64,
+    },
+    /// A copy's change: a subscriber left for good.
+    Left {
+        node: String,
+        community: String,
+        at_ms: i64,
+    },
+    /// A copy's change: a node's room for its communities.
+    Room {
+        node: String,
+        bytes: u64,
+        at_ms: i64,
+    },
+    /// The world kept as a day starts, for copies.
+    Kept {
+        day: i64,
+        at_ms: i64,
+    },
+    Stopped {
+        node: String,
+        at_ms: i64,
+    },
+    /// Something an owner was to do and couldn't, with why.
+    NotDone {
+        node: String,
+        community: String,
+        what: String,
+        why: String,
+        at_ms: i64,
+    },
+}
+
+/// A run, as `meta.json` holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub settings: Settings,
+    /// The test clock at day 0's start, a UTC midnight.
+    pub t0_ms: i64,
+    /// For a copy: the day it starts at, the days it ran and what it
+    /// changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyOf>,
+    /// The commit the run was built from, if `OSP_COMMIT` said.
+    pub commit: Option<String>,
+    pub wall_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyOf {
+    pub from_day: i64,
+    pub days: i64,
+    pub change: Change,
+}

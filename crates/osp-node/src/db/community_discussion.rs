@@ -429,6 +429,8 @@ pub(super) fn make_room(
     // for a newcomer's reply past the newcomers' tenth, which lets
     // nothing go but a newcomer's.
     let level = !own && part != Part::Members && d.newcomers + waiting + size > sure;
+    #[cfg(feature = "sim")]
+    let _past = level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
         gave += give_opened(tx, &c, owner, None, need.min(d.opened - theirs), now)?;
     }

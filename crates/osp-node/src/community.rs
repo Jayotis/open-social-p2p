@@ -4404,6 +4404,53 @@ impl Node {
         self.core.db.take_gone()
     }
 
+    /// The bytes `community`'s discussion holds on this node: replies
+    /// with their texts, their deletes, the declarations held for them
+    /// and deleted marks (ADR 0049, 6.0d). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_discussion_bytes(&self, community: &CommunityId) -> Result<u64> {
+        Ok(self.core.db.discussion_bytes(community)?.all())
+    }
+
+    /// `community`'s horizon for discussion once this node has started
+    /// one (none inside: it lists from the start), and the bytes of its
+    /// owner's own replies, which give way to nothing. Unlike
+    /// `discussion_horizon` it starts no horizon. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_discussion_stands(
+        &self,
+        community: &CommunityId,
+    ) -> Result<(Option<Option<i64>>, u64)> {
+        self.core.db.discussion_stands(
+            &community.to_string(),
+            &self.core.signer.identity().to_string(),
+        )
+    }
+
+    /// What `community`'s records and files may grow to on this node, as
+    /// its budget stands now: its share's ceiling. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_room_bytes(&self, community: &CommunityId) -> Result<u64> {
+        Ok(self
+            .core
+            .community_budget(now_ms())?
+            .shares
+            .get(community)
+            .map_or(0, |s| s.ceiling))
+    }
+
+    /// What this node knows deleted in `community`: the IDs of replies
+    /// and other records, each with the ID of the delete if the node
+    /// holds it, and with true the names of threads whose post it knows
+    /// deleted (ADR 0049, stage 6.5). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_deletes_known(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(String, bool, Option<String>)>> {
+        self.core.db.deletes_known(&community.to_string())
+    }
+
     /// The time this node's writes to its work tables took since the last
     /// call, with `SimSettings::record_standing_events` (part 5's database
     /// time). For `osp-sim`.

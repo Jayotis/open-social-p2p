@@ -20,7 +20,7 @@ use std::{
 };
 
 use anyhow::Result;
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::Db;
@@ -34,8 +34,12 @@ pub enum Why {
     /// Room for a member's reply, or its delete.
     Members,
     /// Room for a newcomer's reply, its delete or its declaration,
-    /// waiting ones among them.
+    /// waiting ones among them, inside the newcomers' tenth: there it
+    /// takes room as a member's does.
     Newcomers,
+    /// Room for a newcomer's reply once the newcomers' tenth is full:
+    /// only a newcomer's reply may go for it.
+    NewcomersPast,
     /// Room for the owner's own.
     Own,
     /// Room for an older reply of a thread the owner opened.
@@ -52,6 +56,7 @@ impl Why {
             Why::Fit => "fit",
             Why::Members => "members",
             Why::Newcomers => "newcomers",
+            Why::NewcomersPast => "newcomers_past",
             Why::Own => "own",
             Why::Opened => "opened",
             Why::Closed => "closed",
@@ -63,6 +68,7 @@ impl Why {
         match text {
             "members" => Why::Members,
             "newcomers" => Why::Newcomers,
+            "newcomers_past" => Why::NewcomersPast,
             "own" => Why::Own,
             "opened" => Why::Opened,
             "closed" => Why::Closed,
@@ -212,6 +218,63 @@ impl Db {
         )?;
         ON.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// What this node knows deleted in `community`: the target of each
+    /// delete it holds, with the delete's ID; each reply it keeps only a
+    /// mark for, its delete let go; and with true, by the thread's name,
+    /// each thread whose post it knows deleted. Read for the worlds'
+    /// marks: two nodes are compared on a reply only where they know the
+    /// same deletes, and a deleted reply's words must show on no node
+    /// that knows its delete.
+    pub(crate) fn deletes_known(
+        &self,
+        community: &str,
+    ) -> Result<Vec<(String, bool, Option<String>)>> {
+        let conn = self.conn();
+        let mut rows = conn.prepare_cached(
+            "SELECT target, 0, id FROM community_records
+              WHERE community = ?1 AND kind = 'delete' AND target IS NOT NULL
+             UNION
+             SELECT target, post, NULL FROM community_reply_tombstones WHERE community = ?1
+             UNION
+             SELECT thread, 1, NULL FROM community_placements
+              WHERE community = ?1 AND gone_ms IS NOT NULL
+             UNION
+             SELECT target, 0, NULL FROM community_tombstones WHERE community = ?1
+             ORDER BY 1, 3",
+        )?;
+        let known = rows
+            .query_map(params![community], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(known)
+    }
+
+    /// How `community`'s discussion stands here, read without setting
+    /// anything: its horizon once the node has started one (none inside:
+    /// it lists from the start), and the bytes of `owner`'s own replies,
+    /// which give way to nothing.
+    pub(crate) fn discussion_stands(
+        &self,
+        community: &str,
+        owner: &str,
+    ) -> Result<(Option<Option<i64>>, u64)> {
+        let conn = self.conn();
+        let horizon = conn
+            .prepare_cached(
+                "SELECT since_ms FROM community_discussion WHERE community = ?1 AND started",
+            )?
+            .query_row(params![community], |r| r.get::<_, Option<i64>>(0))
+            .optional()?;
+        let own: i64 = conn
+            .prepare_cached(
+                "SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
+                 WHERE community = ?1 AND author = ?2",
+            )?
+            .query_row(params![community, owner], |r| r.get(0))?;
+        Ok((horizon, own.max(0) as u64))
     }
 
     /// What went since the last call, in the order it went. Nothing from
