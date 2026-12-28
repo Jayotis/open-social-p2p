@@ -53,8 +53,11 @@ use crate::{
     community::Received,
     community_copies::{Budget, CommunityDecision, shares_of},
     db::{
-        community_budget::Admission, community_discussion::DiscussionRoom,
-        membership_outbox::MembershipProblem, now_ms, subscriptions::Subscription,
+        community_budget::Admission,
+        community_discussion::{DiscussionRoom, tenth},
+        membership_outbox::MembershipProblem,
+        now_ms,
+        subscriptions::Subscription,
     },
     node::Core,
 };
@@ -62,7 +65,7 @@ use crate::{
 /// A small record's size: less free room than this is no room for
 /// ordinary records, and this much again is room to fetch what was passed
 /// over. Each record is let in by its own size.
-const SMALL_RECORD: u64 = 1024;
+pub(crate) const SMALL_RECORD: u64 = 1024;
 
 /// The largest community budget the owner may set, in megabytes: 64 TB.
 const MAX_BUDGET_MB: u64 = 64 << 20;
@@ -107,6 +110,12 @@ pub(crate) struct RecordRoom {
     /// The files it would fetch and doesn't hold: room that isn't free
     /// for discussion past its half (ADR 0049, 6.0d).
     pub lacks: u64,
+    /// Of `discussion`, what goes for no other record: the owner's own
+    /// replies and the ones above them, the declarations held as
+    /// evidence, the tombstones and deletes, and what waits inside the
+    /// newcomers' tenth (`DiscussionBytes::stays`). No record counts on
+    /// its room.
+    pub talk_stays: u64,
 }
 
 impl RecordRoom {
@@ -134,6 +143,19 @@ impl RecordRoom {
         let unused = free.saturating_sub(self.lacks);
         let side = self.discussion_half().saturating_sub(self.discussion);
         unused.max(side.min(own))
+    }
+
+    /// What discussion could give to another record: the replies it
+    /// holds but the owner's own, which come before the community's other
+    /// records in the order of room (ADR 0047, 2026-12-11; ADR 0049,
+    /// 6.0d), and the ones above hers, which stay with them; and what
+    /// waits past the newcomers' tenth. Never more than the store would
+    /// give if asked (`Discussion::give`): a record admitted on room that
+    /// isn't there is fetched, refused and marks its community behind,
+    /// and a bound that says there's room again starts its lists over,
+    /// every round.
+    pub(crate) fn talk_gives(&self) -> u64 {
+        self.discussion.saturating_sub(self.talk_stays)
     }
 }
 
@@ -173,7 +195,7 @@ impl RecordRooms {
         // the copies don't make may come from it. Only an essential record
         // inside the reserve takes ordinary records' room as well.
         let from_reserve = essential && r.essential + size <= r.reserve;
-        if need > r.discussion && !from_reserve {
+        if need > r.talk_gives() && !from_reserve {
             return None;
         }
         let removals = if need > 0 {
@@ -308,28 +330,41 @@ impl RecordRooms {
     }
 
     /// Whether `community` has less room than a small record takes, its
-    /// copies and its discussion counted, which give way to it, so its
-    /// ordinary records aren't fetched. Each that is fetched is still let
-    /// in only if it fits.
+    /// copies and what its discussion could give counted, which give way
+    /// to it, so its ordinary records aren't fetched. Each that is
+    /// fetched is still let in only if it fits.
     pub(crate) fn ordinary_full(&self, community: &CommunityId) -> bool {
         self.by.get(community).is_some_and(|r| {
-            r.records.saturating_sub(r.discussion) + SMALL_RECORD > r.room
-                || SMALL_RECORD > self.left + r.copies + r.discussion
+            r.records.saturating_sub(r.talk_gives()) + SMALL_RECORD > r.room
+                || SMALL_RECORD > self.left + r.copies + r.talk_gives()
         })
     }
 
     /// Whether a record of discussion couldn't come in now, so discussion
-    /// isn't fetched: no room is free for a small record, its copies
-    /// counted, and discussion has nothing of its own to give, holding
-    /// less than its half, and its `newcomers` no more than their tenth
-    /// of it (ADR 0049, 6.0d). Each that is fetched still finds room only
-    /// by discussion's rules.
-    pub(crate) fn discussion_full(&self, community: &CommunityId, newcomers: u64) -> bool {
+    /// isn't fetched: no room is free for a small record, and discussion
+    /// has nothing of its own to give (ADR 0049, 6.0d). It has when it
+    /// holds its half or more, or its `newcomers`, what waits counted
+    /// with them, more than their tenth of it; and never when all the
+    /// replies it holds are the owner's own, which don't go: `could_go`
+    /// is the bytes of the others. Each that is fetched still finds room
+    /// only by discussion's rules.
+    ///
+    /// Its copies count as free room only while it holds less than its
+    /// half: past that a reply doesn't take a copy's place.
+    pub(crate) fn discussion_full(
+        &self,
+        community: &CommunityId,
+        newcomers: u64,
+        could_go: u64,
+    ) -> bool {
         self.by.get(community).is_some_and(|r| {
             let half = r.discussion_half();
-            (r.records + SMALL_RECORD > r.room || SMALL_RECORD > self.left + r.copies)
-                && r.discussion < half
-                && newcomers <= half / 10
+            let copies = match r.discussion < half {
+                true => r.copies,
+                false => 0,
+            };
+            (r.records + SMALL_RECORD > r.room || SMALL_RECORD > self.left + copies)
+                && ((r.discussion < half && newcomers <= half / 10) || could_go < SMALL_RECORD)
         })
     }
 }
@@ -396,7 +431,7 @@ impl Core {
     pub(crate) fn refresh_record_rooms(&self, budget: &Budget) -> Result<()> {
         let mut by = HashMap::new();
         for (c, s) in &budget.shares {
-            let room = RecordRoom {
+            let mut room = RecordRoom {
                 room: s.ceiling,
                 reserve: s.ceiling / 5,
                 records: s.records.all,
@@ -407,7 +442,9 @@ impl Core {
                 held: s.held,
                 discussion: s.discussion,
                 lacks: s.lacks,
+                talk_stays: 0,
             };
+            room.talk_stays = s.talk.stays(tenth(room.discussion_half()));
             // Discussion's upkeep for the round: its tombstones inside
             // their tenth, and its horizon back where lack of room pushed
             // it from, once the community has room again (6.0c).
@@ -421,25 +458,64 @@ impl Core {
             // copy's place once it holds its half: the replies that went
             // would come back before the file is fetched, or come back
             // and go again one by one, every round.
+            //
+            // And it has to hold what went: the bytes let go for age
+            // since the horizon was pushed, and what was refused or
+            // passed by for room. A free tenth alone, on a small room, is
+            // what one reply's leaving frees: the node fetched everything
+            // it had let go and let it go again, every round.
             let unheld = budget.left.min(room.room.saturating_sub(room.held));
-            if room.free_for_talk(unheld, free) >= SMALL_RECORD.max(room.room / 10)
-                && self.db.discussion_pushed(c)?
+            if let Some(pushed) = self.db.discussion_pushed(c)?
+                && room.free_for_talk(unheld, free) >= SMALL_RECORD.max(room.room / 10).max(pushed)
                 && self.db.discussion_room_given(c, now_ms())?
             {
                 debug!(community = %c.fmt_short(), "room again: discussion is listed from further back");
             }
-            // For the records passed over, discussion's room counts: it
-            // gives way to them.
+            // For the records passed over, the room discussion could
+            // give counts: it gives way to them.
             let for_records = room
                 .room
-                .saturating_sub(room.records.saturating_sub(room.discussion))
-                .min(budget.left + room.copies + room.discussion);
-            if for_records >= SMALL_RECORD.max(room.room / 10) && self.db.behind(c)? {
+                .saturating_sub(room.records.saturating_sub(room.talk_gives()))
+                .min(budget.left + room.copies + room.talk_gives());
+            let wants = SMALL_RECORD.max(room.room / 10);
+            let mut tried = self
+                .community_room
+                .tried_room
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // The room its lists were last started over with, or the
+            // least there has been since. A record that still found none
+            // then is one larger than all that could go for it, or one
+            // that has to wait for what it names, which waits only in
+            // room that's free. Started over with the same room, the
+            // same record is fetched and refused again. A tenth more is
+            // room that wasn't tried.
+            //
+            // Kept whether or not the community is behind now: the round
+            // that starts its lists over leaves it not behind until the
+            // record is met again, which can be rounds later, from a
+            // peer that wasn't pulled from. Forgotten then, the lists
+            // started over at every meeting.
+            let mut least = tried.get(c).copied();
+            if least.is_some_and(|least| for_records < least) {
+                tried.insert(*c, for_records);
+                least = Some(for_records);
+            }
+            if self.db.behind(c)?
+                && for_records >= least.map_or(wants, |least| least.saturating_add(wants))
+            {
                 self.db.catch_up_passed_over(c)?;
+                tried.insert(*c, for_records);
                 debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
             }
+            drop(tried);
             by.insert(*c, room);
         }
+        self.community_room
+            .tried_room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c, _| by.contains_key(c));
         *self
             .community_room
             .records
@@ -834,6 +910,27 @@ impl Core {
         Ok(())
     }
 
+    /// Lets go of the record of discussion `id`, which waits for a record
+    /// that was fetched and refused: its room is free again. True if it
+    /// was waiting.
+    pub(crate) fn let_waiting_go(
+        &self,
+        community: &CommunityId,
+        id: &osp_proto::ObjectId,
+    ) -> Result<bool> {
+        let Some(bytes) = self.db.discussion_let_waiting_go(id)? else {
+            return Ok(false);
+        };
+        let mut rooms = self
+            .community_room
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rooms.freed(community, bytes);
+        rooms.talk_gave(community, bytes);
+        Ok(true)
+    }
+
     /// Whether an ordinary record of `community` couldn't come in now.
     pub(crate) fn ordinary_full(&self, community: &CommunityId) -> bool {
         self.community_room
@@ -846,13 +943,13 @@ impl Core {
     /// Whether a record of `community`'s discussion couldn't come in now
     /// (`RecordRooms::discussion_full`).
     pub(crate) fn discussion_full(&self, community: &CommunityId) -> Result<bool> {
-        let newcomers = self.db.discussion_bytes(community)?.newcomers;
+        let d = self.db.discussion_bytes(community)?;
         Ok(self
             .community_room
             .records
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .discussion_full(community, newcomers))
+            .discussion_full(community, d.newcomers_hold(), d.could_go()))
     }
 
     /// The owner's cap on `community`, in megabytes, or none; what's over
@@ -1183,6 +1280,51 @@ mod tests {
                 left,
             },
         )
+    }
+
+    /// "Room, clarified": a record counts on the room of discussion that
+    /// could go, and on none of what stays, the owner's replies and the
+    /// ones above them among it. With nothing that could go the
+    /// community is full for ordinary records, and none is fetched.
+    #[test]
+    fn no_record_counts_on_the_room_of_talk_that_stays() {
+        // 10,000 of room, full: 4,000 of other records and 6,000 of
+        // discussion, 5,500 of which stay.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 0);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 5_500;
+            assert_eq!(room.talk_gives(), 500);
+        }
+        assert!(r.ordinary_full(&c), "less than a small record could go");
+        assert!(take(&mut r, &c, 501, false).is_none());
+        assert_eq!(take(&mut r, &c, 500, false), Some(500));
+        // The same with budget to spare, as when other communities leave
+        // some: its own room is what's full.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 5_000);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 5_500;
+        }
+        assert!(r.ordinary_full(&c), "its room is full of what stays");
+        assert!(take(&mut r, &c, 501, false).is_none());
+
+        // With 2,000 that could go, a small record is fetched, and one
+        // of 2,001 bytes is refused before anything goes for it.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 0);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 4_000;
+        }
+        assert!(!r.ordinary_full(&c));
+        assert!(take(&mut r, &c, 2_001, false).is_none());
+        assert_eq!(take(&mut r, &c, 2_000, false), Some(2_000));
     }
 
     /// `rooms`, with `copies` bytes of copies that may go for records.

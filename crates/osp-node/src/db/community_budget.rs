@@ -1339,8 +1339,13 @@ impl Db {
             "UPDATE community_subscriptions SET behind = 0 WHERE community = ?1",
             params![c],
         )?;
+        // Not discussion's lists: none of its records makes a community
+        // behind, and it lists again by its own rule, once the room that
+        // was short is free (`Db::discussion_room_given`). Started over
+        // here, every reply refused for room was fetched again from every
+        // peer.
         tx.execute(
-            "DELETE FROM community_cursors WHERE community = ?1",
+            "DELETE FROM community_cursors WHERE community = ?1 AND scope <> 'discussion'",
             params![c],
         )?;
         tx.commit()?;

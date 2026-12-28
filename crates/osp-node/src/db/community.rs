@@ -679,6 +679,7 @@ impl Db {
         }
         let text_json = text.map(serde_json::to_string).transpose()?;
         let waiting = Waiting {
+            conn: &conn,
             obj,
             id: &id,
             community: &community,
@@ -687,6 +688,13 @@ impl Db {
             arrived,
             essential,
             beside: post.as_deref().or(text_json.as_deref()),
+            // What the budget took room for (`Came::bytes`): a text by
+            // its salt and its words, not as it's written out to wait.
+            beside_bytes: match (&post, text) {
+                (Some(post), _) => post.len(),
+                (None, Some(text)) => text.bytes(),
+                (None, None) => 0,
+            },
         };
         if !missing.is_empty() {
             return waiting.park(tx, admission, missing, no_room);
@@ -855,7 +863,11 @@ impl Db {
             if let Some((part, size)) = talk
                 && !room.woken
             {
-                let made = community_discussion::make_room(
+                // The reply it's under doesn't go for it.
+                let under = reply.as_ref().and_then(|r| r.parent).map(|p| p.to_string());
+                // What went for one that doesn't fit is undone.
+                tx.execute_batch("SAVEPOINT room")?;
+                let mut made = community_discussion::make_room(
                     &tx,
                     &community,
                     part,
@@ -865,15 +877,52 @@ impl Db {
                     a.owner.as_deref(),
                     a.own,
                     older.as_deref(),
+                    under.as_deref(),
                     now,
                 )?;
+                if made.is_none() {
+                    tx.execute_batch("ROLLBACK TO room")?;
+                    // A declaration with no room: the replies waiting for
+                    // it are its author's, and the last of them to come
+                    // give it theirs.
+                    if evidence
+                        && let Some(gone) = community_discussion::give_waiting_for(
+                            &tx,
+                            &id.to_string(),
+                            size.saturating_sub(room.free),
+                        )?
+                    {
+                        made = Some(Freed {
+                            records: vec![(community, gone)],
+                            ..Freed::default()
+                        });
+                    }
+                }
+                tx.execute_batch("RELEASE room")?;
                 match made {
                     Some(gone) => {
                         freed.records.extend(gone.records);
                         freed.copies.extend(gone.copies);
                     }
-                    // Dropping `tx` undoes what went.
-                    None => return Ok((no_room, Freed::default())),
+                    None => {
+                        let c = community.to_string();
+                        let mut freed = Freed::default();
+                        if evidence {
+                            // The replies that waited for it go with it:
+                            // all of them together don't make its room.
+                            let gone =
+                                community_discussion::drop_waiting_for(&tx, &id.to_string())?;
+                            if gone > 0 {
+                                freed.records.push((community, gone));
+                            }
+                        } else if part == Part::Members && !a.own {
+                            // Talk this node would keep, and can't: what
+                            // has to be free before it lists again.
+                            community_discussion::note_short(&tx, &c, from.as_ref(), size)?;
+                        }
+                        tx.commit()?;
+                        return Ok((no_room, freed));
+                    }
                 }
             }
         }
@@ -910,6 +959,12 @@ impl Db {
             community_placements::stored_placement(&tx, p, post.as_deref(), shown)?;
         }
         if let (Some(r), Some((standing, text))) = (&reply, &replied) {
+            // The owner's own, which never goes: by whose node this is,
+            // or as written here.
+            let own = match admission.and_then(|a| a.owner.as_deref()) {
+                Some(owner) => owner == r.author.to_string(),
+                None => from.is_none(),
+            };
             community_replies::stored(
                 &tx,
                 r,
@@ -917,6 +972,7 @@ impl Db {
                 text.as_ref(),
                 signed.len(),
                 older.is_some(),
+                own,
             )?;
         }
         // What it needs beyond its founding record, which stays while any
@@ -1489,6 +1545,57 @@ impl Db {
             .optional()?)
     }
 
+    /// How far `peer`'s list of `community`'s `scope` was tried already,
+    /// in the epoch its cursor is in: the cursor itself, or further when
+    /// the cursor waits behind a record that waits (`set_community_tried`).
+    pub(crate) fn community_tried(
+        &self,
+        peer: &EndpointId,
+        community: &CommunityId,
+        scope: Scope,
+    ) -> Result<u64> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT tried_seq FROM community_cursors
+                 WHERE peer = ?1 AND community = ?2 AND scope = ?3",
+            )?
+            .query_row(
+                params![peer.to_string(), community.to_string(), scope.as_str()],
+                |r| Ok(r.get::<_, i64>(0)?.max(0) as u64),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Notes that `peer`'s list was tried as far as `tried`: every record
+    /// up to there was fetched and settled, or waits. A cursor stays
+    /// behind a record that waits, for its 20 minutes at most, and the
+    /// list is read from there again each round. What was settled in
+    /// between and isn't here, let go or refused for room, isn't fetched
+    /// again (ADR 0049, 6.0f). It goes with the cursor when the lists
+    /// start again.
+    pub(crate) fn set_community_tried(
+        &self,
+        peer: &EndpointId,
+        community: &CommunityId,
+        scope: Scope,
+        tried: u64,
+    ) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "UPDATE community_cursors SET tried_seq = ?4
+                 WHERE peer = ?1 AND community = ?2 AND scope = ?3",
+            )?
+            .execute(params![
+                peer.to_string(),
+                community.to_string(),
+                scope.as_str(),
+                i64::try_from(tried).unwrap_or(i64::MAX)
+            ])?;
+        Ok(())
+    }
+
     pub(crate) fn set_community_cursor(
         &self,
         peer: &EndpointId,
@@ -1820,6 +1927,7 @@ fn take_pending(tx: &Transaction, id: &str) -> Result<Option<Ready>> {
 
 /// A record that has to wait, and what's kept of it meanwhile.
 struct Waiting<'a> {
+    conn: &'a Connection,
     obj: &'a SignedObject,
     id: &'a ObjectId,
     community: &'a CommunityId,
@@ -1830,6 +1938,9 @@ struct Waiting<'a> {
     /// What came beside it, a placement's post or a reply's text, as
     /// JSON.
     beside: Option<&'a str>,
+    /// The bytes that takes of the node's room, as the budget counted
+    /// them when it took room for the record.
+    beside_bytes: usize,
 }
 
 impl Waiting<'_> {
@@ -1864,7 +1975,11 @@ impl Waiting<'_> {
             return Ok((Received::Dropped, Freed::default()));
         }
         let signed = serde_json::to_string(self.obj)?;
-        let bytes = signed.len() + self.beside.map_or(0, str::len);
+        // Counted as the budget counted it, and as it will be once
+        // stored: a waiting reply's text written out is a few bytes more
+        // than its salt and words, and counted that way a community with
+        // many waiting went over the room taken for them.
+        let bytes = signed.len() + self.beside_bytes;
         // A record of discussion waits in room made for it as a
         // newcomer's reply: nothing has shown yet whose it is (ADR 0049,
         // 6.0d). One woken that waits again has that room already.
@@ -1873,6 +1988,11 @@ impl Waiting<'_> {
             && let Some(room) = &a.discussion
             && !room.woken
         {
+            // A reply that waits, for its author's declaration or a
+            // voucher, doesn't wait in the room of the reply it's under.
+            let under = ReplyFacts::of(*self.id, self.record)
+                .and_then(|r| r.parent)
+                .map(|p| p.to_string());
             let made = community_discussion::make_room(
                 &tx,
                 self.community,
@@ -1883,12 +2003,34 @@ impl Waiting<'_> {
                 a.owner.as_deref(),
                 a.own,
                 None,
+                under.as_deref(),
                 self.arrived,
             )?;
             match made {
                 Some(gone) => freed = gone,
-                // Dropping `tx` undoes what went.
-                None => return Ok((no_room, Freed::default())),
+                None => {
+                    // Dropping `tx` undoes what went.
+                    drop(tx);
+                    // A recognized member's, by the standing a round last
+                    // found: talk this node would keep, and can't. What
+                    // has to be free before it lists again, as for a
+                    // member's reply that was checked and found no room.
+                    // Anyone else's is owed none.
+                    let member = matches!(
+                        community_standing::read(self.conn, self.community, &self.record.actor)?
+                            .status,
+                        standing::Status::Member { .. }
+                    );
+                    if member && !a.own {
+                        community_discussion::note_short(
+                            self.conn,
+                            &self.community.to_string(),
+                            self.from.as_ref(),
+                            bytes as u64,
+                        )?;
+                    }
+                    return Ok((no_room, Freed::default()));
+                }
             }
         }
         // That room goes with it, so no more is made when what it waits
@@ -1905,8 +2047,9 @@ impl Waiting<'_> {
             .transpose()?;
         tx.execute(
             "INSERT INTO community_pending
-             (id, community, from_node, arrived_ms, signed, bytes, essential, beside, room)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (id, community, from_node, arrived_ms, signed, bytes, essential, beside, room,
+              actor)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 self.id.to_string(),
                 self.community.to_string(),
@@ -1916,7 +2059,8 @@ impl Waiting<'_> {
                 bytes as i64,
                 self.essential,
                 self.beside,
-                room
+                room,
+                self.record.actor.to_string()
             ],
         )?;
         // A link waiting leaves its author's standing unknown (ADR 0048

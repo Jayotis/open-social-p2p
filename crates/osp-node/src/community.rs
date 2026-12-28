@@ -443,10 +443,15 @@ impl Core {
             |o| self.verify_received(o),
             gate.admission().as_ref(),
         );
+        // A peer's declaration is discussion's too: it's taken only as
+        // the evidence of a reply waiting here (change 8). Filed with
+        // membership's records, one that found no room marked the
+        // community behind, and every list started again.
         let discussion = matches!(
             obj.stored_payload(),
             Ok(Payload::Community(record))
                 if record.body.scope() == KindScope::Is(Scope::Discussion)
+                    || (from.is_some() && matches!(record.body, CommunityBody::Participation(_)))
         );
         self.settle(&gate, &admitted, discussion)?;
         let received = admitted?.received;
@@ -3007,6 +3012,9 @@ impl Pull<'_> {
                     if !epoch.is_empty() {
                         pulled.new_epochs += 1;
                     }
+                    if scope == Scope::Discussion {
+                        db.discussion_list_restarted(self.community, &self.peer)?;
+                    }
                     0
                 };
                 ensure!(
@@ -3019,8 +3027,16 @@ impl Pull<'_> {
                     last = r.seq;
                 }
                 pulled.listed += records.len();
+                // How far this list of discussion was tried already, when
+                // its cursor waits behind a record that waits.
+                let tried = match scope {
+                    Scope::Discussion if theirs == epoch => {
+                        db.community_tried(&self.peer, self.community, scope)?
+                    }
+                    _ => 0,
+                };
                 let (held_back, fetch_error) = self
-                    .fetch_lacking(scope, since, &records, &mut path_pages, pulled)
+                    .fetch_lacking(scope, since, tried, &records, &mut path_pages, pulled)
                     .await?;
                 // The cursor moves past a record once it's stored, or was
                 // refused for good: one still waiting, dropped or not
@@ -3034,6 +3050,19 @@ impl Pull<'_> {
                     Ok(held_back.contains(id) || db.community_pending(id)?)
                 })?;
                 db.set_community_cursor(&self.peer, self.community, scope, cursor, &theirs)?;
+                // In discussion a record let go or refused for room isn't
+                // asked for again. While the cursor waits behind a record
+                // that waits, what was settled past it is noted, so a
+                // round doesn't fetch it all again for those 20 minutes.
+                if scope == Scope::Discussion {
+                    let settled = cursor_after(after, &records, |id| Ok(held_back.contains(id)))?;
+                    db.set_community_tried(
+                        &self.peer,
+                        self.community,
+                        scope,
+                        settled.max(tried).max(cursor),
+                    )?;
+                }
                 if let Some(e) = fetch_error {
                     return Err(e);
                 }
@@ -3107,14 +3136,15 @@ impl Pull<'_> {
     /// Some it passes by without fetching, and the cursor moves past them
     /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
     /// minutes after this peer sent it; in discussion, one the list dates
-    /// at or before `since`, this node's horizon, any while discussion
-    /// has no room and none of its own to give, and a delete of a record
-    /// this node doesn't hold. Only a record with no room, in the other scopes,
+    /// at or before `since`, this node's horizon, one at or before
+    /// `tried` in the list, any while discussion has no room and none of
+    /// its own to give, and a delete of a record this node doesn't hold. Only a record with no room, in the other scopes,
     /// marks the community behind.
     async fn fetch_lacking(
         &self,
         scope: Scope,
         since: Option<i64>,
+        tried: u64,
         listed: &[HeldRecord],
         path_pages: &mut usize,
         pulled: &mut Pulled,
@@ -3133,11 +3163,20 @@ impl Pull<'_> {
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
         let mut passed_over = false;
+        // Members' talk passed by for want of room, as bytes: what has
+        // to be free before discussion is listed again.
+        let mut short = None::<u64>;
         for r in listed {
             if db.community_has(&r.id)? {
                 continue;
             }
             if db.community_waited_out(&self.peer, &r.id, now)? {
+                pulled.passed_by += 1;
+                continue;
+            }
+            // Tried from this list already, and not here: let go since,
+            // or refused for room (`Db::set_community_tried`).
+            if discussion && r.seq <= tried {
                 pulled.passed_by += 1;
                 continue;
             }
@@ -3159,7 +3198,21 @@ impl Pull<'_> {
                 && !crate::community_budget::essential_on_arrival(self.community, &r.id, &r.kind)
             {
                 match discussion {
-                    true => pulled.passed_by += 1,
+                    true => {
+                        pulled.passed_by += 1;
+                        // A list gives no sizes: a small record's for a
+                        // recognized member's reply, and nothing for a
+                        // newcomer's, which is owed no room.
+                        let members = r.kind == "reply"
+                            && match r.author {
+                                Some(author) => db.discussion_member(self.community, &author)?,
+                                None => false,
+                            };
+                        *short.get_or_insert(0) += match members {
+                            true => crate::community_budget::SMALL_RECORD,
+                            false => 0,
+                        };
+                    }
                     false => passed_over = true,
                 }
                 continue;
@@ -3199,6 +3252,9 @@ impl Pull<'_> {
         }
         if passed_over {
             db.set_behind(self.community, true)?;
+        }
+        if let Some(bytes) = short {
+            db.discussion_passed_for_room(self.community, &self.peer, bytes)?;
         }
         // Stable: deletes first, and the rest as listed. Discussion by
         // the dates its entries give, the oldest first: with room short,
@@ -3251,13 +3307,17 @@ impl Pull<'_> {
         // 0049, 6.0f). One still waiting from an earlier round is tried
         // again, while this pull has pages of `path` left.
         let mut parents = HashSet::new();
+        let mut refused = HashSet::new();
         if discussion {
             for r in listed {
                 let Some(parent) = db.community_waits_under(&r.id)? else {
                     continue;
                 };
                 parents.insert(parent);
-                if let Err(e) = self.fetch_path(r.id, path_pages, pulled).await {
+                if let Err(e) = self
+                    .fetch_path(r.id, path_pages, &mut refused, pulled)
+                    .await
+                {
                     return Ok((held_back, Some(e)));
                 }
             }
@@ -3424,12 +3484,14 @@ impl Pull<'_> {
         // that one later, or this node let it go. The path above it.
         let mut path_pages = MAX_PATH_PAGES;
         let mut parents = HashSet::new();
+        let mut refused = HashSet::new();
         for r in &records {
             let Some(parent) = db.community_waits_under(&r.id)? else {
                 continue;
             };
             parents.insert(parent);
-            self.fetch_path(r.id, &mut path_pages, pulled).await?;
+            self.fetch_path(r.id, &mut path_pages, &mut refused, pulled)
+                .await?;
         }
         let mut seen = HashSet::new();
         let mut wanted = Vec::new();
@@ -3520,15 +3582,18 @@ impl Pull<'_> {
     /// by: context is taken whatever its date. A path not read to a held
     /// record or its end within the pull's pages isn't fetched: `record`
     /// waits on, and is tried again next round, until its 20 minutes end.
+    /// One whose path came whole and was refused doesn't wait on.
     async fn fetch_path(
         &self,
         record: ObjectId,
         pages: &mut usize,
+        refused: &mut HashSet<ObjectId>,
         pulled: &mut Pulled,
     ) -> Result<()> {
         let db = &self.core.db;
         let mut lacking: Vec<HeldRecord> = Vec::new();
         let mut from = record;
+        let mut known = false;
         loop {
             if *pages == 0 {
                 return Ok(());
@@ -3559,10 +3624,16 @@ impl Pull<'_> {
                     r.id != record && !lacking.iter().any(|l| l.id == r.id),
                     "it listed a record twice in one path"
                 );
+                // This pull fetched the path from here up already, and a
+                // record of it was refused: it isn't read or fetched again.
+                if refused.contains(&r.id) {
+                    known = true;
+                    break;
+                }
                 from = r.id;
                 lacking.push(r);
             }
-            if met || !more {
+            if met || known || !more {
                 break;
             }
         }
@@ -3570,8 +3641,10 @@ impl Pull<'_> {
         let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
         let hints: HashMap<ObjectId, &HeldRecord> = lacking.iter().map(|r| (r.id, r)).collect();
         let mut missing = Vec::new();
-        self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut missing)
-            .await?;
+        if !known {
+            self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut missing)
+                .await?;
+        }
         // What the path's records wait for besides each other (6.2): a
         // reply's author's declaration, and the vouchers its basis names.
         // Without them the context would wait out its 20 minutes, and
@@ -3590,7 +3663,27 @@ impl Pull<'_> {
             &mut HashSet::new(),
             &mut Vec::new(),
         )
-        .await
+        .await?;
+        // The path came whole. A record of it that is neither held nor
+        // waiting now was refused, for room or by a limit, and would be
+        // again: what waits below it on this path, `record` too, can't be
+        // completed from this list, so it goes at once, as a reply with
+        // no room for itself does. Left waiting, it held the list for its
+        // 20 minutes, and its path was fetched again every round.
+        let mut broken = known;
+        for id in ids.iter().chain([&record]) {
+            if db.community_stored(id)? {
+                continue;
+            }
+            if !db.community_pending(id)? {
+                broken = true;
+                refused.insert(*id);
+            } else if broken && self.core.let_waiting_go(self.community, id)? {
+                refused.insert(*id);
+                pulled.passed_by += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Asks for `ids`, a `get` at a time, until each has come or been

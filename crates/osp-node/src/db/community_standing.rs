@@ -835,6 +835,23 @@ pub(super) fn read(
     })
 }
 
+/// Whether `identity` is a recognized member of `community` as last
+/// refreshed: one row by its key.
+pub(super) fn recognized(
+    conn: &rusqlite::Connection,
+    community: &str,
+    identity: &str,
+) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT status = 'member' FROM community_standing
+             WHERE community = ?1 AND identity = ?2",
+        )?
+        .query_row(params![community, identity], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 impl Db {
     /// Brings `community`'s derived standing up to `now` (ADR 0048 §5.3):
     /// a pull round does it after walking the vouchers.

@@ -2070,6 +2070,10 @@ const MIGRATIONS: &[&str] = &[
     // A visitor's private cache (ADR 0049, 6.4): no part of the
     // community store.
     visits::VISITS_STEP,
+    // Discussion's room, clarified 2026-12-28 (ADR 0049): what waits
+    // counted with the newcomers', the owner's own replies' bytes, and
+    // what has to be free before a horizon goes back.
+    community_discussion::DISCUSSION_ROOM_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR

@@ -793,6 +793,9 @@ impl Node {
         let signer = Signer::load(&home)?;
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
+        // The owner's own replies are marked as they're stored. One made
+        // by a build before the mark gets it here, once.
+        db.mark_own_replies(&signer.identity())?;
         db.standing_log().set(sim.record_standing_events);
         db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
