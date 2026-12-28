@@ -1140,7 +1140,7 @@ mod tests {
     use osp_proto::{
         Attachment, BlobHash, MediaKind,
         closing::{ThreadClosure, ThreadReopening},
-        community::CommunityDelete,
+        community::{CommunityDelete, Scope},
         placement::PlacementWithdrawal,
         types::Delete,
     };
@@ -1152,10 +1152,12 @@ mod tests {
         HOUR, at, essential_bytes, held, node, place, post_with, receipt, refused, served, take,
         take_placed, waiting, writer,
     };
+    use crate::db::community_replies::HeldReply;
     use crate::db::community_replies::tests::{
-        Said, Talk, declare, from_peer, hear, hear_with, say, talk,
+        Said, Talk, declare, from_peer, hear, hear_with, say, take_back, talk,
     };
     use crate::db::community_walk::tests::{key, sign_at};
+    use tempfile::TempDir;
 
     const MINUTE: i64 = 60 * 1000;
 
@@ -2329,6 +2331,405 @@ mod tests {
         }
         for (round, here) in held_by.iter().enumerate() {
             assert_eq!(here, &expected, "round {round}");
+        }
+    }
+
+    /// One record of a generated thread, as a peer offers it.
+    #[derive(Clone)]
+    enum Offer {
+        Placed(SignedObject, SignedObject),
+        Record(SignedObject),
+        /// A reply with its text beside it, and its author's declaration.
+        Said(Said, SignedObject),
+    }
+
+    /// A reply of a generated thread, and what its dates say becomes of
+    /// it.
+    struct Line {
+        said: Said,
+        author: usize,
+        /// Signed while the thread was open, under nothing that's out.
+        stays: bool,
+        /// Its author's delete, where there is one.
+        gone: Option<SignedObject>,
+    }
+
+    /// A thread somebody drew: what was signed, in the order it was
+    /// signed, and what a node that holds all of it should show.
+    struct Generated {
+        t: Talk,
+        offers: Vec<Offer>,
+        lines: Vec<Line>,
+        placements: Vec<SignedObject>,
+        /// The record that deletes Bob's post, where he deleted it.
+        deleted: Option<SignedObject>,
+        post: PostState,
+        closed: bool,
+        /// When the nodes are offered it.
+        end: i64,
+    }
+
+    const REACTIONS: [&str; 6] = [
+        "\u{1F331}",
+        "\u{1F345}",
+        "\u{1F525}",
+        "\u{1F33B}",
+        "\u{1F44D}",
+        "\u{1F44B}",
+    ];
+
+    /// Bob's post in Gardeners and about a week of what follows, drawn
+    /// from `seed`: Kim, Jo and Bob, founding members, write replies, and
+    /// Jimmy, a subscriber, reacts; each under the post or under any
+    /// earlier reply. Some take a reply back. Alice closes the thread and
+    /// reopens it, and people whose nodes haven't heard go on answering.
+    /// Bob takes the post out and puts it back. In two seeds of three he
+    /// deletes it at the end: with his own delete of the placement, or by
+    /// the post's own delete, which Kim's node carries in.
+    fn generated(seed: u64) -> Generated {
+        let t = pictured();
+        let c = t.w.c;
+        let mut draw = Draw(seed);
+        let people = [&t.w.kim, &t.w.jo, &t.w.bob, &t.w.jimmy];
+        let declarations = people.map(|k| declare(k, &t, at(1)));
+        let witnessed = |offers: &mut Vec<Offer>, placed: &SignedObject, at: i64| {
+            for witness in [&t.w.kim, &t.w.jo] {
+                offers.push(Offer::Record(receipt(witness, c, placed, at)));
+            }
+        };
+        let mut offers = vec![Offer::Placed(t.placed.clone(), t.post.clone())];
+        witnessed(&mut offers, &t.placed, at(1) + HOUR);
+        let mut lines: Vec<Line> = Vec::new();
+        let mut placements = vec![t.placed.clone()];
+        // Closures and reopenings in turn: an odd number is a closed
+        // thread.
+        let mut links: Vec<SignedObject> = Vec::new();
+        let mut out: Option<SignedObject> = None;
+        let mut jimmys = (0, 0);
+        let mut now = at(1) + 2 * HOUR;
+        for step in 0..48 {
+            now += (1 + draw.below(3) as i64) * HOUR + draw.below(50) as i64 * MINUTE;
+            let closed = links.len() % 2 == 1;
+            match draw.below(100) {
+                0..=14 if lines.iter().any(|l| l.gone.is_none()) => {
+                    let kept: Vec<usize> = (0..lines.len())
+                        .filter(|i| lines[*i].gone.is_none())
+                        .collect();
+                    let line = &mut lines[kept[draw.below(kept.len() as u64) as usize]];
+                    let gone = take_back(people[line.author], &t, &line.said, now);
+                    offers.push(Offer::Record(gone.clone()));
+                    line.gone = Some(gone);
+                }
+                15..=26 => {
+                    let link = match links.last() {
+                        Some(last) if closed => reopening(&t.w.alice, &t, last, now),
+                        last => closure(&t.w.alice, &t, last, now),
+                    };
+                    offers.push(Offer::Record(link.clone()));
+                    links.push(link);
+                }
+                27..=34 => match out.take() {
+                    Some(withdrawn) => {
+                        let back = place(&t.w.bob, c, &t.post, writer(), Some(&withdrawn), now);
+                        offers.push(Offer::Placed(back.clone(), t.post.clone()));
+                        witnessed(&mut offers, &back, now + 10 * MINUTE);
+                        placements.push(back);
+                    }
+                    None => {
+                        let last = placements.last().unwrap();
+                        let withdrawn = withdrawal(&t.w.bob, &t, last, now);
+                        offers.push(Offer::Record(withdrawn.clone()));
+                        out = Some(withdrawn);
+                    }
+                },
+                _ => {
+                    let mut author = draw.below(4) as usize;
+                    // A subscriber's ten a day (6.0e) aren't what this
+                    // test is about: Jimmy stays under them.
+                    let day = now.div_euclid(24 * HOUR);
+                    if author == 3 {
+                        if jimmys.0 != day {
+                            jimmys = (day, 0);
+                        }
+                        if jimmys.1 == 8 {
+                            author = 0;
+                        } else {
+                            jimmys.1 += 1;
+                        }
+                    }
+                    let under = (!lines.is_empty() && !draw.one_in(3))
+                        .then(|| draw.below(lines.len() as u64) as usize);
+                    let (basis, text) = if author == 3 {
+                        let emoji = REACTIONS[draw.below(REACTIONS.len() as u64) as usize];
+                        (None, emoji.to_string())
+                    } else {
+                        (
+                            Some(osp_proto::standing::IssuerBasis::Founding),
+                            format!("Line {step}"),
+                        )
+                    };
+                    let said = say(
+                        people[author],
+                        &t,
+                        under.map(|i| &lines[i].said),
+                        &declarations[author],
+                        basis,
+                        &text,
+                        now,
+                    );
+                    offers.push(Offer::Said(said.clone(), declarations[author].clone()));
+                    lines.push(Line {
+                        said,
+                        author,
+                        stays: !closed && under.is_none_or(|i| lines[i].stays),
+                        gone: None,
+                    });
+                }
+            }
+        }
+        let last = placements.last().unwrap();
+        let deleted = match seed % 3 {
+            0 => None,
+            1 => Some(own_delete(&t.w.bob, &t, last, now + HOUR)),
+            _ => {
+                let bobs = ordinary_delete(&t.w.bob, &t.post, now + HOUR);
+                Some(carried(1, &t, last, &bobs, now + 2 * HOUR))
+            }
+        };
+        offers.extend(deleted.iter().cloned().map(Offer::Record));
+        let post = match (&deleted, &out) {
+            (Some(_), _) => PostState::Deleted,
+            (None, Some(_)) => PostState::Withdrawn,
+            (None, None) => PostState::Shown,
+        };
+        Generated {
+            closed: links.len() % 2 == 1,
+            t,
+            offers,
+            lines,
+            placements,
+            deleted,
+            post,
+            end: now + 3 * HOUR,
+        }
+    }
+
+    /// Whether the node has the record, stored or waiting.
+    fn has(db: &Db, obj: &SignedObject) -> bool {
+        held(db, obj) || db.community_pending(&obj.id()).unwrap()
+    }
+
+    /// Whether the node has the reply's text where a reader or a peer
+    /// could be given it: beside the stored reply.
+    fn text_shown(db: &Db, said: &Said) -> bool {
+        db.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM community_replies
+                                WHERE id = ?1 AND (salt IS NOT NULL OR text IS NOT NULL))",
+                params![said.0.id().to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    impl Generated {
+        fn offer(&self, db: &Db, i: usize, now: i64) {
+            match &self.offers[i] {
+                Offer::Placed(placed, post) => {
+                    db_take(db, placed, post, now);
+                }
+                Offer::Record(obj) => {
+                    from_peer(db, obj, now).unwrap();
+                }
+                // The node asks for a declaration only as what a reply
+                // waits for, and is sent it then.
+                Offer::Said(said, declaration) => {
+                    if let Received::Waiting { missing } = hear(db, said, now).unwrap()
+                        && missing.contains(&declaration.id())
+                    {
+                        from_peer(db, declaration, now).unwrap();
+                    }
+                }
+            }
+        }
+
+        /// A node never shows or serves what it knows was deleted. For a
+        /// reply: from the moment it has its author's delete, stored or
+        /// waiting, the text isn't beside the reply. For Bob's post: from
+        /// the moment it holds the delete and the placement the delete
+        /// names, no placement of the post has the post beside it, is
+        /// live, or wants its files.
+        ///
+        /// Two things this doesn't say, both as built. A delete a member
+        /// signed is kept ahead of the placement it names, and until that
+        /// placement comes the node can't tell which post it is of: an
+        /// earlier placement of the same post that comes in between is
+        /// shown until then. And a reply that waits here, for its thread
+        /// or the reply above it, waits with the text that came beside
+        /// it, though its delete is here: up to its 20 minutes, where no
+        /// reader and no peer is given it, and never once it's stored.
+        fn nothing_deleted_shows(&self, db: &Db, when: &str) {
+            for line in &self.lines {
+                if line.gone.as_ref().is_some_and(|gone| has(db, gone)) {
+                    assert!(!text_shown(db, &line.said), "{when}");
+                }
+            }
+            let named = self.placements.last().unwrap();
+            if self.deleted.as_ref().is_some_and(|d| held(db, d)) && held(db, named) {
+                for placed in &self.placements {
+                    assert!(!post_here(db, placed) && !live(db, placed), "{when}");
+                    assert_eq!(files_wanted(db, placed), 0, "{when}");
+                }
+            }
+        }
+
+        /// What a node's round does for the records that wait
+        /// (`placements_round` in `community_placements.rs`).
+        fn round(&self, db: &Db, now: i64) {
+            let c = &self.t.w.c;
+            db.retry_unproved(c, now, |o| o.verify()).unwrap();
+            db.placements_round(c, now).unwrap();
+            db.retry_replies(c, now, |o| o.verify()).unwrap();
+            db.expire_community_pending(now).unwrap();
+        }
+
+        /// A node that's offered the records in `order`, with a round
+        /// after every seventh, two minutes on, so the feed takes about
+        /// as long as a record may wait. Half way it's shut down and
+        /// started again, where `restart`.
+        ///
+        /// Then its peers offer all of it twice more, as its later pulls
+        /// would, since by then some records have waited out their 20
+        /// minutes. Once isn't enough: a round lets a declaration go that
+        /// no held reply names, and a reply that still waited for
+        /// something else then waits for the declaration, which it's sent
+        /// when it's offered again. After that nothing waits.
+        fn fed(&self, order: &[usize], restart: bool, name: &str) -> (TempDir, Db) {
+            let (dir, mut db) = node(&self.t.w);
+            let mut now = self.end;
+            for (n, i) in order.iter().enumerate() {
+                self.offer(&db, *i, now);
+                self.nothing_deleted_shows(&db, &format!("{name}, offer {n}"));
+                if n % 7 == 6 {
+                    now += 2 * MINUTE;
+                    self.round(&db, now);
+                }
+                if restart && n == order.len() / 2 {
+                    drop(db);
+                    db = Db::open(&dir.path().join("t.db")).unwrap();
+                }
+            }
+            for pass in 0..2 {
+                now += 2 * MINUTE;
+                for i in order {
+                    self.offer(&db, *i, now);
+                    self.nothing_deleted_shows(&db, &format!("{name}, pass {pass}"));
+                }
+                self.round(&db, now);
+            }
+            self.round(&db, now + 21 * MINUTE);
+            assert_eq!(waiting(&db), 0, "{name}");
+            (dir, db)
+        }
+
+        /// What the node shows of the thread, and what it serves of the
+        /// community's posts and discussion.
+        fn picture(&self, db: &Db) -> Picture {
+            let t = &self.t;
+            let mut served = Vec::new();
+            for scope in [Scope::Content, Scope::Discussion] {
+                let listed = db.community_ids(&t.w.c, scope, 0, 10_000).unwrap();
+                let mut ids: Vec<ObjectId> = listed.into_iter().map(|r| r.id).collect();
+                ids.sort();
+                served.push(ids);
+            }
+            Picture {
+                post: state(db, t, &t.w.bob),
+                posts_here: self.placements.iter().map(|p| post_here(db, p)).collect(),
+                closed: db.thread_closed_at(&t.w.c, &t.thread, self.end).unwrap(),
+                replies: db.thread_replies(&t.w.c, &t.thread).unwrap(),
+                served,
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Picture {
+        post: Option<PostState>,
+        /// For each placement, whether the post is kept beside it.
+        posts_here: Vec<bool>,
+        closed: bool,
+        replies: Vec<HeldReply>,
+        /// The IDs a peer is listed of posts, and of discussion.
+        served: Vec<Vec<ObjectId>>,
+    }
+
+    /// Twelve generated threads, each offered to five nodes: as it was
+    /// signed, backwards, and three times shuffled with one record in
+    /// four offered twice; all but the first are restarted half way.
+    ///
+    /// The five end with the same thread and serve the same records. The
+    /// thread is the one the records' dates say: the replies signed while
+    /// it was open and under nothing that's out, in the order of their
+    /// dates, each with its text unless its author took it back; and the
+    /// post shown, withdrawn or deleted as Bob left it.
+    ///
+    /// And at no moment on the way does a node show what it knows was
+    /// deleted, whatever came first (`nothing_deleted_shows`).
+    #[test]
+    fn generated_threads_in_any_order_twice_over_and_across_a_restart_are_the_same_thread() {
+        for seed in 6400..6412 {
+            let g = generated(seed);
+            let n = g.offers.len();
+            let mut draw = Draw(seed * 31 + 7);
+            let mut pictures = Vec::new();
+            for node in 0..5 {
+                let mut order: Vec<usize> = (0..n).collect();
+                match node {
+                    0 => {}
+                    1 => order.reverse(),
+                    _ => {
+                        for i in 0..n {
+                            if draw.one_in(4) {
+                                order.push(i);
+                            }
+                        }
+                        for i in (1..order.len()).rev() {
+                            order.swap(i, draw.below(i as u64 + 1) as usize);
+                        }
+                    }
+                }
+                let name = format!("seed {seed}, node {node}");
+                let (_dir, db) = g.fed(&order, node > 0, &name);
+                pictures.push((name, g.picture(&db)));
+            }
+
+            let first = &pictures[0].1;
+            assert_eq!(first.post, Some(g.post), "seed {seed}");
+            let last = g.placements.len() - 1;
+            for (i, here) in first.posts_here.iter().enumerate() {
+                let expected = g.post == PostState::Shown && i == last;
+                assert_eq!(*here, expected, "seed {seed}, placement {i}");
+            }
+            assert_eq!(first.closed, g.closed, "seed {seed}");
+            let expected: Vec<(ObjectId, Option<String>)> = g
+                .lines
+                .iter()
+                .filter(|l| l.stays)
+                .map(|l| {
+                    let text = l.gone.is_none().then(|| l.said.1.text.clone());
+                    (l.said.0.id(), text)
+                })
+                .collect();
+            let held: Vec<(ObjectId, Option<String>)> = first
+                .replies
+                .iter()
+                .map(|r| (r.id, r.text.clone()))
+                .collect();
+            assert_eq!(held, expected, "seed {seed}");
+            for (name, picture) in &pictures[1..] {
+                assert_eq!(picture, first, "{name}");
+            }
         }
     }
 }
