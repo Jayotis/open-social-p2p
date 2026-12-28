@@ -35,6 +35,9 @@
 //!   nothing is fetched for it until there's a tenth of the room more
 //!   than when it was last tried: it used to be fetched every round.
 //!   Talk goes on meanwhile, and when Jo gives it room the note comes.
+//!   A second note, which only Kim's node lists, is met rounds after the
+//!   lists start over: the node remembers the room it tried with, where
+//!   it used to start its lists over at every meeting.
 //! - **Newcomers have their tenth, and no more than it at anyone's
 //!   cost.** The room is full of members' talk when Ned and Nora, two
 //!   newcomers, answer. A member's oldest reply goes for theirs while
@@ -512,6 +515,57 @@ async fn a_record_with_no_room_is_tried_again_when_theres_more(dir: &Path) {
     assert_eq!(holds(&said).await, [5, 6]);
     assert_eq!(rounds(&jo, 3).await, 0);
     whole(&jo, community, tomatoes, room, "with room for the note").await;
+
+    // A second note, larger again than all that could go, which only
+    // Kim's node lists; Jo's node pulls from Kim's every other round. It's
+    // refused, and the lists start over in a round that doesn't meet it
+    // again. That round used to end with the community not behind, the
+    // node forgot it had tried, and each time it met the note it started
+    // its lists over once more: the note was fetched at every meeting.
+    let other = discussion::note(
+        &gail,
+        community,
+        &"another long note ".repeat(860),
+        discussion::now(),
+    );
+    let other_size = serde_json::to_string(&other).unwrap().len() as u64;
+    let free = room - records(&jo, &community);
+    assert!(
+        other_size > 2 * one + free,
+        "{other_size}, {one} a reply, {free} free"
+    );
+    write(&kim, &other);
+    let mut fetched = 0;
+    for _ in 0..4 {
+        fetched += hears(&jo, community, &[&kim]).await.fetched;
+        fetched += rounds(&jo, 2).await;
+    }
+    assert!(
+        !discussion::stored(&jo, &other),
+        "the second note found room"
+    );
+    assert!(fetched <= 2, "the second note was fetched {fetched} times");
+    assert!(jo.community_behind(&community).unwrap(), "not behind");
+    assert_eq!(holds(&said).await, [5, 6], "a reply went for nothing");
+
+    // With room for it, the lists start over, and it comes the next time
+    // Kim's node is pulled from, once. The round before that pull may
+    // bring back replies that went, into room nothing else has asked for
+    // yet; they give way to the note.
+    let room = room + other_size + other_size / 4;
+    jo.set_community_quota(room).await.unwrap();
+    rounds(&jo, 1).await;
+    let from_kim = hears(&jo, community, &[&kim]).await.fetched;
+    assert!(
+        discussion::stored(&jo, &other),
+        "the second note didn't come"
+    );
+    assert_eq!(from_kim, 1, "the second note, once");
+    rounds(&jo, 3).await;
+    let more = hears(&jo, community, &[&kim]).await.fetched + rounds(&jo, 2).await;
+    assert_eq!(more, 0, "fetched again with nothing new");
+    assert!(!jo.community_behind(&community).unwrap());
+    whole(&jo, community, tomatoes, room, "with room for both notes").await;
 
     for node in [alice, kim, jimmy, jo] {
         node.shutdown().await.unwrap();

@@ -75,11 +75,11 @@ pub(crate) struct Room {
     /// Communities where a record of the owner's own found no room since
     /// the budget or their limit last changed (Doc 44, R2).
     pub(crate) own_refused: Mutex<BTreeSet<CommunityId>>,
-    /// Communities still behind after their lists were started over for
-    /// room: the least room for records each has had since, in bytes.
-    /// Its lists start over again once there's a tenth of its room more
-    /// than that (`Core::refresh_record_rooms`). Kept while the node
-    /// runs: after a restart it tries once more.
+    /// Communities whose lists were started over for room: the room for
+    /// records each had then, or the least it has had since, in bytes.
+    /// One that is behind starts its lists over again once there's a
+    /// tenth of its room more than that (`Core::refresh_record_rooms`).
+    /// Kept while the node runs: after a restart it tries once more.
     pub(crate) tried_room: Mutex<std::collections::BTreeMap<CommunityId, u64>>,
     /// Each community's horizon for discussion, if it has one (ADR 0049,
     /// 6.0c): the date its node lists discussion after. Where it starts
