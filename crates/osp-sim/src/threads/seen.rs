@@ -452,19 +452,12 @@ pub async fn threads_of(
             .concat(),
         );
         let all = hex8(&all);
-        if last.get(post) == Some(&all) {
-            continue;
-        }
-        let evidence = short(
-            [
-                ids(&held.placements),
-                ids(&held.withdrawals),
-                ids(&held.closings),
-                vec![held.post_gone.to_string()],
-            ]
-            .concat(),
-        );
-        // What the node shows of the thread's replies.
+        // What the node shows of the thread's replies, and whether it
+        // says earlier ones aren't kept. Asked before the thread is
+        // found unchanged: a reply that came and went for room within
+        // the day leaves what the node holds as it was, and what it says
+        // of the thread isn't. Left out, the judge read the day before's
+        // answer for it.
         let (shown, part_unkept) = match node
             .handle(ClientRequest::CommunityThread {
                 community: *community,
@@ -481,6 +474,19 @@ pub async fn threads_of(
             ),
             _ => (HashMap::new(), false),
         };
+        let seen = format!("{all}{part_unkept}");
+        if last.get(post) == Some(&seen) {
+            continue;
+        }
+        let evidence = short(
+            [
+                ids(&held.placements),
+                ids(&held.withdrawals),
+                ids(&held.closings),
+                vec![held.post_gone.to_string()],
+            ]
+            .concat(),
+        );
         let mut replies = Vec::new();
         // What it holds live, and what it shows that isn't: a deleted
         // reply's place, kept for what answered it.
@@ -551,7 +557,7 @@ pub async fn threads_of(
             part_unkept,
             replies,
         });
-        last.insert(*post, all);
+        last.insert(*post, seen);
     }
     // A thread the node held and holds nothing of any more.
     let gone: Vec<ObjectId> = last
@@ -714,6 +720,12 @@ pub struct HourSeen {
     pub discussion_bytes: u64,
     #[serde(default)]
     pub own_bytes: u64,
+    /// Of its discussion, the replies that could give way to another
+    /// record: all but the owner's own and the ones above hers, which
+    /// stay with them. Added up from the replies themselves, not read
+    /// from the totals the node's budget goes by.
+    #[serde(default)]
+    pub gives_bytes: u64,
     #[serde(default)]
     pub room_bytes: u64,
 }

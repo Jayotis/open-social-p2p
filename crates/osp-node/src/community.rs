@@ -4608,14 +4608,15 @@ impl Node {
     }
 
     /// `community`'s horizon for discussion once this node has started
-    /// one (none inside: it lists from the start), and the bytes of its
-    /// owner's own replies, which give way to nothing. Unlike
+    /// one (none inside: it lists from the start), the bytes of its
+    /// owner's own replies, which give way to nothing, and the bytes of
+    /// the replies that could give way to another record. Unlike
     /// `discussion_horizon` it starts no horizon. For `osp-sim`.
     #[cfg(feature = "sim")]
     pub fn community_discussion_stands(
         &self,
         community: &CommunityId,
-    ) -> Result<(Option<Option<i64>>, u64)> {
+    ) -> Result<(Option<Option<i64>>, u64, u64)> {
         self.core.db.discussion_stands(
             &community.to_string(),
             &self.core.signer.identity().to_string(),

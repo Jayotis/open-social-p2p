@@ -254,13 +254,20 @@ impl Db {
 
     /// How `community`'s discussion stands here, read without setting
     /// anything: its horizon once the node has started one (none inside:
-    /// it lists from the start), and the bytes of `owner`'s own replies,
-    /// which give way to nothing.
+    /// it lists from the start), the bytes of `owner`'s own replies,
+    /// which give way to nothing, and the bytes of the replies that could
+    /// give way to another record: all but hers and the ones above hers,
+    /// which stay with them.
+    ///
+    /// The last is added up from the replies and who wrote them, every
+    /// path up from one of hers walked. It reads none of the marks or
+    /// totals the node's budget goes by, so the judge's "behind with
+    /// something to give" doesn't rest on the figure it checks.
     pub(crate) fn discussion_stands(
         &self,
         community: &str,
         owner: &str,
-    ) -> Result<(Option<Option<i64>>, u64)> {
+    ) -> Result<(Option<Option<i64>>, u64, u64)> {
         let conn = self.conn();
         let horizon = conn
             .prepare_cached(
@@ -274,7 +281,20 @@ impl Db {
                  WHERE community = ?1 AND author = ?2",
             )?
             .query_row(params![community, owner], |r| r.get(0))?;
-        Ok((horizon, own.max(0) as u64))
+        let gives: i64 = conn
+            .prepare_cached(
+                "WITH RECURSIVE above(id) AS (
+                     SELECT parent FROM community_replies
+                     WHERE community = ?1 AND author = ?2 AND parent IS NOT NULL
+                     UNION
+                     SELECT r.parent FROM community_replies r JOIN above ON r.id = above.id
+                     WHERE r.parent IS NOT NULL)
+                 SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
+                 WHERE community = ?1 AND author <> ?2
+                   AND id NOT IN (SELECT id FROM above)",
+            )?
+            .query_row(params![community, owner], |r| r.get(0))?;
+        Ok((horizon, own.max(0) as u64, gives.max(0) as u64))
     }
 
     /// The records that wait in the pending table: on the node, and in

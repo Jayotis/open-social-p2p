@@ -1619,7 +1619,7 @@ impl World {
                 *m = (m.0.max(all), m.1.max(most));
             }
             if let Some(c) = n.community
-                && let (Some(stands), _) = n
+                && let (Some(stands), _, _) = n
                     .peer
                     .node
                     .community_discussion_stands(&self.state.communities[c].id)?
@@ -1781,7 +1781,7 @@ impl World {
                     .iter()
                     .find(|c| c.id == sub.community)
                     .map_or_else(|| sub.community.to_string(), |c| c.name.clone());
-                let (horizon, own_bytes) =
+                let (horizon, own_bytes, gives_bytes) =
                     n.peer.node.community_discussion_stands(&sub.community)?;
                 line.communities.push(HourSeen {
                     community: name,
@@ -1792,6 +1792,7 @@ impl World {
                     records_bytes: n.peer.node.community_record_bytes(&sub.community)?.0,
                     discussion_bytes: n.peer.node.community_discussion_bytes(&sub.community)?,
                     own_bytes,
+                    gives_bytes,
                     room_bytes: n.peer.node.community_room_bytes(&sub.community)?,
                 });
             }

@@ -956,7 +956,11 @@ fn read_hours(run: &Run) -> Result<Hours> {
             for c in &line.communities {
                 h.hours += 1;
                 if c.behind {
-                    let fixed = c.records_bytes.saturating_sub(c.discussion_bytes) + c.own_bytes;
+                    // What gives way to no other record: all its records
+                    // but the replies that could go. The owner's replies
+                    // stay, and so do the ones above hers, the
+                    // declarations kept as evidence and the deletes.
+                    let fixed = c.records_bytes.saturating_sub(c.gives_bytes);
                     if c.room_bytes > 0 && fixed + SMALL_RECORD > c.room_bytes {
                         h.behind_full += 1;
                     } else {
@@ -964,8 +968,12 @@ fn read_hours(run: &Run) -> Result<Hours> {
                             x,
                             line.at_ms,
                             format!(
-                                "records {} B, of them discussion {} B, of that the owner's own {} B; room {} B",
-                                c.records_bytes, c.discussion_bytes, c.own_bytes, c.room_bytes
+                                "records {} B, of them discussion {} B, of that the owner's own {} B and {} B that could give way; room {} B",
+                                c.records_bytes,
+                                c.discussion_bytes,
+                                c.own_bytes,
+                                c.gives_bytes,
+                                c.room_bytes
                             ),
                         ));
                     }
@@ -2887,7 +2895,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "No node calls its community behind while what it holds could give way for a record.",
             format!(
-                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {} node-hours behind with no room to give, the records other than others' replies leaving under 1 KiB of the community's room. The owner's own posts' files aren't told apart from other copies: each miss is to be read.",
+                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {} node-hours behind with no room to give, its records leaving under 1 KiB of the community's room once the replies that could give way are taken off. Those are every reply but the owner's own and the ones above hers, which stay with them, added up from the replies and not from the node's own totals. The owner's own posts' files aren't told apart from other copies: each miss is to be read.",
                 behind_full
             ),
         ),
