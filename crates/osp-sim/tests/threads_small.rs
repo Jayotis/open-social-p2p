@@ -360,20 +360,18 @@ async fn a_small_world() {
     );
     assert!(n("horizon_on") > 0, "a horizon moved on as replies went");
     assert_eq!(n("deletes_unplaced"), 0);
-    // Two integrity marks aren't asserted in this copy, either way: what
-    // they show is how a node behaves with far too little room, which is
-    // reported with the harness (`docs/testing/p12-threads.md`, "What the
-    // small world showed") and is no claim of this test, which is about
-    // whether the harness counts what it says.
-    //
-    // - `never_behind`: a world this small grows its other records
-    //   several times over in the day (a newcomer joins, a Writer is
-    //   recognized) against a room fixed at the day's start, and some
-    //   nodes pass ordinary records over for hours.
-    // - `offered_is_taken`: in one run of six, the newcomer's node had
-    //   eight replies waiting for hours with neither a wake nor a
-    //   "waited out" in its log.
-    assert_integrity(&judged, &["never_behind", "offered_is_taken"]);
+    // Every integrity mark holds in this copy too. Two of them were
+    // exceptions here until the node was corrected (#642): nodes were
+    // behind for hours while they held replies that could give way, and
+    // replies waited with nothing in the log to say what became of them.
+    assert_integrity(&judged, &[]);
+    // Nodes this short of room are behind, and each such hour is one the
+    // judge can account for.
+    assert!(
+        n("behind_no_room_hours") + n("behind_waits_for_a_tenth_hours") + n("behind_tried_hours")
+            > 0,
+        "no node was behind for want of room"
+    );
     for key in ["members_not_let_go_for_newcomers", "says_part_unkept"] {
         assert_eq!(
             judged.mark(key).unwrap().verdict,

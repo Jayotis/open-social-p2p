@@ -48,6 +48,11 @@ pub enum Why {
     Closed,
     /// Tombstones past their room.
     Tombstones,
+    /// A reply that waited: what it waited for came and found no room.
+    Waited,
+    /// A reply that waited: room for its author's declaration, which the
+    /// author's other waiting replies stand on.
+    Declaration,
 }
 
 impl Why {
@@ -61,6 +66,8 @@ impl Why {
             Why::Opened => "opened",
             Why::Closed => "closed",
             Why::Tombstones => "tombstones",
+            Why::Waited => "waited",
+            Why::Declaration => "declaration",
         }
     }
 
@@ -73,17 +80,20 @@ impl Why {
             "opened" => Why::Opened,
             "closed" => Why::Closed,
             "tombstones" => Why::Tombstones,
+            "waited" => Why::Waited,
+            "declaration" => Why::Declaration,
             _ => Why::Fit,
         }
     }
 }
 
 /// Something that went: a reply (`id`, with its `author` and whether a
-/// member's or a newcomer's), or `count` copies of files or tombstones.
+/// member's or a newcomer's), a record of discussion that waited (`id`,
+/// with who signed it), or `count` copies of files or tombstones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gone {
     pub community: String,
-    /// `reply`, `copy` or `tombstone`.
+    /// `reply`, `waiting`, `copy` or `tombstone`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -140,6 +150,38 @@ pub(super) fn reply(
         1,
         bytes,
         now,
+    )
+}
+
+/// Notes that the record of discussion `id`, which waits in the pending
+/// table, is let go from it: called before its row goes. A reply that
+/// waits and is let go for room, or with a declaration that found none,
+/// is neither woken nor waited out, and without a row here nothing
+/// would say what became of it.
+pub(super) fn waiting(tx: &Transaction, id: &str) -> Result<()> {
+    if !ON.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let row: Option<(String, Option<String>, i64)> = tx
+        .prepare_cached(
+            "SELECT community, actor, bytes FROM community_pending
+             WHERE id = ?1 AND room IS NOT NULL",
+        )?
+        .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let Some((community, actor, bytes)) = row else {
+        return Ok(());
+    };
+    note(
+        tx,
+        &community,
+        "waiting",
+        Some(id),
+        None,
+        actor.as_deref(),
+        1,
+        bytes.max(0) as u64,
+        super::now_ms(),
     )
 }
 

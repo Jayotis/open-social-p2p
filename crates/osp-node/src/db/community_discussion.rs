@@ -729,6 +729,8 @@ fn give_waiting(tx: &Transaction, community: &str, need: u64) -> Result<u64> {
 /// Takes the record `id` out of the pending table, with what it waited
 /// for.
 fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
+    #[cfg(feature = "sim")]
+    super::discussion_gone::waiting(tx, id)?;
     tx.prepare_cached("DELETE FROM community_waits WHERE waiting = ?1")?
         .execute(params![id])?;
     tx.prepare_cached("DELETE FROM community_pending WHERE id = ?1")?
@@ -742,6 +744,8 @@ fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
 /// and everything listed after it was fetched again every round.
 /// Returns their bytes.
 pub(super) fn drop_waiting_for(tx: &Transaction, declaration: &str) -> Result<u64> {
+    #[cfg(feature = "sim")]
+    let _why = super::discussion_gone::because(super::discussion_gone::Why::Waited);
     let waiting: Vec<(String, i64)> = tx
         .prepare_cached(
             "SELECT p.id, p.bytes FROM community_waits w
@@ -788,6 +792,8 @@ pub(super) fn give_waiting_for(
     if gone < need || go == waiting.len() {
         return Ok(None);
     }
+    #[cfg(feature = "sim")]
+    let _why = super::discussion_gone::because(super::discussion_gone::Why::Declaration);
     for (id, _) in &waiting[..go] {
         drop_waiting(tx, id)?;
     }
@@ -1470,6 +1476,8 @@ impl Db {
             .query_row(params![id], |r| r.get(0))
             .optional()?;
         if bytes.is_some() {
+            #[cfg(feature = "sim")]
+            let _why = super::discussion_gone::because(super::discussion_gone::Why::Waited);
             drop_waiting(&tx, &id)?;
             tx.commit()?;
         }

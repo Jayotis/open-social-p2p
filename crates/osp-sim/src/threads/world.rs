@@ -1793,6 +1793,7 @@ impl World {
                     discussion_bytes: n.peer.node.community_discussion_bytes(&sub.community)?,
                     own_bytes,
                     gives_bytes,
+                    tried_bytes: n.peer.node.community_room_tried(&sub.community),
                     room_bytes: n.peer.node.community_room_bytes(&sub.community)?,
                 });
             }

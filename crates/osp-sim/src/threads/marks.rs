@@ -891,7 +891,15 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
             }
         }
         for (id, at) in waiting {
-            if at + WAITS_MS + TAKEN_WITHIN_MS < run.end_ms {
+            // Let go from waiting, for room or with what it waited for:
+            // the node's rows of what left say so, and why.
+            let let_go = gone.waited[x]
+                .get(&id)
+                .and_then(|rows| rows.iter().find(|(_, went)| *went >= at));
+            if let Some((why, _)) = let_go {
+                became(&format!("let go while it waited: {}", why_word(*why)));
+                taken.ok();
+            } else if at + WAITS_MS + TAKEN_WITHIN_MS < run.end_ms {
                 became("waiting past its 20 minutes, no reason logged");
                 taken.fail(|| {
                     format!(
@@ -925,13 +933,24 @@ struct Hours {
     lists: Vec<BTreeMap<i64, Vec<usize>>>,
     /// The hour to how many lists each node is on.
     on: BTreeMap<i64, Vec<u16>>,
-    /// Each hour a node called its community behind while what it held
-    /// could give way for a small record, with what it held.
+    /// Each hour a node called its community behind with room it hadn't
+    /// tried: what it held could give way for a record, and the node
+    /// hadn't started its lists over with that much room already. With
+    /// what it held.
     behind: Vec<(usize, i64, String)>,
     /// Hours a node called its community behind with no room to give:
-    /// its records other than others' replies left less than a small
-    /// record's room of what the community may grow to.
+    /// its records, less the replies that could give way, left less
+    /// than a small record's room of what the community may grow to.
     behind_full: u64,
+    /// Hours behind where less than a tenth of the community's room
+    /// could be made: what a node waits for before it starts its lists
+    /// over (ADR 0047, 4.5).
+    behind_waits: u64,
+    /// Hours behind where the node had started its lists over with that
+    /// much room, or within a tenth of it, and a record still found
+    /// none: one larger than all that could go, or one that has to wait
+    /// for what it names, which waits only in room that's free.
+    behind_tried: u64,
     hours: u64,
     most_pending: u64,
 }
@@ -942,6 +961,8 @@ fn read_hours(run: &Run) -> Result<Hours> {
         on: BTreeMap::new(),
         behind: Vec::new(),
         behind_full: 0,
+        behind_waits: 0,
+        behind_tried: 0,
         hours: 0,
         most_pending: 0,
     };
@@ -961,19 +982,34 @@ fn read_hours(run: &Run) -> Result<Hours> {
                     // stay, and so do the ones above hers, the
                     // declarations kept as evidence and the deletes.
                     let fixed = c.records_bytes.saturating_sub(c.gives_bytes);
+                    // What could be made free for a record, and what a
+                    // node waits for before it starts its lists over.
+                    let could = c.room_bytes.saturating_sub(fixed);
+                    let wants = SMALL_RECORD.max(c.room_bytes / 10);
                     if c.room_bytes > 0 && fixed + SMALL_RECORD > c.room_bytes {
                         h.behind_full += 1;
+                    } else if c.room_bytes > 0 && could < wants {
+                        h.behind_waits += 1;
+                    } else if c
+                        .tried_bytes
+                        .is_some_and(|tried| could < tried.saturating_add(wants))
+                    {
+                        h.behind_tried += 1;
                     } else {
                         h.behind.push((
                             x,
                             line.at_ms,
                             format!(
-                                "records {} B, of them discussion {} B, of that the owner's own {} B and {} B that could give way; room {} B",
+                                "records {} B, of them discussion {} B, of that the owner's own {} B and {} B that could give way; room {} B; {}",
                                 c.records_bytes,
                                 c.discussion_bytes,
                                 c.own_bytes,
                                 c.gives_bytes,
-                                c.room_bytes
+                                c.room_bytes,
+                                match c.tried_bytes {
+                                    Some(tried) => format!("its lists last started over with {tried} B of room"),
+                                    None => "its lists weren't started over since it fell behind".into(),
+                                }
                             ),
                         ));
                     }
@@ -1036,6 +1072,9 @@ struct Gone {
     /// last time it did, and to every time it did.
     reply: Vec<HashMap<u32, (GoneWhy, i64)>>,
     times: Vec<HashMap<u32, Vec<i64>>>,
+    /// For each node, a reply that waited there and was let go from
+    /// waiting, by its ID: why and when, each time.
+    waited: Vec<HashMap<String, Vec<(GoneWhy, i64)>>>,
     rows: Vec<(usize, DiscussionGone)>,
 }
 
@@ -1043,6 +1082,7 @@ fn read_gone(run: &Run) -> Result<Gone> {
     let mut gone = Gone {
         reply: vec![HashMap::new(); run.nodes.len()],
         times: vec![HashMap::new(); run.nodes.len()],
+        waited: vec![HashMap::new(); run.nodes.len()],
         rows: Vec::new(),
     };
     for x in 0..run.nodes.len() {
@@ -1056,6 +1096,14 @@ fn read_gone(run: &Run) -> Result<Gone> {
             {
                 gone.reply[x].insert(n, (row.why, row.at_ms));
                 gone.times[x].entry(n).or_default().push(row.at_ms);
+            }
+            if row.kind == "waiting"
+                && let Some(id) = &row.id
+            {
+                gone.waited[x]
+                    .entry(id.clone())
+                    .or_default()
+                    .push((row.why, row.at_ms));
             }
             gone.rows.push((x, row));
         }
@@ -1073,6 +1121,8 @@ fn why_word(why: GoneWhy) -> &'static str {
         GoneWhy::Opened => "room for an older reply the owner opened",
         GoneWhy::Closed => "its thread was closed at its date",
         GoneWhy::Tombstones => "deleted marks past their room",
+        GoneWhy::Waited => "what it waited for found no room",
+        GoneWhy::Declaration => "room for its author's declaration",
     }
 }
 
@@ -2577,6 +2627,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         let what = match (row.kind.as_str(), row.part.as_deref()) {
             ("reply", Some("members")) => "a member's reply".to_string(),
             ("reply", _) => "a newcomer's reply".to_string(),
+            ("waiting", _) => "a reply that waited".to_string(),
             ("copy", _) => "copies of files".to_string(),
             ("tombstone", _) => "deleted marks".to_string(),
             (other, _) => other.to_string(),
@@ -2682,6 +2733,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         }
     }
     let behind_full = hours.behind_full;
+    let (behind_waits, behind_tried) = (hours.behind_waits, hours.behind_tried);
     let behind = Tally {
         judged: hours.hours,
         failed: hours.behind.len() as u64,
@@ -2893,10 +2945,9 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "never_behind",
             5,
             Sort::Integrity,
-            "No node calls its community behind while what it holds could give way for a record.",
+            "No node calls its community behind while there is room it hasn't tried.",
             format!(
-                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {} node-hours behind with no room to give, its records leaving under 1 KiB of the community's room once the replies that could give way are taken off. Those are every reply but the owner's own and the ones above hers, which stay with them, added up from the replies and not from the node's own totals. The owner's own posts' files aren't told apart from other copies: each miss is to be read.",
-                behind_full
+                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {behind_full} node-hours behind with no room to give, its records leaving under 1 KiB of the community's room once the replies that could give way are taken off; {behind_waits} where less than a tenth of the room could be made, which a node waits for before it starts its lists over; and {behind_tried} where it had started them over with that much room, or within a tenth of it, and a record still found none (one larger than all that could go, or one that waits for what it names, which waits only in free room). The replies that could give way are every reply but the owner's own and the ones above hers, added up from the replies and not from the node's own totals. The room a node last tried with is the node's own figure. The owner's own posts' files aren't told apart from other copies: each miss is to be read."
             ),
         ),
         says_unkept.mark(
@@ -3079,6 +3130,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("deletes_unplaced".into(), deletes_unplaced);
     count("gone_rows".into(), gone.rows.len() as u64);
     count("behind_no_room_hours".into(), behind_full);
+    count("behind_waits_for_a_tenth_hours".into(), behind_waits);
+    count("behind_tried_hours".into(), behind_tried);
     count("confirmed_kept_without_two".into(), confirmed_kept);
     count("placements_no_longer_held".into(), placements_unheld);
     for (community, v) in &first_vouchers {
