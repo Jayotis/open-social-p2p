@@ -1,5 +1,5 @@
 //! For the simulator only (`sim`): what left a community's discussion,
-//! and why. A measured run of ADR 0049's stage 6.5 judges "no member's
+//! and why, and the receipts that left the node. A measured run of ADR 0049's stage 6.5 judges "no member's
 //! reply goes for a newcomer's" from these, not from what a node holds
 //! before and after (`docs/testing/p12-threads.md`).
 //!
@@ -89,11 +89,12 @@ impl Why {
 
 /// Something that went: a reply (`id`, with its `author` and whether a
 /// member's or a newcomer's), a record of discussion that waited (`id`,
-/// with who signed it), or `count` copies of files or tombstones.
+/// with who signed it), a receipt (`id`, with its witness), or `count`
+/// copies of files or tombstones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gone {
     pub community: String,
-    /// `reply`, `waiting`, `copy` or `tombstone`.
+    /// `reply`, `waiting`, `receipt`, `copy` or `tombstone`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -179,6 +180,36 @@ pub(super) fn waiting(tx: &Transaction, id: &str) -> Result<()> {
         Some(id),
         None,
         actor.as_deref(),
+        1,
+        bytes.max(0) as u64,
+        super::now_ms(),
+    )
+}
+
+/// Notes that the receipt `id` leaves the node, whatever for: called
+/// before its row goes. A node goes on calling a placement confirmed
+/// after it lets a receipt go, and a line a day can't tell a receipt
+/// that went since from one the node never held.
+pub(super) fn receipt(tx: &Transaction, community: &str, id: &str) -> Result<()> {
+    if !ON.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let row: Option<(String, i64)> = tx
+        .prepare_cached(
+            "SELECT actor, bytes FROM community_records WHERE id = ?1 AND kind = 'receipt'",
+        )?
+        .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((actor, bytes)) = row else {
+        return Ok(());
+    };
+    note(
+        tx,
+        community,
+        "receipt",
+        Some(id),
+        None,
+        Some(&actor),
         1,
         bytes.max(0) as u64,
         super::now_ms(),

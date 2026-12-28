@@ -4626,6 +4626,20 @@ impl Node {
         )
     }
 
+    /// The room for records this node last started a community's lists
+    /// over with while it was behind, if it's still behind: it starts
+    /// them over again only with a tenth of the room more. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_room_tried(&self, community: &CommunityId) -> Option<u64> {
+        self.core
+            .community_room
+            .tried_room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(community)
+            .copied()
+    }
+
     /// The records waiting in this node's pending table, and in the
     /// community with the most of them (ADR 0049's bounds are 1,000 and
     /// 200). For `osp-sim`.

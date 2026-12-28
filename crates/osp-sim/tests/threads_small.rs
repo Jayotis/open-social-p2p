@@ -627,6 +627,42 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             }),
         ),
         (
+            "a placement confirmed whose receipts the node's notes say left it",
+            // No mark misses: a node goes on calling a placement
+            // confirmed after it lets receipts go, and with a line a
+            // day the first line that says so can come after they went.
+            &[],
+            Box::new(|dir| {
+                let mut left = Vec::new();
+                change_lines(dir, KIM, |days| {
+                    let found = threads(days).find(|(_, t)| {
+                        t["placements"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|p| p["confirmed"] == true)
+                    });
+                    found.is_some_and(|(_, t)| {
+                        left = t["receipts"].as_array().unwrap().clone();
+                        t["receipts"] = json!([]);
+                        true
+                    })
+                });
+                let records = lines(&dir.join("records.jsonl"));
+                change_lines(dir, "nodes/film-kim/gone.jsonl", |gone| {
+                    for n in &left {
+                        let r = records.iter().find(|r| &r["n"] == n).unwrap();
+                        gone.push(json!({
+                            "community": r["community"], "kind": "receipt", "id": r["id"],
+                            "author": r["author"], "why": "fit", "count": 1,
+                            "bytes": r["bytes"], "at_ms": 0,
+                        }));
+                    }
+                    !left.is_empty()
+                })
+            }),
+        ),
+        (
             "one node doesn't call a placement confirmed that others with its receipts do",
             &["agreement_placements", "says_confirmed"],
             Box::new(|dir| {

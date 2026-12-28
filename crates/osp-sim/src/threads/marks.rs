@@ -1075,6 +1075,9 @@ struct Gone {
     /// For each node, a reply that waited there and was let go from
     /// waiting, by its ID: why and when, each time.
     waited: Vec<HashMap<String, Vec<(GoneWhy, i64)>>>,
+    /// For each node, the receipts that left it, by number, and when
+    /// each first did.
+    receipts: Vec<HashMap<u32, i64>>,
     rows: Vec<(usize, DiscussionGone)>,
 }
 
@@ -1083,6 +1086,7 @@ fn read_gone(run: &Run) -> Result<Gone> {
         reply: vec![HashMap::new(); run.nodes.len()],
         times: vec![HashMap::new(); run.nodes.len()],
         waited: vec![HashMap::new(); run.nodes.len()],
+        receipts: vec![HashMap::new(); run.nodes.len()],
         rows: Vec::new(),
     };
     for x in 0..run.nodes.len() {
@@ -1104,6 +1108,13 @@ fn read_gone(run: &Run) -> Result<Gone> {
                     .entry(id.clone())
                     .or_default()
                     .push((row.why, row.at_ms));
+            }
+            // Not among what left discussion: only when one left.
+            if row.kind == "receipt" {
+                if let Some(&n) = row.id.as_ref().and_then(|id| run.rec_n.get(id)) {
+                    gone.receipts[x].entry(n).or_insert(row.at_ms);
+                }
+                continue;
             }
             gone.rows.push((x, row));
         }
@@ -1398,7 +1409,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                         &resigned,
                         &mut d,
                         x,
-                        day,
+                        (day, line.at_ms),
                         has_left,
                         old.as_ref(),
                         &t,
@@ -1553,7 +1564,7 @@ fn judge_line(
     resigned: &HashMap<&str, i64>,
     d: &mut Days,
     x: usize,
-    day: i64,
+    (day, at_ms): (i64, i64),
     has_left: bool,
     old: Option<&ThreadSeen>,
     t: &ThreadSeen,
@@ -1697,9 +1708,25 @@ fn judge_line(
             }
             continue;
         }
+        // A line a day: the node may have said so and let a receipt go
+        // since the line before. With the receipts its notes say left
+        // it before this line, were there two?
+        let left = gone.receipts[x]
+            .iter()
+            .filter(|&(_, &at)| at <= at_ms)
+            .map(|(&n, _)| n);
+        if witnesses.len() < 2
+            && run
+                .witnesses(rec, t.receipts.iter().copied().chain(left))
+                .len()
+                >= 2
+        {
+            d.confirmed_kept += 1;
+            continue;
+        }
         d.confirmed_two.check(witnesses.len() >= 2, || {
             format!(
-                "{} on day {day}: placement {} confirmed with {} eligible witnesses among the {} receipts it holds",
+                "{} on day {day}: placement {} confirmed with {} eligible witnesses among the {} receipts it holds, and none of them left it before",
                 run.name(x),
                 Run::short(&p.placement),
                 witnesses.len(),
@@ -2963,7 +2990,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "No node comes to say a placement confirmed while it holds fewer than two receipts by eligible, independent witnesses.",
             format!(
-                "Eligible: a founding member or one whose receipt names vouchers, signed from 10 minutes before the placement to 24 hours after. Independent: neither the author nor the sponsor, and two different people. Judged the day a node first says so: it goes on saying so after it lets receipts go, which happened at {confirmed_kept} node-days' ends here."
+                "Eligible: a founding member or one whose receipt names vouchers, signed from 10 minutes before the placement to 24 hours after. Independent: neither the author nor the sponsor, and two different people. Judged the day a node first says so, on the receipts it holds at that day's end and the ones its notes say left it before: it goes on saying so after it lets receipts go, which happened at {confirmed_kept} node-days' ends here."
             ),
         ),
         placements_agree.mark(
