@@ -839,6 +839,7 @@ pub(super) fn note_short(
 ///
 /// Bounded by the pending table's limit for a community, and by the
 /// newcomers who hold replies, whom the tenth bounds.
+#[allow(clippy::too_many_arguments)]
 fn level_cut(
     tx: &Transaction,
     community: &str,
