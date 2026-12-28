@@ -29,6 +29,17 @@ use super::discussion::media;
 /// Gardeners, founded now by a key of its own, with `founders` and these
 /// founding members, written on `node`, which subscribes to it.
 pub async fn found(node: &Node, founders: Vec<PublicKey>, members: Vec<PublicKey>) -> CommunityId {
+    found_named(node, "Gardeners", founders, members).await
+}
+
+/// The same, under the name given: a second community is another
+/// founding record, signed by another key.
+pub async fn found_named(
+    node: &Node,
+    name: &str,
+    founders: Vec<PublicKey>,
+    members: Vec<PublicKey>,
+) -> CommunityId {
     let key = SecretKey::generate();
     let published = osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64);
     let founded = SignedObject::sign(
@@ -38,7 +49,7 @@ pub async fn found(node: &Node, founders: Vec<PublicKey>, members: Vec<PublicKey
             published,
             community: None,
             body: CommunityBody::FixtureFounding(FixtureFounding {
-                name: "Gardeners".into(),
+                name: name.into(),
                 members,
                 rules: String::new(),
                 founders,

@@ -1201,7 +1201,7 @@ With real nodes on the simulated network, everything asked through the app's req
 
 ### Found by stage 6.5's tests: a wanted file never got talk's room (2026-12-27)
 
-**Status:** the correction is a draft, for the maintainer's word. It changes production code, so it isn't one of the test-only changes that merge once green.
+**Status:** the correction was approved by the maintainer after an external review on 2026-12-28, and merged.
 
 6.0d says: "When a wanted file doesn't fit and discussion holds more than half, discussion's oldest tips go, down to half." The store's tests hold that rule. [6.2's limits](#limits-it-leaves) said no node test had a file want the room. The third of [stage 6.5's five tests](../testing/p12-threads.md#order-of-work) is that test, and on a real node the rule didn't work.
 
@@ -1236,10 +1236,9 @@ A unit test holds the rule's cases (`discussion_takes_free_room_no_wanted_file_w
 
 **A limit it leaves.** A file that is wanted and can't be fetched, for a week at most, keeps discussion from growing past its half for as long as it's wanted. Before, the node took the room back and let it go again every round.
 
-**One reading, asked of the maintainer.** When a wanted file doesn't fit and the community holds a copy that may go, the copy goes for it at once, in the round the file is picked (ADR 0047's turnover), and discussion isn't asked. Discussion past its half gives way only at the next round's start, so only where no copy could go. On a node where talk filled the room first, each new file therefore takes the last one's place, and the files don't grow to their half while discussion holds more than its own. 6.0d's sentence can be read to ask for the other order: discussion's part past half first, then copies.
+**The order in which a file gets its room, kept for the prototype (the maintainer, 2026-12-28).** When a wanted file doesn't fit and the community holds a copy that may go, the copy goes for it at once, in the round the file is picked (ADR 0047's turnover), and discussion isn't asked. Discussion past its half gives way only at the next round's start, so only where no copy could go. On a node where talk filled the room first, each new file therefore takes the last one's place, and the files don't grow to their half while discussion holds more than its own. 6.0d's sentence can be read to ask for the other order: discussion's part past half first, then copies.
 
-- *Recommended: leave it as built for the prototype, recorded here.* The other order means discussion giving room inside distribution's choice of what to fetch, which stage 4.6 measured and nothing has changed since. Its reach is the same small one as above. Stage 6.5's world with little room reports how much of their half the files hold, and that says whether it matters.
-- *The alternative:* ask discussion past its half before a copy, where a file is picked. A bounded change in `community_distribution.rs`, with a node test like the one above.
+The maintainer's decision: "Retain the existing file replacement order for the prototype and report its consequences during validation." So the order stays as built, and stage 6.5's world with little room reports how much of their half the files hold. The other order would put discussion inside distribution's choice of what to fetch, which stage 4.6 measured; it stays a bounded change in `community_distribution.rs` if validation shows it matters.
 
 ## Stated limits
 
