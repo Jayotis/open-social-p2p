@@ -565,6 +565,10 @@ pub(super) fn stored(
     if let (Part::Members, Some(parent)) = (part, &r.parent) {
         community_discussion::bring_up(tx, parent)?;
     }
+    // Hers never goes, so what it answers doesn't either.
+    if let (true, Some(parent)) = (own, &r.parent) {
+        community_discussion::keep_above(tx, &parent.to_string())?;
+    }
     Ok(())
 }
 

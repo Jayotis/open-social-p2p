@@ -4,7 +4,7 @@
 //! The store's tests hold the rules of room one record at a time. These
 //! have a node's own budget and its rounds apply them, where what the
 //! budget counts and what the store does have to agree. Jo's node is
-//! given room for a few replies, three times over:
+//! given room for a few replies, four times over:
 //!
 //! - **What went comes back when it fits, and not before.** Jo's node
 //!   lets the members' oldest replies go for want of room. Left with
@@ -17,6 +17,17 @@
 //!   fetched, round after round; with room for less than one, each is
 //!   fetched once and no more. The community isn't marked behind for
 //!   either, and Kim's replies come when Jo raises her budget.
+//! - **What the owner answered stays, and nothing counts on its room.**
+//!   Jo answers Kim's replies, and the room is full. Her answers never
+//!   go, so Kim's replies above them don't either. Gail's note and
+//!   Jimmy's replies, offered by three nodes, aren't fetched: the budget
+//!   used to count Kim's replies as room, fetch the note, find none,
+//!   mark the community behind, find "room again" the next round and
+//!   start every list over, fetching all of it from every peer, every
+//!   round. The community is behind, which is so. With room for half a
+//!   reply, each new one is fetched once from each list and no more.
+//!   With room for all of it, all of it comes: what was refused is
+//!   counted once, not once for each peer that offered it.
 //! - **Newcomers have their tenth, and no more than it at anyone's
 //!   cost.** The room is full of members' talk when Ned and Nora, two
 //!   newcomers, answer. A member's oldest reply goes for theirs while
@@ -282,6 +293,146 @@ async fn a_room_full_of_the_owners_own_replies(dir: &Path) {
     }
 }
 
+/// `rounds` of `node`, a minute apart, each followed by a pull from each
+/// of `peers`: what they fetched.
+async fn listens(node: &Node, community: CommunityId, peers: &[&Node], rounds: usize) -> usize {
+    let mut fetched = 0;
+    for _ in 0..rounds {
+        pass(MINUTE);
+        let pulled = node.pull_communities().await.unwrap();
+        assert_eq!(pulled.failed, 0, "{pulled:?}");
+        fetched += pulled.fetched + hears(node, community, peers).await.fetched;
+    }
+    fetched
+}
+
+/// What the owner answered stays with her answers, and no record counts
+/// on its room.
+async fn what_the_owner_answered_stays(dir: &Path) {
+    let net = SimNet::new(674);
+    let alice = start(dir, &net, "Alice").await;
+    let kim = start(dir, &net, "Kim").await;
+    let jimmy = start(dir, &net, "Jimmy").await;
+    let jo = start(dir, &net, "Jo").await;
+    // Jo is a founding member, and so is Gail, whose key the test holds:
+    // she writes a note, which is no part of discussion.
+    let gail = SecretKey::generate();
+    let (community, tomatoes) =
+        open_thread_with(&alice, &kim, &jimmy, &[jo.identity(), gail.public()]).await;
+    jo.set_community_quota(PLENTY).await.unwrap();
+    jo.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    hears(&jo, community, &[&alice, &alice]).await;
+    rounds(&jo, 1).await;
+
+    // Kim says three things, and Jo answers each. Her answers never go,
+    // so what they answer doesn't either: a reply is held with the one
+    // it's under.
+    let mut kims = Vec::new();
+    for n in 0..3 {
+        kims.push(reply(&kim, community, tomatoes, None, &long(n, "Kim")).await);
+        pass(1000);
+    }
+    hears(&alice, community, &[&kim]).await;
+    hears(&jo, community, &[&alice]).await;
+    let before = records(&jo, &community);
+    let mut hers = Vec::new();
+    for (n, kims) in kims.iter().enumerate() {
+        hers.push(reply(&jo, community, tomatoes, Some(*kims), &long(n, "Jo")).await);
+        pass(1000);
+    }
+    let one = (records(&jo, &community) - before) / 3;
+    let held = async || {
+        let here = thread(&jo, community, tomatoes).await;
+        (among(&here, &kims), among(&here, &hers))
+    };
+    assert_eq!(held().await, (vec![0, 1, 2], vec![0, 1, 2]));
+
+    // Room for those and 500 bytes more: less than the smallest record.
+    let room = records(&jo, &community) + 500;
+    jo.set_community_quota(room).await.unwrap();
+    rounds(&jo, 1).await;
+    whole(&jo, community, tomatoes, room, "full of her answers").await;
+
+    // Gail's note, and four replies of Jimmy's. Every node but Jo's has
+    // them, and each offers them to hers.
+    let note = discussion::note(&gail, community, &"a note ".repeat(300), discussion::now());
+    write(&alice, &note);
+    let mut jimmys = Vec::new();
+    for n in 0..4 {
+        jimmys.push(reply(&jimmy, community, tomatoes, None, &long(n, "Jimmy")).await);
+        pass(1000);
+    }
+    hears(&alice, community, &[&jimmy]).await;
+    hears(&kim, community, &[&alice]).await;
+    hears(&jimmy, community, &[&alice]).await;
+    let peers = [&alice, &kim, &jimmy];
+
+    // Nothing Jo's node holds could go for either, so neither is fetched,
+    // round after round: it used to count on the room of Kim's replies,
+    // fetch the note, find no room, and start every list over.
+    let fetched = listens(&jo, community, &peers, 5).await;
+    assert_eq!(fetched, 0, "fetched with nothing that could go");
+    assert_eq!(held().await, (vec![0, 1, 2], vec![0, 1, 2]));
+    assert!(!discussion::stored(&jo, &note), "the note found room");
+    let here = thread(&jo, community, tomatoes).await;
+    assert_eq!(among(&here, &jimmys), [0usize; 0], "Jimmy's found room");
+    // The note is one of the community's other records: passed over, the
+    // community is behind, and its owner is told it wants more room.
+    assert!(jo.community_behind(&community).unwrap(), "not behind");
+    assert_eq!(state(&jo, &community), SubscriptionState::Active);
+    assert!(records(&jo, &community) <= room);
+
+    // Room for half a reply more, and Jimmy says two more. A reply's
+    // size isn't known until it comes: each of the two is fetched once
+    // from each list that offers it, finds no room, and isn't fetched
+    // again. The four passed by before aren't listed again, and the
+    // note waits for a tenth of the room to be free.
+    let room = room + one / 2;
+    jo.set_community_quota(room).await.unwrap();
+    for n in 4..6 {
+        jimmys.push(reply(&jimmy, community, tomatoes, None, &long(n, "Jimmy")).await);
+        pass(1000);
+    }
+    hears(&alice, community, &[&jimmy]).await;
+    hears(&kim, community, &[&alice]).await;
+    let fetched = listens(&jo, community, &peers, 5).await;
+    assert!(
+        (2..=2 * peers.len()).contains(&fetched),
+        "{fetched} fetched for two replies on three lists"
+    );
+    let again = listens(&jo, community, &peers, 3).await;
+    assert_eq!(again, 0, "fetched again with no more room");
+    assert_eq!(held().await, (vec![0, 1, 2], vec![0, 1, 2]));
+    let here = thread(&jo, community, tomatoes).await;
+    assert_eq!(among(&here, &jimmys), [0usize; 0], "Jimmy's found room");
+    assert!(records(&jo, &community) <= room);
+
+    // Room for the note and Jimmy's six, his declaration with them: all
+    // of it comes, once. Three lists offered what was refused, and it's
+    // counted once: this is less room than what the three counted
+    // together, which a node used to wait for.
+    let free = 6 * one + 5 * KB;
+    assert!(free < 3 * 2 * one + 3 * 4 * KB, "{one} a reply");
+    let room = records(&jo, &community) + free;
+    assert!(room / 10 < free);
+    jo.set_community_quota(room).await.unwrap();
+    let fetched = listens(&jo, community, &peers, 3).await;
+    assert!(discussion::stored(&jo, &note), "the note didn't come");
+    let here = thread(&jo, community, tomatoes).await;
+    assert_eq!(among(&here, &jimmys), [0, 1, 2, 3, 4, 5], "Jimmy's came");
+    assert_eq!(held().await, (vec![0, 1, 2], vec![0, 1, 2]));
+    // The note, Jimmy's six and his declaration.
+    assert_eq!(fetched, 8, "what was passed by, once");
+    assert_eq!(listens(&jo, community, &peers, 3).await, 0);
+    whole(&jo, community, tomatoes, room, "with room again").await;
+
+    for node in [alice, kim, jimmy, jo] {
+        node.shutdown().await.unwrap();
+    }
+}
+
 /// A file of `kb` thousand bytes that no other file shares.
 fn some_file(dir: &Path, name: &str, kb: u64) -> std::path::PathBuf {
     let path = dir.join(name);
@@ -470,11 +621,12 @@ async fn newcomers_have_their_tenth_and_no_more(dir: &Path) {
 async fn talk_keeps_to_a_little_room_and_comes_back_when_theres_more() {
     osp_node::community::set_network_wait(std::time::Duration::from_millis(500));
     let dir = tempfile::tempdir().unwrap();
-    for part in ["back", "own", "tenth"] {
+    for part in ["back", "own", "answered", "tenth"] {
         std::fs::create_dir(dir.path().join(part)).unwrap();
     }
     what_went_comes_back_when_it_fits(&dir.path().join("back")).await;
     a_room_full_of_the_owners_own_replies(&dir.path().join("own")).await;
+    what_the_owner_answered_stays(&dir.path().join("answered")).await;
     newcomers_have_their_tenth_and_no_more(&dir.path().join("tenth")).await;
     osp_proto::clock::reset();
 }

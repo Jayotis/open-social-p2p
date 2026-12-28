@@ -53,8 +53,11 @@ use crate::{
     community::Received,
     community_copies::{Budget, CommunityDecision, shares_of},
     db::{
-        community_budget::Admission, community_discussion::DiscussionRoom,
-        membership_outbox::MembershipProblem, now_ms, subscriptions::Subscription,
+        community_budget::Admission,
+        community_discussion::{DiscussionRoom, tenth},
+        membership_outbox::MembershipProblem,
+        now_ms,
+        subscriptions::Subscription,
     },
     node::Core,
 };
@@ -107,9 +110,12 @@ pub(crate) struct RecordRoom {
     /// The files it would fetch and doesn't hold: room that isn't free
     /// for discussion past its half (ADR 0049, 6.0d).
     pub lacks: u64,
-    /// Of `discussion`, the owner's own replies, which never go: no
-    /// record counts on their room.
-    pub own_talk: u64,
+    /// Of `discussion`, what goes for no other record: the owner's own
+    /// replies and the ones above them, the declarations held as
+    /// evidence, the tombstones and deletes, and what waits inside the
+    /// newcomers' tenth (`DiscussionBytes::stays`). No record counts on
+    /// its room.
+    pub talk_stays: u64,
 }
 
 impl RecordRoom {
@@ -139,12 +145,17 @@ impl RecordRoom {
         unused.max(side.min(own))
     }
 
-    /// What discussion could give to another record: all it holds but the
-    /// owner's own replies, which come before the community's other
+    /// What discussion could give to another record: the replies it
+    /// holds but the owner's own, which come before the community's other
     /// records in the order of room (ADR 0047, 2026-12-11; ADR 0049,
-    /// 6.0d). An upper bound: a reply of hers keeps the ones above it.
+    /// 6.0d), and the ones above hers, which stay with them; and what
+    /// waits past the newcomers' tenth. Never more than the store would
+    /// give if asked (`Discussion::give`): a record admitted on room that
+    /// isn't there is fetched, refused and marks its community behind,
+    /// and a bound that says there's room again starts its lists over,
+    /// every round.
     pub(crate) fn talk_gives(&self) -> u64 {
-        self.discussion.saturating_sub(self.own_talk)
+        self.discussion.saturating_sub(self.talk_stays)
     }
 }
 
@@ -420,7 +431,7 @@ impl Core {
     pub(crate) fn refresh_record_rooms(&self, budget: &Budget) -> Result<()> {
         let mut by = HashMap::new();
         for (c, s) in &budget.shares {
-            let room = RecordRoom {
+            let mut room = RecordRoom {
                 room: s.ceiling,
                 reserve: s.ceiling / 5,
                 records: s.records.all,
@@ -431,8 +442,9 @@ impl Core {
                 held: s.held,
                 discussion: s.discussion,
                 lacks: s.lacks,
-                own_talk: s.own_talk,
+                talk_stays: 0,
             };
+            room.talk_stays = s.talk.stays(tenth(room.discussion_half()));
             // Discussion's upkeep for the round: its tombstones inside
             // their tenth, and its horizon back where lack of room pushed
             // it from, once the community has room again (6.0c).
@@ -1235,6 +1247,40 @@ mod tests {
                 left,
             },
         )
+    }
+
+    /// "Room, clarified": a record counts on the room of discussion that
+    /// could go, and on none of what stays, the owner's replies and the
+    /// ones above them among it. With nothing that could go the
+    /// community is full for ordinary records, and none is fetched.
+    #[test]
+    fn no_record_counts_on_the_room_of_talk_that_stays() {
+        // 10,000 of room, full: 4,000 of other records and 6,000 of
+        // discussion, 5,500 of which stay.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 0);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 5_500;
+            assert_eq!(room.talk_gives(), 500);
+        }
+        assert!(r.ordinary_full(&c), "less than a small record could go");
+        assert!(take(&mut r, &c, 501, false).is_none());
+        assert_eq!(take(&mut r, &c, 500, false), Some(500));
+
+        // With 2,000 that could go, a small record is fetched, and one
+        // of 2,001 bytes is refused before anything goes for it.
+        let (c, mut r) = rooms(10_000, 10_000, 0, 0);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.discussion = 6_000;
+            room.held = 10_000;
+            room.talk_stays = 4_000;
+        }
+        assert!(!r.ordinary_full(&c));
+        assert!(take(&mut r, &c, 2_001, false).is_none());
+        assert_eq!(take(&mut r, &c, 2_000, false), Some(2_000));
     }
 
     /// `rooms`, with `copies` bytes of copies that may go for records.

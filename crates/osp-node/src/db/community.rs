@@ -915,7 +915,7 @@ impl Db {
                         } else if part == Part::Members && !a.own {
                             // Talk this node would keep, and can't: what
                             // has to be free before it lists again.
-                            community_discussion::note_short(&tx, &c, size)?;
+                            community_discussion::note_short(&tx, &c, from.as_ref(), size)?;
                         }
                         tx.commit()?;
                         return Ok((no_room, freed));
@@ -2016,6 +2016,7 @@ impl Waiting<'_> {
                         community_discussion::note_short(
                             self.conn,
                             &self.community.to_string(),
+                            self.from.as_ref(),
                             bytes as u64,
                         )?;
                     }
