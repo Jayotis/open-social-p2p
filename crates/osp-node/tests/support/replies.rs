@@ -138,8 +138,20 @@ pub async fn post(node: &Node, text: &str) -> ObjectId {
 /// Gardeners with Alice's post placed in it and the placement confirmed
 /// on Alice's, Kim's and Jimmy's nodes. Gives the community and the post.
 pub async fn open_thread(alice: &Node, kim: &Node, jimmy: &Node) -> (CommunityId, ObjectId) {
+    open_thread_with(alice, kim, jimmy, &[]).await
+}
+
+/// The same, with `others` founding members too: people whose keys the
+/// test holds, to sign for them.
+pub async fn open_thread_with(
+    alice: &Node,
+    kim: &Node,
+    jimmy: &Node,
+    others: &[PublicKey],
+) -> (CommunityId, ObjectId) {
     let (a, k, j) = (alice.identity(), kim.identity(), jimmy.identity());
-    let community = found(alice, vec![a], vec![a, k, j]).await;
+    let members = [a, k, j].into_iter().chain(others.iter().copied());
+    let community = found(alice, vec![a], members.collect()).await;
     let tomatoes = post(alice, "Tomatoes are in").await;
     let place = ClientRequest::CommunityPlace {
         community,

@@ -965,7 +965,7 @@ The store's tests passed with each of these wrong. The first three tests with re
 - **A node short of room fetches a peer's whole discussion since its horizon once, to keep the newest.** After that the horizon keeps the rest from being asked for again.
 - **Waiting replies that never complete take newcomers' room for 20 minutes.** Mallory, as a peer a node pulls from, can fill the newcomers' tenth with replies that name vouchers nobody holds. On a node with no free room that keeps real newcomers' replies, and a first reply from an author it hasn't heard, from waiting there meanwhile. Members' replies it holds lose nothing. It's the same shape as filling the pending table, which has its own limit of 200 a community.
 - **A node with no free room hears few new authors in one pull.** Each new author's first reply waits a moment for the declaration, in the newcomers' tenth. Those that don't fit there together are passed by in that peer's list, and come from another peer's or not at all. It matters only where a tenth of discussion's half is a few replies: a community's room under about a megabyte.
-- **The wanted-file rule is tested in the store only:** that a file which doesn't fit takes discussion's room down to half. No node test has a file want that room.
+- **The wanted-file rule is tested in the store only:** that a file which doesn't fit takes discussion's room down to half. No node test has a file want that room. *2026-12-27:* one does now, and it found that on a node the file never came: [below](#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27).
 
 #### Tests
 
@@ -1198,6 +1198,47 @@ With real nodes on the simulated network, everything asked through the app's req
 | Lee reads a thread from Mallory's node, which lists a reply of her own that names vouchers: shown, standing not checked. Asked for the thread from Alice's node while the view is Mallory's, his node refuses. He reads the community and the thread from Alice's node, which never took that reply: it isn't shown. He reads from Jimmy's node, which still holds with its text a reply Kim took back: shown without its text, as his node saw it taken back. Back at Mallory's node, her reply is shown again (finding 1) | `community_visitor_source.rs` |
 | Six posts and six replies, and the room set below what they take. The list is served one record to a page: his node keeps what fits, says its room is used up, and holds the same, to the byte, after five more requests. The same for a thread's replies. A day after the visit began, the node's own sweep drops it, and not a minute before (finding 2) | `community_visitor_room.rs` |
 | An endpoint Iris's node never saw asks it 100 times for what a visitor's node asks, a thread and a path among them: it lists nobody and keeps nothing of the asker (mark 8) | `community_asker_endpoints.rs` |
+
+### Found by stage 6.5's tests: a wanted file never got talk's room (2026-12-27)
+
+**Status:** the correction was approved by the maintainer after an external review on 2026-12-28, and merged.
+
+6.0d says: "When a wanted file doesn't fit and discussion holds more than half, discussion's oldest tips go, down to half." The store's tests hold that rule. [6.2's limits](#limits-it-leaves) said no node test had a file want the room. The third of [stage 6.5's five tests](../testing/p12-threads.md#order-of-work) is that test, and on a real node the rule didn't work.
+
+**What happened,** reproduced with real nodes on main at 45e4bc3. Jo's node has room for 800,000 bytes. Alice, Kim and Jimmy say 637,000 bytes under one post, which is 240,000 past discussion's half, and no file is there to want the room. Gail then posts a note with a file of 300,000 bytes.
+
+1. Jo's node hears of the file and has 155,000 bytes free. The file is passed over for room.
+2. At the start of its next round the node lets its 28 oldest replies go for the file, as the rule says.
+3. In the same pass it sees that the community has free room and that its horizon was moved forward for lack of room. It takes that as room given back, moves the horizon to where it was, and starts its lists of discussion again.
+4. The round's pull fetches the 28 replies again.
+5. The file is passed over for room again.
+
+That repeated every round: 28 replies let go and fetched again every 3 minutes, and the file never came. With a second and a third file wanted it was 46 and 47 replies a round.
+
+**The cause** is in what a node counts as room for discussion, in two places (`refresh_record_rooms` and `gate` in `community_budget.rs`):
+
+- **Room a wanted file is waiting for was counted as free for discussion.** The horizon went back into it, and a new reply that arrived in the round took it. With people still talking, a new reply or two each round is enough to keep a file out even where nothing is fetched again.
+- **A copy's place was counted as room for discussion's horizon to go back into,** though past its half discussion may not take a copy's place. So a node that held any file, with discussion at its half and its horizon moved forward, fetched its older replies again each round and let them go one by one. This one showed once the first was corrected. It wasn't run apart on main.
+
+**The correction.** One rule, used in both places: of the room nothing holds, discussion may take what no file the community would fetch is waiting for; and its own side of the split is its own whatever files want (`RecordRoom::free_for_talk`). The budget now tells each community's room how many bytes of files it would fetch and doesn't hold (`Share::lacks`). Nothing else changes: when replies go for a file, which go, and how a file is picked and fetched are as they were.
+
+**What a node does now,** in the same scenario (`osp-node/tests/community_file_and_talk.rs`):
+
+- A file of 390,000 bytes is passed over once, in the round the node hears of it. In the next round the oldest replies go for it, down to half, and the file is fetched. Another round changes nothing.
+- Kim goes on talking. Her new reply takes the oldest reply's place, not the file's.
+- A second, smaller file comes while discussion is at its half. No reply goes for it: it takes the first file's place, as a new file takes the copy used least lately.
+- The files then hold less than their half and none is waiting, so discussion may use the room: the horizon goes back and the replies that went are fetched again, once.
+- Throughout: the community isn't paused or out of date, the thread's placement is where it was, and Jo's own reply and the newest replies are kept.
+
+A unit test holds the rule's cases (`discussion_takes_free_room_no_wanted_file_waits_for`).
+
+**How far it reached.** Only a node on which a community's discussion is more than half of that community's room. With the default budget of 10 GiB a busy community's month of talk is a few megabytes, so an ordinary node doesn't get there. A node with a very small budget does, and so would stage 6.5's world with little room, which is built to.
+
+**A limit it leaves.** A file that is wanted and can't be fetched, for a week at most, keeps discussion from growing past its half for as long as it's wanted. Before, the node took the room back and let it go again every round.
+
+**The order in which a file gets its room, kept for the prototype (the maintainer, 2026-12-28).** When a wanted file doesn't fit and the community holds a copy that may go, the copy goes for it at once, in the round the file is picked (ADR 0047's turnover), and discussion isn't asked. Discussion past its half gives way only at the next round's start, so only where no copy could go. On a node where talk filled the room first, each new file therefore takes the last one's place, and the files don't grow to their half while discussion holds more than its own. 6.0d's sentence can be read to ask for the other order: discussion's part past half first, then copies.
+
+The maintainer's decision: "Retain the existing file replacement order for the prototype and report its consequences during validation." So the order stays as built, and stage 6.5's world with little room reports how much of their half the files hold. The other order would put discussion inside distribution's choice of what to fetch, which stage 4.6 measured; it stays a bounded change in `community_distribution.rs` if validation shows it matters.
 
 ## Stated limits
 
