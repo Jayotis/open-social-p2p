@@ -419,7 +419,7 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 
 | # | Test | Carries |
 | --- | --- | --- |
-| 1 | With Alice's node and every founder's node off, a newcomer's emoji gets round. Her node then earns a voucher by real work, and her next text reply is taken on every node, and none dated before the voucher | Aim 1's path, in one piece |
+| 1 | With Alice's node and every founder's node off, a newcomer's emoji gets round. Her node then earns a voucher by real work, and her next text reply is taken on every node, and none dated before the voucher | Aim 1's path, in one piece. **Built:** `osp-node/tests/community_newcomer_to_words.rs` |
 | 2 | **Generated.** Random threads fed to two nodes in different orders, some records twice, with a restart: the same thread on both, and no deleted text shown once its delete is stored | The rules of aims 2 and 3 |
 | 3 | A file every node wants takes discussion's room down to half on a real node, and no further | Aim 4: files against talk |
 | 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4 |
