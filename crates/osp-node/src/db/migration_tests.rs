@@ -352,6 +352,7 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_subscriptions", "paused_ms"),
     ("community_subscriptions", "resumed_ms"),
     ("community_peers", "joined_ms"),
+    ("community_pending", "actor"),
 ];
 
 /// Columns a migration added since with a value that every row from
@@ -362,6 +363,7 @@ const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_walk", "handed_over", 0),
     ("community_records", "evidence", 0),
     ("community_records", "with_target", 0),
+    ("community_cursors", "tried_seq", 0),
 ];
 
 /// How many migrations those databases had run: main's when the cleanup
