@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role,
     hostile::{A_DAY, Asked, FloodRec},
-    seen::{DELETED, DayLine, HourLine, LIVE, MOVED, Rec, SHOWN, TEXT, ThreadSeen},
+    seen::{DELETED, DayLine, HourLine, LIVE, MOVED, PulledSum, Rec, SHOWN, TEXT, ThreadSeen},
 };
 use crate::{
     hosting::{quantile, show},
@@ -54,9 +54,11 @@ const WAITS_MS: i64 = 20 * MINUTE_MS;
 const SHARE: f64 = 0.95;
 /// A placed post's file is held within this (stage 4.6's mark).
 const FILE_WITHIN_MS: i64 = 6 * HOUR_MS;
-/// A day on which more than this share of a node's rounds had a pull
-/// that failed has its time marks read as inconclusive.
-const FAILED_PULLS: f64 = 0.02;
+/// A day on which more than this many in a hundred of the pulls made,
+/// over every node, timed out has its time marks read as inconclusive:
+/// the machine didn't keep up (the plan, "The check that the machine kept
+/// up").
+const TIMED_OUT_PULLS_PERCENT: u64 = 2;
 /// A visitor's node holds at most this of its visits.
 const VISITS_BYTES: u64 = 32 << 20;
 /// How long a node keeps discussion.
@@ -1145,6 +1147,33 @@ fn why_word(why: GoneWhy) -> &'static str {
     }
 }
 
+impl DayCost {
+    /// Adds what a node's pulls of the day did.
+    fn pulled(&mut self, p: &PulledSum) {
+        self.listed += p.listed;
+        self.fetched += p.fetched;
+        self.stored += p.stored;
+        self.passed_by += p.passed_by;
+        self.pulls += p.pulls;
+        self.failed += p.failed;
+        self.timed_out += p.timed_out;
+    }
+
+    /// Whether the machine kept up that day: of the pulls its nodes made,
+    /// all together, no more than 2% timed out. Pulls that failed
+    /// otherwise (a busy peer, a refusal, a connection that broke) say
+    /// nothing of the machine, and aren't counted here. A day with no pull
+    /// has none that timed out.
+    fn kept_up(&self) -> bool {
+        self.timed_out * 100 <= self.pulls * TIMED_OUT_PULLS_PERCENT
+    }
+
+    /// Pulls that failed and didn't time out.
+    fn failed_otherwise(&self) -> u64 {
+        self.failed.saturating_sub(self.timed_out)
+    }
+}
+
 /// A day of the run, over its nodes.
 #[derive(Default, Clone)]
 struct DayCost {
@@ -1153,13 +1182,16 @@ struct DayCost {
     rounds: u64,
     round_ms: u64,
     round_ms_max: u64,
-    /// The median node's share of rounds with a pull that failed.
-    rounds_failed_share: f64,
     listed: u64,
     fetched: u64,
     stored: u64,
     passed_by: u64,
+    /// Pulls made of a peer, over every node.
+    pulls: u64,
+    /// Those that stopped on an error of any kind.
     failed: u64,
+    /// Of the failed, those that stopped on a wait that ran out.
+    timed_out: u64,
     /// What the nodes' pulls received, in the bytes of the answers.
     received: PullReceived,
     db: Vec<f64>,
@@ -1319,7 +1351,6 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             ..DayCost::default()
         };
         let mut changed: BTreeSet<String> = BTreeSet::new();
-        let mut rounds_failed = Vec::new();
         for x in 0..run.nodes.len() {
             let Some(line) = next[x].take_if(|l| l.day <= day) else {
                 continue;
@@ -1369,15 +1400,8 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             cost.rounds += line.rounds;
             cost.round_ms += line.round_ms;
             cost.round_ms_max = cost.round_ms_max.max(line.round_ms_max);
-            cost.listed += line.pulled.listed;
-            cost.fetched += line.pulled.fetched;
-            cost.stored += line.pulled.stored;
-            cost.passed_by += line.pulled.passed_by;
-            cost.failed += line.pulled.failed;
+            cost.pulled(&line.pulled);
             cost.received.add(&line.received);
-            if line.rounds > 0 {
-                rounds_failed.push(line.pulled.failed as f64 / line.rounds as f64);
-            }
             cost.db.push(line.db_bytes as f64);
             cost.home.push(line.home_bytes as f64);
             cost.events_bytes += line.event_bytes;
@@ -1548,8 +1572,6 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             .flat_map(|threads| threads.values())
             .filter(|t| t.part_unkept)
             .count() as u64;
-        rounds_failed.sort_by(f64::total_cmp);
-        cost.rounds_failed_share = quantile(&rounds_failed, 0.5).unwrap_or(0.0);
         d.costs.push(cost);
     }
     Ok(d)
@@ -2644,7 +2666,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let bad_days: BTreeSet<i64> = days
         .costs
         .iter()
-        .filter(|c| c.rounds_failed_share > FAILED_PULLS)
+        .filter(|c| !c.kept_up())
         .map(|c| c.day)
         .collect();
     let mut round = get_round(&run, &ev, &hours, &bad_days);
@@ -3163,6 +3185,16 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         run.nodes.iter().filter(|n| n.role != Role::Visitor).count() as u64,
     );
     count("days".into(), costs.len() as u64);
+    count("days_not_kept_up".into(), bad_days.len() as u64);
+    count("pulls_made".into(), costs.iter().map(|c| c.pulls).sum());
+    count(
+        "pulls_timed_out".into(),
+        costs.iter().map(|c| c.timed_out).sum(),
+    );
+    count(
+        "pulls_failed_otherwise".into(),
+        costs.iter().map(|c| c.failed_otherwise()).sum(),
+    );
     count("deletes_unplaced".into(), deletes_unplaced);
     count("gone_rows".into(), gone.rows.len() as u64);
     count("behind_no_room_hours".into(), behind_full);
@@ -3448,9 +3480,8 @@ impl Report<'_> {
         if !self.bad_days.is_empty() {
             writeln!(
                 o,
-                "**The machine didn't keep up on days {:?}:** more than {:.0}% of a node's rounds had a pull that failed. The time marks leave those days' records out.",
-                self.bad_days,
-                100.0 * FAILED_PULLS
+                "**The machine didn't keep up on days {:?}:** more than {}% of the pulls its nodes made that day timed out. The time marks leave those days' records out.",
+                self.bad_days, TIMED_OUT_PULLS_PERCENT
             )?;
             writeln!(o)?;
         }
@@ -3859,17 +3890,17 @@ impl Report<'_> {
         let run_days: Vec<RunDay> = read_lines(&run.dir.join("run.jsonl")).unwrap_or_default();
         writeln!(
             o,
-            "| Day | Rounds a node | Mean round, ms | Longest, ms | Listed | Fetched | Stored | Passed by | Pulls failed | Left for room | Most waiting | Log, MiB | Wall, s | Processor, s | Memory, MiB |"
+            "| Day | Rounds a node | Mean round, ms | Longest, ms | Listed | Fetched | Stored | Passed by | Pulls made | Timed out | Of the pulls | Failed otherwise | Left for room | Most waiting | Log, MiB | Wall, s | Processor, s | Memory, MiB |"
         )?;
         writeln!(
             o,
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
         )?;
         for c in &shown {
             let rd = run_days.iter().find(|r| r.day == c.day);
             writeln!(
                 o,
-                "| {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 c.day,
                 c.rounds / c.nodes.max(1) as u64,
                 c.round_ms as f64 / c.rounds.max(1) as f64,
@@ -3878,7 +3909,14 @@ impl Report<'_> {
                 c.fetched,
                 c.stored,
                 c.passed_by,
-                c.failed,
+                c.pulls,
+                c.timed_out,
+                if c.pulls == 0 {
+                    "–".to_string()
+                } else {
+                    format!("{:.2}%", 100.0 * c.timed_out as f64 / c.pulls as f64)
+                },
+                c.failed_otherwise(),
                 c.gone,
                 c.pending,
                 mib(c.events_bytes as f64),
@@ -3887,6 +3925,12 @@ impl Report<'_> {
                 rd.map_or("–".into(), |r| mib(r.peak_memory as f64)),
             )?;
         }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "Pulls made: each time a node asked a peer for a community's records, over all nodes. Timed out: those that stopped on a wait that ran out, the connection's or a request's, and their share of the pulls made; a day with more than {}% has its time marks read as inconclusive. A peer that is off times out too, so a day's share has both in it. Failed otherwise: a busy peer, a refusal, a connection that broke. A run made before these were counted (2026-12-28) has no pulls made.",
+            TIMED_OUT_PULLS_PERCENT
+        )?;
         writeln!(o)?;
         writeln!(
             o,
@@ -4010,6 +4054,73 @@ mod tests {
             published_ms: day * DAY_MS,
             ..Rec::default()
         }
+    }
+
+    /// The measure the check that the machine kept up had until
+    /// 2026-12-28: the median, over the nodes, of a node's failed pulls
+    /// for each of its rounds. Kept here to show what it took for what.
+    fn median_of_failed_for_each_round(nodes: &[(u64, PulledSum)]) -> f64 {
+        let mut shares: Vec<f64> = nodes
+            .iter()
+            .map(|(rounds, p)| p.failed as f64 / *rounds as f64)
+            .collect();
+        shares.sort_by(f64::total_cmp);
+        quantile(&shares, 0.5).unwrap_or(0.0)
+    }
+
+    fn day_of(nodes: &[(u64, PulledSum)]) -> DayCost {
+        let mut day = DayCost::default();
+        for (rounds, pulled) in nodes {
+            day.rounds += rounds;
+            day.pulled(pulled);
+        }
+        day
+    }
+
+    fn pulled(pulls: u64, failed: u64, timed_out: u64) -> PulledSum {
+        PulledSum {
+            pulls,
+            failed,
+            timed_out,
+            ..PulledSum::default()
+        }
+    }
+
+    /// The plan's check: a day's time marks are inconclusive when more
+    /// than 2% of the pulls made that day timed out. It is judged on the
+    /// pulls made and the pulls that timed out, added up over the nodes,
+    /// and not on failures of other kinds or on a node's rounds.
+    #[test]
+    fn the_machine_kept_up_unless_two_in_a_hundred_pulls_timed_out() {
+        // Seven nodes, 72 rounds each, ten pulls a round. In eight rounds
+        // each met a peer that was busy or refused, and in two more a pull
+        // timed out. By the old measure every node had 10 failed pulls in
+        // 72 rounds, 14%, and the day was thrown out. Of 5,040 pulls 14
+        // timed out, 0.3%: the machine kept up, and the 56 other failures
+        // are still there to read.
+        let busy: Vec<_> = (0..7).map(|_| (72, pulled(720, 10, 2))).collect();
+        assert!(median_of_failed_for_each_round(&busy) > 0.02);
+        let day = day_of(&busy);
+        assert_eq!((day.pulls, day.timed_out), (5040, 14));
+        assert!(day.kept_up());
+        assert_eq!(day.failed_otherwise(), 56);
+
+        // Five nodes without a failure, and two a fifth of whose pulls
+        // timed out. The median node had none, so the old measure passed
+        // the day. Of 5,040 pulls 288 timed out, 5.7%: it didn't keep up.
+        let mut slow: Vec<_> = (0..5).map(|_| (72, pulled(720, 0, 0))).collect();
+        slow.extend((0..2).map(|_| (72, pulled(720, 144, 144))));
+        assert!(median_of_failed_for_each_round(&slow) <= 0.02);
+        let day = day_of(&slow);
+        assert_eq!((day.pulls, day.timed_out), (5040, 288));
+        assert!(!day.kept_up());
+        assert_eq!(day.failed_otherwise(), 0);
+
+        // The threshold is "more than 2%": 20 of 1,000 is within it, 21
+        // isn't. A day with no pull has none that timed out.
+        assert!(day_of(&[(72, pulled(1000, 20, 20))]).kept_up());
+        assert!(!day_of(&[(72, pulled(1000, 21, 21))]).kept_up());
+        assert!(day_of(&[(72, pulled(0, 0, 0))]).kept_up());
     }
 
     /// Philosophy's newcomers and Film's are counted apart: each one's

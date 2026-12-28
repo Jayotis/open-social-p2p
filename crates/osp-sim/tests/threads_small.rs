@@ -291,6 +291,58 @@ async fn a_small_world() {
         "marks that didn't answer a change as they must:\n{}",
         wrong.join("\n")
     );
+
+    // The check that the machine kept up: more than 2% of a day's pulls
+    // timing out, over every node. The world's own pulls were counted,
+    // and its days kept up.
+    assert!(n("pulls_made") > 0);
+    assert_eq!(n("days_not_kept_up"), 0);
+    // Every node with a tenth of its pulls failed, and none of them on a
+    // wait: a busy peer, a refusal. The day is judged as it was.
+    let pulls_failed = |timed_out_on: Option<i64>| {
+        let _ = std::fs::remove_dir_all(&files);
+        copy_files(&world, &files);
+        for node in std::fs::read_dir(files.join("nodes")).unwrap() {
+            let days = format!(
+                "nodes/{}/days.jsonl",
+                node.unwrap().file_name().to_string_lossy()
+            );
+            change_lines(&files, &days, |days| {
+                for day in days.iter_mut() {
+                    let failed = day["pulled"]["pulls"].as_u64().unwrap() / 10;
+                    day["pulled"]["failed"] = json!(failed);
+                    let on_a_wait = timed_out_on == day["day"].as_i64();
+                    day["pulled"]["timed_out"] = json!(if on_a_wait { failed } else { 0 });
+                }
+                true
+            });
+        }
+        marks::judge(&files, Options::default()).unwrap()
+    };
+    let failed = pulls_failed(None);
+    let count = |judged: &Judged, key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    assert!(count(&failed, "pulls_failed_otherwise") >= n("pulls_made") / 11);
+    assert_eq!(count(&failed, "pulls_timed_out"), 0);
+    assert_eq!(count(&failed, "days_not_kept_up"), 0);
+    let mut expected = honest.clone();
+    expected.insert("visitors_unknown".into(), Verdict::NotJudged);
+    assert_eq!(verdicts(&failed), expected, "failures that aren't timeouts");
+    // The same failures, on waits that ran out, on the second day: that
+    // day isn't kept up with, the first is, and the report says so.
+    let timed_out = pulls_failed(Some(1));
+    assert_eq!(
+        count(&timed_out, "pulls_failed_otherwise"),
+        count(&failed, "pulls_failed_otherwise") - count(&timed_out, "pulls_timed_out")
+    );
+    assert!(count(&timed_out, "pulls_timed_out") > 0);
+    assert_eq!(count(&timed_out, "days_not_kept_up"), 1);
+    assert!(
+        timed_out
+            .report
+            .contains("The machine didn't keep up on days {1}"),
+        "the report names the day"
+    );
+
     // A visitor's identity in a subscriber's home is found.
     let lee = nodes(&world)
         .into_iter()

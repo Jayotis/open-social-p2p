@@ -582,7 +582,15 @@ pub struct PulledSum {
     pub fetched: u64,
     pub stored: u64,
     pub passed_by: u64,
+    /// Pulls made of a peer. Not in runs from before 2026-12-28.
+    #[serde(default)]
+    pub pulls: u64,
+    /// Those that stopped on an error of any kind.
     pub failed: u64,
+    /// Of the failed, those that stopped on a wait that ran out. Not in
+    /// runs from before 2026-12-28.
+    #[serde(default)]
+    pub timed_out: u64,
     pub path_pages: u64,
     pub false_hints: u64,
     pub tombstones: u64,
@@ -594,7 +602,9 @@ impl PulledSum {
         self.fetched += p.fetched as u64;
         self.stored += p.stored as u64;
         self.passed_by += p.passed_by as u64;
+        self.pulls += p.pulls as u64;
         self.failed += p.failed as u64;
+        self.timed_out += p.timed_out as u64;
         self.path_pages += p.path_pages as u64;
         self.false_hints += p.false_hints as u64;
         self.tombstones += p.tombstones as u64;
