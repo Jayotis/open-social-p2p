@@ -3012,6 +3012,9 @@ impl Pull<'_> {
                     if !epoch.is_empty() {
                         pulled.new_epochs += 1;
                     }
+                    if scope == Scope::Discussion {
+                        db.discussion_list_restarted(self.community, &self.peer)?;
+                    }
                     0
                 };
                 ensure!(
@@ -3251,7 +3254,7 @@ impl Pull<'_> {
             db.set_behind(self.community, true)?;
         }
         if let Some(bytes) = short {
-            db.discussion_passed_for_room(self.community, bytes)?;
+            db.discussion_passed_for_room(self.community, &self.peer, bytes)?;
         }
         // Stable: deletes first, and the rest as listed. Discussion by
         // the dates its entries give, the oldest first: with room short,

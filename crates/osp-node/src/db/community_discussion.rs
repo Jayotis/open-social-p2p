@@ -230,12 +230,20 @@ pub(super) const DISCUSSION_STEP: &str = "
 /// `community_discussion.waiting`: the bytes of the community's records
 /// of discussion that wait in the pending table, kept as those rows
 /// change. `own` and `community_replies.own`: the replies the node's
-/// owner wrote, which never go, and their bytes. `pushed_bytes`: what
-/// went for age since the horizon was pushed, and what was refused or
-/// passed by for room, in bytes: what has to be free before the horizon
-/// goes back. `community_cursors.tried_seq`: how far a peer's list was
-/// tried, when its cursor waits behind a record that waits
-/// (`Db::set_community_tried`). `community_pending.actor`: who signed a
+/// owner wrote, which never go, and their bytes. `kept` and
+/// `community_replies.kept`: the replies above one of hers, which stay
+/// as long as hers does, since a reply is held with the one it's under;
+/// and their bytes, hers left out. No record counts on the room of
+/// either. `pushed_bytes`: what went for age since the horizon was
+/// pushed, in bytes: with what was refused or passed by for room, what
+/// has to be free before the horizon goes back.
+/// `community_cursors.tried_seq`: how far a peer's list was tried, when
+/// its cursor waits behind a record that waits
+/// (`Db::set_community_tried`); `short_bytes`: the members' talk that
+/// list offered and this node refused or passed by for room, in bytes.
+/// Every peer's list offers the same replies, so the most any one of
+/// them counted is what was passed by, and their sum isn't
+/// (`Db::discussion_pushed`). `community_pending.actor`: who signed a
 /// record that waits, for the level cut among newcomers, which counts
 /// what waits with what's held. One that waited when the column came has
 /// none, and isn't counted for the 20 minutes it has left.
@@ -244,7 +252,10 @@ pub(super) const DISCUSSION_ROOM_STEP: &str = "
     ALTER TABLE community_discussion ADD COLUMN own INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE community_discussion ADD COLUMN pushed_bytes INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE community_replies ADD COLUMN own INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_discussion ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_replies ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE community_cursors ADD COLUMN tried_seq INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_cursors ADD COLUMN short_bytes INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE community_pending ADD COLUMN actor TEXT;
 
     INSERT OR IGNORE INTO community_discussion (community)
@@ -300,6 +311,25 @@ pub(super) const DISCUSSION_ROOM_STEP: &str = "
                    - CASE WHEN OLD.own THEN OLD.bytes + OLD.text_bytes ELSE 0 END
                    + CASE WHEN NEW.own THEN NEW.bytes + NEW.text_bytes ELSE 0 END
          WHERE community = NEW.community;
+    END;
+
+    CREATE TRIGGER community_discussion_kept_out AFTER DELETE ON community_replies
+        WHEN OLD.kept AND NOT OLD.own
+    BEGIN
+        UPDATE community_discussion SET kept = kept - OLD.bytes - OLD.text_bytes
+         WHERE community = OLD.community;
+    END;
+    CREATE TRIGGER community_discussion_kept_changed
+        AFTER UPDATE OF own, kept, text_bytes ON community_replies
+        WHEN (OLD.kept AND NOT OLD.own) OR (NEW.kept AND NOT NEW.own)
+    BEGIN
+        UPDATE community_discussion
+           SET kept = kept
+                   - CASE WHEN OLD.kept AND NOT OLD.own
+                          THEN OLD.bytes + OLD.text_bytes ELSE 0 END
+                   + CASE WHEN NEW.kept AND NOT NEW.own
+                          THEN NEW.bytes + NEW.text_bytes ELSE 0 END
+         WHERE community = NEW.community;
     END;";
 
 /// What a community's discussion holds on this node, in bytes, and its
@@ -325,6 +355,10 @@ pub(crate) struct DiscussionBytes {
     /// Of the replies, the owner's own, which never go: counted in
     /// `members` or `newcomers` too.
     pub own: u64,
+    /// Of the replies, those above one of the owner's, hers left out:
+    /// they stay as long as hers does. Counted in `members` or
+    /// `newcomers` too.
+    pub kept: u64,
 }
 
 impl DiscussionBytes {
@@ -344,10 +378,28 @@ impl DiscussionBytes {
         self.newcomers + self.waiting
     }
 
-    /// The replies that could go for room: every one but the owner's. An
-    /// upper bound, as a reply of hers keeps the ones above it.
+    /// The replies that could go for room: every one but the owner's and
+    /// the ones above hers, which a reply of hers keeps.
     pub(crate) fn could_go(&self) -> u64 {
-        (self.members + self.newcomers).saturating_sub(self.own)
+        (self.members + self.newcomers).saturating_sub(self.own + self.kept)
+    }
+
+    /// What waits past the newcomers' tenth, `sure`: what goes for
+    /// another record before any reply does.
+    pub(crate) fn waits_past(&self, sure: u64) -> u64 {
+        self.waiting.min(self.newcomers_hold().saturating_sub(sure))
+    }
+
+    /// What discussion gives to no other record, of `all`: the owner's
+    /// replies and the ones above them, the declarations held as
+    /// evidence, the tombstones, and what waits inside the newcomers'
+    /// tenth, `sure`. The deletes it holds are counted here too: one goes
+    /// only with the reply it deletes, and which of them could isn't
+    /// kept. So a node counts on no room that isn't there, and on up to
+    /// its deletes' bytes less than there is.
+    pub(crate) fn stays(&self, sure: u64) -> u64 {
+        self.all()
+            .saturating_sub(self.could_go() + self.waits_past(sure))
     }
 
     pub(crate) fn tombstone_bytes(&self) -> u64 {
@@ -367,7 +419,7 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
     let row = conn
         .prepare_cached(
             "SELECT members, newcomers, texts, deletes, evidence, tombstones,
-                    tombstones_newcomers, opened, waiting, own
+                    tombstones_newcomers, opened, waiting, own, kept
              FROM community_discussion WHERE community = ?1",
         )?
         .query_row(params![community], |r| {
@@ -383,6 +435,7 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
                 opened: n(7)?,
                 waiting: n(8)?,
                 own: n(9)?,
+                kept: n(10)?,
             })
         })
         .optional()?;
@@ -434,6 +487,10 @@ pub(super) fn summed(conn: &Connection, community: &str) -> Result<DiscussionByt
         own: n(
             "/* check */ SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
              WHERE community = ?1 AND own",
+        )?,
+        kept: n(
+            "/* check */ SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
+             WHERE community = ?1 AND kept AND NOT own",
         )?,
     })
 }
@@ -717,18 +774,46 @@ pub(super) fn give_waiting_for(
 }
 
 /// A reply in the members' part found no room, `bytes` of it, or
-/// `bytes` of listed discussion were passed by for want of room: the
-/// horizon stands where it is, and is marked as held there by lack of
-/// room, so that the node lists discussion again once that much is free
-/// (`Db::discussion_room_given`).
-pub(super) fn note_short(conn: &Connection, community: &str, bytes: u64) -> Result<()> {
-    conn.prepare_cached(
-        "UPDATE community_discussion
-         SET pushed_from_ms = COALESCE(pushed_from_ms, COALESCE(since_ms, 0)),
-             pushed_bytes = pushed_bytes + ?2
-         WHERE community = ?1 AND started",
-    )?
-    .execute(params![community, bytes as i64])?;
+/// `bytes` of discussion that `from`'s list offered were refused or
+/// passed by for want of room: the horizon stands where it is, and is
+/// marked as held there by lack of room, so that the node lists
+/// discussion again once that much is free (`Db::discussion_room_given`).
+///
+/// Counted against the list that offered them. Every peer's list offers
+/// the same replies, and each is tried once from each: added up over
+/// lists, three peers made a node wait for three times the room.
+pub(super) fn note_short(
+    conn: &Connection,
+    community: &str,
+    from: Option<&iroh::EndpointId>,
+    bytes: u64,
+) -> Result<()> {
+    let marked = conn
+        .prepare_cached(
+            "UPDATE community_discussion
+             SET pushed_from_ms = COALESCE(pushed_from_ms, COALESCE(since_ms, 0)),
+                 pushed_bytes = pushed_bytes + ?2
+             WHERE community = ?1 AND started",
+        )?
+        .execute(params![
+            community,
+            match from {
+                Some(_) => 0,
+                None => bytes as i64,
+            }
+        ])?;
+    if let Some(from) = from.filter(|_| marked > 0 && bytes > 0) {
+        // The list may have no cursor yet: one that reads from its start,
+        // as none does.
+        conn.prepare_cached(
+            "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch, short_bytes)
+             SELECT ?1, ?2, 'discussion', 0, '', ?3
+             WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?2)
+             ON CONFLICT (peer, community, scope)
+             DO UPDATE SET short_bytes = short_bytes + excluded.short_bytes",
+        )?
+        .execute(params![from.to_string(), community, bytes as i64])?;
+    }
     Ok(())
 }
 
@@ -881,10 +966,10 @@ fn let_go_for_room(tx: &Transaction, community: &str, id: &str, now: i64) -> Res
 /// Lets the reply `id` go with its delete, leaving a tombstone if its
 /// author had taken it back (6.0g).
 fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone> {
-    type Row = (i64, Option<String>, i64, String, String, String);
-    let (bytes, parent, published_ms, author, part, thread): Row = tx
+    type Row = (i64, Option<String>, i64, String, String, String, bool);
+    let (bytes, parent, published_ms, author, part, thread, own): Row = tx
         .prepare_cached(
-            "SELECT bytes + text_bytes, parent, published_ms, author, part, thread
+            "SELECT bytes + text_bytes, parent, published_ms, author, part, thread, own
              FROM community_replies WHERE id = ?1",
         )?
         .query_row(params![id], |r| {
@@ -895,6 +980,7 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?;
     let deletes: Vec<(String, i64, String)> = tx
@@ -915,6 +1001,10 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
         bytes += size.max(0) as u64;
     }
     remove_record(tx, community, id)?;
+    // One of the owner's kept the replies above it.
+    if own && let Some(parent) = &parent {
+        keep_no_more(tx, parent)?;
+    }
     Ok(Gone {
         bytes,
         parent,
@@ -1077,20 +1167,13 @@ pub(crate) struct Discussion<'a> {
 }
 
 impl GivesRoom for Discussion<'_> {
-    /// Every reply but the owner's, every delete, and what waits: an
-    /// upper bound, as a reply of hers keeps the ones above it.
+    /// Every reply but the owner's and the ones above hers, every
+    /// delete, and what waits: an upper bound, as a delete goes only with
+    /// the reply it deletes, and what waits only past the newcomers'
+    /// tenth.
     fn would_give(&self, tx: &Transaction, community: &str, _need: u64) -> Result<u64> {
         let d = held(tx, community)?;
-        let hers: i64 = match self.owner {
-            Some(owner) => tx.query_row(
-                "SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
-                 WHERE community = ?1 AND author = ?2",
-                params![community, owner],
-                |r| r.get(0),
-            )?,
-            None => 0,
-        };
-        Ok((d.members + d.newcomers + d.deletes + d.waiting).saturating_sub(hers.max(0) as u64))
+        Ok(d.could_go() + d.deletes + d.waiting)
     }
 
     fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given> {
@@ -1135,6 +1218,46 @@ pub(super) fn bring_up(tx: &Transaction, parent: &ObjectId) -> Result<()> {
             .prepare_cached(
                 "UPDATE community_replies SET part = 'members'
                  WHERE id = ?1 AND part <> 'members' RETURNING parent",
+            )?
+            .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
+    }
+    Ok(())
+}
+
+/// One of the owner's replies was just stored under `parent`: the
+/// replies above it stay as long as it does, up to the top or to one
+/// that's kept already, as everything above that one is. A walk up one
+/// path, once for each reply she writes.
+pub(super) fn keep_above(tx: &Transaction, parent: &str) -> Result<()> {
+    let mut next = Some(parent.to_owned());
+    while let Some(id) = next.take() {
+        next = tx
+            .prepare_cached(
+                "UPDATE community_replies SET kept = 1
+                 WHERE id = ?1 AND NOT kept RETURNING parent",
+            )?
+            .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
+    }
+    Ok(())
+}
+
+/// One of the owner's replies under `parent` went: the replies above it
+/// are kept no more, up to the first that another reply of hers still
+/// keeps.
+fn keep_no_more(tx: &Transaction, parent: &str) -> Result<()> {
+    let mut next = Some(parent.to_owned());
+    while let Some(id) = next.take() {
+        next = tx
+            .prepare_cached(
+                "UPDATE community_replies SET kept = 0
+                 WHERE id = ?1 AND kept
+                   AND NOT EXISTS (SELECT 1 FROM community_replies u
+                                   WHERE u.parent = ?1 AND (u.own OR u.kept))
+                 RETURNING parent",
             )?
             .query_row(params![id], |r| r.get::<_, Option<String>>(0))
             .optional()?
@@ -1289,12 +1412,17 @@ impl Db {
     /// Whether the horizon of `community` is held forward of where it
     /// would be for lack of room, and if so the bytes that have to be
     /// free before it goes back: what went for age since, and what was
-    /// refused or passed by for room.
+    /// refused or passed by for room, which is the most any one peer's
+    /// list counted (`note_short`). A row for each peer this node pulls
+    /// the community from.
     pub(crate) fn discussion_pushed(&self, community: &CommunityId) -> Result<Option<u64>> {
         Ok(self
             .conn()
             .prepare_cached(
-                "SELECT pushed_bytes FROM community_discussion
+                "SELECT pushed_bytes + COALESCE(
+                     (SELECT MAX(short_bytes) FROM community_cursors c
+                      WHERE c.community = ?1 AND c.scope = 'discussion'), 0)
+                 FROM community_discussion
                  WHERE community = ?1 AND pushed_from_ms IS NOT NULL",
             )?
             .query_row(params![community.to_string()], |r| r.get::<_, i64>(0))
@@ -1323,14 +1451,34 @@ impl Db {
         Ok(bytes.map(|b| b.max(0) as u64))
     }
 
-    /// Listed discussion of `community` was passed by for want of room,
-    /// about `bytes` of it (`note_short`).
+    /// Discussion of `community` that `from`'s list offered was passed
+    /// by for want of room, about `bytes` of it (`note_short`).
     pub(crate) fn discussion_passed_for_room(
         &self,
         community: &CommunityId,
+        from: &iroh::EndpointId,
         bytes: u64,
     ) -> Result<()> {
-        note_short(&self.conn(), &community.to_string(), bytes)
+        // With nothing to count, a list of newcomers' talk alone, it's
+        // marked all the same.
+        note_short(&self.conn(), &community.to_string(), Some(from), bytes)
+    }
+
+    /// `peer`'s list of `community`'s discussion starts over, under a
+    /// new epoch: what it offered before is offered again, and counted
+    /// again if it's refused.
+    pub(crate) fn discussion_list_restarted(
+        &self,
+        community: &CommunityId,
+        peer: &iroh::EndpointId,
+    ) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "UPDATE community_cursors SET short_bytes = 0
+                 WHERE peer = ?1 AND community = ?2 AND scope = 'discussion'",
+            )?
+            .execute(params![peer.to_string(), community.to_string()])?;
+        Ok(())
     }
 
     /// Whether `author` is a recognized member of `community` here, as a
@@ -1350,11 +1498,30 @@ impl Db {
     /// database made before the mark was kept doesn't have. Once as a
     /// node starts: a pass over an author's replies, which a round never
     /// makes (ADR 0052, rule 5).
+    ///
+    /// And the replies above them as kept, when any was marked: every
+    /// path up from one of hers, once.
     pub(crate) fn mark_own_replies(&self, owner: &iroh::PublicKey) -> Result<usize> {
-        Ok(self.conn().execute(
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let marked = tx.execute(
             "UPDATE community_replies SET own = 1 WHERE author = ?1 AND NOT own",
             params![owner.to_string()],
-        )?)
+        )?;
+        if marked > 0 {
+            tx.execute(
+                "WITH RECURSIVE above(id) AS (
+                     SELECT parent FROM community_replies WHERE own AND parent IS NOT NULL
+                     UNION
+                     SELECT r.parent FROM community_replies r JOIN above ON r.id = above.id
+                     WHERE r.parent IS NOT NULL)
+                 UPDATE community_replies SET kept = 1
+                 WHERE NOT kept AND id IN (SELECT id FROM above)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(marked)
     }
 
     /// A round's upkeep of `community`'s discussion: its tombstones kept
@@ -1654,6 +1821,85 @@ pub(in crate::db) mod tests {
             assert!(held(&his, &kept.0));
         }
         assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), 0);
+    }
+
+    /// "Room, clarified": what discussion could give to another record
+    /// leaves out the owner's replies and the ones above them, which stay
+    /// as long as hers do. It's what `give` gives, to the byte: the
+    /// budget counted Kim's reply above Jo's as room, admitted a record
+    /// on it, and found none.
+    #[test]
+    fn what_could_go_leaves_out_the_replies_above_the_owners() {
+        let t = talk();
+        let (c, kim, jo) = (t.w.c, &t.w.kim, &t.w.jo);
+        let (kim_s, jo_s) = (declare(kim, &t, at(1)), declare(jo, &t, at(1)));
+        // Kim, Jo under her, Kim under him, and Kim once more beside
+        // them, which Jo answers later.
+        let a = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(3));
+        let b = say(jo, &t, Some(&a), &jo_s, founding(), "Aren't they", at(4));
+        let d = say(kim, &t, Some(&b), &kim_s, founding(), "Quite", at(5));
+        let e = say(kim, &t, None, &kim_s, founding(), "And the beans", at(6));
+        let f = say(jo, &t, Some(&e), &jo_s, founding(), "Those too", at(7));
+        let now = at(8);
+        let (_dir, his) = listening(&t);
+        hear_with(&his, &a, &kim_s, now).unwrap();
+        hear_with(&his, &b, &jo_s, now).unwrap();
+        for said in [&d, &e] {
+            hear(&his, said, now).unwrap();
+        }
+        let bytes = || his.discussion_bytes(&c).unwrap();
+        // A database from before the marks were kept: made as the node
+        // starts.
+        assert_eq!((bytes().own, bytes().kept), (0, 0));
+        assert_eq!(his.mark_own_replies(&jo.public()).unwrap(), 1);
+        assert_eq!((bytes().own, bytes().kept), (size(&b), size(&a)));
+        assert_eq!(bytes().could_go(), size(&d) + size(&e));
+        assert_eq!(his.mark_own_replies(&jo.public()).unwrap(), 0);
+
+        // Jo answers Kim's other reply, on his own node: it stays from
+        // then.
+        let admission = Admission {
+            discussion: Some(room(u64::MAX, u64::MAX)),
+            owner: Some(jo.public().to_string()),
+            own: true,
+            ..Admission::default()
+        };
+        let stored = his
+            .receive_admitted_with(
+                &f.0,
+                Some(&Came::Text(f.1.clone())),
+                None,
+                now,
+                |o| o.verify(),
+                Some(&admission),
+            )
+            .unwrap();
+        assert!(matches!(stored.received, Received::Stored { .. }));
+        assert_eq!(bytes().own, size(&b) + size(&f));
+        assert_eq!(bytes().kept, size(&a) + size(&e));
+        assert_eq!(bytes().could_go(), size(&d));
+        assert_eq!(bytes(), summed(&his.conn(), &c.to_string()).unwrap());
+
+        // What could go is what goes.
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), size(&d));
+        assert_eq!(bytes().could_go(), 0);
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), 0);
+        for kept in [&a, &b, &e, &f] {
+            assert!(held(&his, &kept.0));
+        }
+
+        // His reply under Kim's goes, as a thread's closure puts one out:
+        // hers is kept no more, and could go.
+        {
+            let conn = his.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            let_go(&tx, &c.to_string(), &b.0.id().to_string(), now).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!((bytes().own, bytes().kept), (size(&f), size(&e)));
+        assert_eq!(bytes().could_go(), size(&a));
+        assert_eq!(bytes(), summed(&his.conn(), &c.to_string()).unwrap());
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), size(&a));
     }
 
     /// 6.0d: a reply that doesn't fit lets copies go while discussion
