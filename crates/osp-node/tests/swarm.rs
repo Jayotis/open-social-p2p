@@ -530,10 +530,22 @@ async fn followers_reached_directly_are_named_before_those_through_a_relay() {
     // Heard from since.
     call(&carol, ClientRequest::Sync).await;
 
-    for _ in 0..10 {
+    for ask in 0..10 {
         let hosts = follower.who_hosts(photo.blob).await;
         let place = |node: &Node| hosts.iter().position(|h| *h == node.node_id()).unwrap();
-        assert!(place(&carol) < place(&bob), "{hosts:?}");
+        // What Alice's node says of each path at this ask. The test saw
+        // Carol's as direct above; a failure here says whether it still
+        // was (it failed on main on 2026-11-27 and twice on 2026-12-28,
+        // and nowhere else: the cause isn't known).
+        let (to_carol, to_bob) = (path_to(&alice, &carol).await, path_to(&alice, &bob).await);
+        assert!(
+            place(&carol) < place(&bob),
+            "ask {ask}: Carol ({}), reached by {to_carol:?}, is named at {} and Bob ({}), reached by {to_bob:?}, at {}, of {hosts:?}",
+            carol.node_id().fmt_short(),
+            place(&carol),
+            bob.node_id().fmt_short(),
+            place(&bob),
+        );
     }
 
     for node in [alice, bob, carol] {
