@@ -951,6 +951,9 @@ struct Hours {
     /// none: one larger than all that could go, or one that has to wait
     /// for what it names, which waits only in room that's free.
     behind_tried: u64,
+    /// Behind since the round before the line, with room: the node
+    /// hasn't had a round to try it in.
+    behind_new: u64,
     hours: u64,
     most_pending: u64,
 }
@@ -963,6 +966,7 @@ fn read_hours(run: &Run) -> Result<Hours> {
         behind_full: 0,
         behind_waits: 0,
         behind_tried: 0,
+        behind_new: 0,
         hours: 0,
         most_pending: 0,
     };
@@ -995,6 +999,10 @@ fn read_hours(run: &Run) -> Result<Hours> {
                         .is_some_and(|tried| could < tried.saturating_add(wants))
                     {
                         h.behind_tried += 1;
+                    } else if c.behind_before == Some(false) {
+                        // It fell behind in the round before this line:
+                        // it tries its room as its next round begins.
+                        h.behind_new += 1;
                     } else {
                         h.behind.push((
                             x,
@@ -1008,7 +1016,7 @@ fn read_hours(run: &Run) -> Result<Hours> {
                                 c.room_bytes,
                                 match c.tried_bytes {
                                     Some(tried) => format!("its lists last started over with {tried} B of room"),
-                                    None => "its lists weren't started over since it fell behind".into(),
+                                    None => "its lists weren't started over since the node started".into(),
                                 }
                             ),
                         ));
@@ -2761,6 +2769,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     }
     let behind_full = hours.behind_full;
     let (behind_waits, behind_tried) = (hours.behind_waits, hours.behind_tried);
+    let behind_new = hours.behind_new;
     let behind = Tally {
         judged: hours.hours,
         failed: hours.behind.len() as u64,
@@ -2974,7 +2983,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "No node calls its community behind while there is room it hasn't tried.",
             format!(
-                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {behind_full} node-hours behind with no room to give, its records leaving under 1 KiB of the community's room once the replies that could give way are taken off; {behind_waits} where less than a tenth of the room could be made, which a node waits for before it starts its lists over; and {behind_tried} where it had started them over with that much room, or within a tenth of it, and a record still found none (one larger than all that could go, or one that waits for what it names, which waits only in free room). The replies that could give way are every reply but the owner's own and the ones above hers, added up from the replies and not from the node's own totals. The room a node last tried with is the node's own figure. The owner's own posts' files aren't told apart from other copies: each miss is to be read."
+                "Judged each hour for each node. Behind: the node passed ordinary records over for lack of room. Not counted: {behind_full} node-hours behind with no room to give, its records leaving under 1 KiB of the community's room once the replies that could give way are taken off; {behind_waits} where less than a tenth of the room could be made, which a node waits for before it starts its lists over; {behind_tried} where it had started them over with that much room, or within a tenth of it, and a record still found none (one larger than all that could go, or one that waits for what it names, which waits only in free room); and {behind_new} where it fell behind in the round before the line, and tries its room as its next round begins. The replies that could give way are every reply but the owner's own and the ones above hers, added up from the replies and not from the node's own totals. The room a node last tried with is the node's own figure. The owner's own posts' files aren't told apart from other copies: each miss is to be read."
             ),
         ),
         says_unkept.mark(
@@ -3159,6 +3168,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("behind_no_room_hours".into(), behind_full);
     count("behind_waits_for_a_tenth_hours".into(), behind_waits);
     count("behind_tried_hours".into(), behind_tried);
+    count("behind_new_hours".into(), behind_new);
     count("confirmed_kept_without_two".into(), confirmed_kept);
     count("placements_no_longer_held".into(), placements_unheld);
     for (community, v) in &first_vouchers {

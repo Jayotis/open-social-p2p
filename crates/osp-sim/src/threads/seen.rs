@@ -726,12 +726,16 @@ pub struct HourSeen {
     /// from the totals the node's budget goes by.
     #[serde(default)]
     pub gives_bytes: u64,
-    /// While it's behind: the room for records it had when its lists
-    /// were last started over and a record still found none, or the
-    /// least it has had since. None if they weren't started over since
-    /// it fell behind. The node's own figure.
+    /// The room for records it had when its lists were last started
+    /// over for room, or the least it has had since. None if they
+    /// weren't since the node started. The node's own figure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried_bytes: Option<u64>,
+    /// Whether it was behind before the node's last round began. A node
+    /// that fell behind in that round's pulls hasn't had a round to try
+    /// its room in. None in a run's files from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_before: Option<bool>,
     #[serde(default)]
     pub room_bytes: u64,
 }

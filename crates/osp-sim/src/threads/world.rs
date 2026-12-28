@@ -111,6 +111,8 @@ struct Live {
     last: HashMap<ObjectId, String>,
     /// Its community's horizon after the last round, once one was read.
     horizon: Option<Option<i64>>,
+    /// Whether its community was behind before its last round began.
+    behind_before: bool,
 }
 
 /// A post placed in a community, as the harness knows it.
@@ -518,6 +520,7 @@ impl World {
             today: DayLine::default(),
             last: HashMap::new(),
             horizon: None,
+            behind_before: false,
         });
         Ok(self.nodes.len() - 1)
     }
@@ -1759,6 +1762,22 @@ impl World {
         }
     }
 
+    /// Before a round: whether each node's community is behind. A node
+    /// that falls behind in a round's pulls tries the room it has at the
+    /// start of its next round, so a line taken between the two finds it
+    /// behind with room it hasn't tried.
+    fn before_round(&mut self) -> Result<()> {
+        for n in &mut self.nodes {
+            if let Some(c) = n.community {
+                n.behind_before = n
+                    .peer
+                    .node
+                    .community_behind(&self.state.communities[c].id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Each hour: every node's events and what left its discussions, and
     /// its hour's line.
     fn hour(&mut self) -> Result<()> {
@@ -1794,6 +1813,7 @@ impl World {
                     own_bytes,
                     gives_bytes,
                     tried_bytes: n.peer.node.community_room_tried(&sub.community),
+                    behind_before: Some(n.behind_before),
                     room_bytes: n.peer.node.community_room_bytes(&sub.community)?,
                 });
             }
@@ -2080,6 +2100,7 @@ impl World {
                 .await
                 .with_context(|| format!("day {day}, round {r}: what was due later"))?;
             clock_to(at + ROUND_MS);
+            self.before_round()?;
             self.round(at + ROUND_MS)
                 .await
                 .with_context(|| format!("day {day}, round {r}: the nodes' round"))?;
@@ -2204,6 +2225,7 @@ impl World {
                 today,
                 last,
                 horizon: None,
+                behind_before: false,
             });
         }
         self.did(Did::Kept { day, at_ms: now() })
@@ -2351,6 +2373,7 @@ pub async fn run_copy(
             today: DayLine::default(),
             last: HashMap::new(),
             horizon: None,
+            behind_before: false,
         });
     }
     let mut meta = Meta {
@@ -2666,6 +2689,7 @@ impl Over {
     /// What is due at `round` of `day`, done: before the other world
     /// runs that round's pulls, with the clock at the round's start.
     pub async fn round(&mut self, day: i64, round: i64) -> Result<()> {
+        self.w.before_round()?;
         if round == 0 {
             self.plan(day);
         }

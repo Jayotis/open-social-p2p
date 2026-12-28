@@ -368,7 +368,10 @@ async fn a_small_world() {
     // Nodes this short of room are behind, and each such hour is one the
     // judge can account for.
     assert!(
-        n("behind_no_room_hours") + n("behind_waits_for_a_tenth_hours") + n("behind_tried_hours")
+        n("behind_no_room_hours")
+            + n("behind_waits_for_a_tenth_hours")
+            + n("behind_tried_hours")
+            + n("behind_new_hours")
             > 0,
         "no node was behind for want of room"
     );
@@ -996,6 +999,9 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             Box::new(|dir| {
                 change_lines(dir, "nodes/film-bob/hours.jsonl", |hours| {
                     hours[5]["communities"][0]["behind"] = json!(true);
+                    // And before its last round: it has had a round to
+                    // try its room in.
+                    hours[5]["communities"][0]["behind_before"] = json!(true);
                     true
                 })
             }),
