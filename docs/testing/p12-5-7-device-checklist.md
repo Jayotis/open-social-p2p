@@ -1,8 +1,8 @@
 # Device checklist: membership in the app (stage 5.7), and what 4.7 left open
 
-**Status:** prepared on 2026-12-24, nothing on it checked yet. It covers what [Doc 45](../45-p12-5-7-membership-interface.md#still-to-be-seen-on-a-device) says is still to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that can be caused now. The two pull requests of stage 5.7 stay drafts until it's done.
+**Status:** done on two phones, 2026-12-25 to 28. All 34 steps showed what they say. [The results](#results) are at the end, with [what was corrected on the way](#corrected-on-the-way) and [what was found and isn't corrected](#found-and-not-corrected). It covers what [Doc 45](../45-p12-5-7-membership-interface.md) had left to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that could be caused now. The two pull requests of stage 5.7 stay drafts until they've been reviewed.
 
-**Tried on the nodes alone, 2026-12-24.** Four nodes on one computer went through every step but 8 and 18, which are the phone's alone, with a command for each tap. Several causes and waits below were corrected from that. So was stage 5.7 itself: Activity said that a community isn't arriving any more within minutes, and it was to say so after hours. None of it is a check of the app, so every step is still to be done.
+**Tried on the nodes alone, 2026-12-24.** Four nodes on one computer went through every step but 8 and 18, which are the phone's alone, with a command for each tap. Several causes and waits below were corrected from that. So was stage 5.7 itself: Activity said that a community isn't arriving any more within minutes, and it was to say so after hours. None of that was a check of the app, so every step was still to be done on phones.
 
 **What preparing it changed.** Doc 44 says that a community can't be made to pause for room on a device, because the smallest limit is 1 MB. That's true of the budget. A community's own limit may be 0, on the phone too, and that pauses it. Three of 4.7's open rows follow from there, and so does one of the conditions it had put off.
 
@@ -140,4 +140,53 @@ An app from before #605 has no *Cancel* of its own ([Doc 43](../43-p12-community
 
 ## Results
 
-To be filled in: the date, the two phones, the commit, and for each step whether it was as written, with what was seen where it wasn't.
+**2026-12-25 to 28, on two phones:** Kim's a Pixel 4 XL with Android 16, Bob's a Pixel 3 XL with Android 12. The four nodes ran on three computers, and they and the phones met through one relay of the test's own. Times are from the tap or command to what was seen.
+
+| Steps | As written? | Worth saying |
+| --- | --- | --- |
+| 1 to 4 | Yes | From "Checking your membership…" to where she stands took 2 min 40 s |
+| 5 | Yes | The offer was on her node after 4 minutes. The notification came 6 minutes after that, with the app closed |
+| 6 | Yes | Bob's name came 2 min 18 s after his post, on the page left open |
+| 7 | Yes | The page said so at once. Activity, which she had come from, went on saying "Accept?" until she pulled it down: [corrected](#corrected-on-the-way) |
+| 8 to 13 | Yes | |
+| 14 | Yes | "Catching up" stood under "Paused", and the sentence that it resumes by itself was missing: corrected |
+| 15 | Yes | The node resumed it in its next round, and everything was back in the one after. Step 13's offer was told a second time: corrected |
+| 16 to 19 | Yes | 19 at the first try |
+| 20 and 21 | Yes | The third confirmation came after 7 minutes, not an hour, as none of the three had been asked while it was off |
+| 22 and 23 | Yes | Both notices went 2 minutes after *Resume* |
+| 24 and 25 | Yes | |
+| 26 | Yes | Said of Walks too, which only Bob's node carries |
+| 27 | Yes | Gone 3 minutes after the code was given, in the node's next round |
+| 28 | Yes | In Walks, so that Bees' two hours went on |
+| 29 | Yes | "Catching up" for 11 seconds. The community was back by itself an hour after *Resume* |
+| The Front Page off, then on | Yes | Off, the bell didn't count an entry of the communities and Activity said "Nothing yet". On again, the entry was there |
+| 30 | Yes | A Reader again within a round of the time her page had named. No entry, no notification |
+| 31 | Yes | The page said so within 5 minutes. The entries came 2 h 5 min after the three nodes went off, one for each of the five communities, and one notification for all of them 3 minutes later. The nodes stayed off for over 3 hours, not 2, by a mistake in the script that watched. Each entry went by itself when its community arrived again, the last about an hour later |
+| 32 | Yes | On the third day by UTC, 3 minutes after the second node's vouch. The notification came 7 minutes after the entry, with the app closed. Bob's *Suggested Writers* has her, with "Their node helped yours" |
+| 33 | Yes | 45 days ahead, at once. Both pages had been left open, and changed by themselves. A lapsed founder's page has no *Suggested Writers*. Nothing of a lapse in Activity, as decided |
+| 34 | Yes | Walks was confirmed by Bob's node 78 seconds after she left. 76 days ahead, both were given up within a round. Activity and the list say of each what's written, and so did the notification, one for the two, with the app closed. (Android had been holding that check back for 6 minutes, so it was started by command.) |
+
+**The code.** Steps 1 to 25, 28 and the Front Page's were done with this branch at 6a9d8c6, and 26, 27 and the end of 29 with the corrected app on the phones (59ee981). From step 32's first day on, the nodes ran 59ee981 and the phones a0f0474. Since then main has been merged into the branch, with [#632](https://github.com/Jayotis/open-social-p2p/pull/632), and that build hasn't been on a phone.
+
+### Corrected on the way
+
+Four in the app ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)) and one in the node ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)), each with a test, and each then seen corrected on a phone:
+
+- **Activity kept the old words** after she had dealt with an entry on its page and gone back. It's read again now.
+- **A paused community said "Catching up"** under "Paused".
+- **In the list, a paused community said "Checking your membership…"**, while its page rightly says that it can't be checked.
+- **The page of a community paused for want of room** didn't say that it resumes by itself when there's room.
+- **An offer still open was told a second time** after a pause for want of room (the node).
+
+### Found, and not corrected
+
+None of these kept a step from showing what it should. They're for the maintainer to decide.
+
+| What | Where it was seen | Whose |
+| --- | --- | --- |
+| **Activity left open goes stale.** When the app comes back from the background with Activity on the screen, the page isn't read again. Two days later Kim's still listed four communities as not arriving, though all four had been back since that afternoon, and it didn't say that she had become a member. Its notification stayed as well. Pulling the page down puts it right. By the code, so does coming in by the notification, which opens the page anew. The communities' own pages do follow | 32 | The app's |
+| **"You're a member here" to somebody who isn't one now.** The question before she unsubscribes begins so also when her membership has lapsed. That leaving is public is right, since she has been a member | 34 | The app's words |
+| **A long lapse reads as never.** Kim's membership of Birds rested on two vouches. A node lets go of a vouch 60 days after its date, unless another's proof needs it ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md)). At 45 days her page said that her membership had lapsed. At 76 it said "You're not a member of Birds yet", though she had been one. Her node still knows it, so leaving is public all the same, and the question says "You're a member here". A founding membership isn't affected | 34 | The node's |
+| **"Subscribed today" the morning after.** The page counts periods of 24 hours, not dates | 30 | The app's, from 4.7 |
+
+And one that is as designed, but reads oddly: Bob made a community that no other node carries any more. He's told that it "isn't arriving any more", and that he can add a contact. His node has all of it.

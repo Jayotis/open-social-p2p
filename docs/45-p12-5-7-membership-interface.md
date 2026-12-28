@@ -1,6 +1,6 @@
 # P12 stage 5.7: membership in the app
 
-**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24) and [what's said of a small community's leaving](#a-small-communitys-leaving-decided-2026-12-24). Both stay drafts until it has been [seen on a device](#still-to-be-seen-on-a-device). It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
+**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24) and [what's said of a small community's leaving](#a-small-communitys-leaving-decided-2026-12-24). It was [checked on two phones](#seen-on-two-phones-2026-12-25-to-28) from 2026-12-25 to 28. Both stay drafts until they've been reviewed. It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
 
 ## What it is
 
@@ -89,6 +89,8 @@ What was missing is in the last column. The app and its node are the same projec
 - **A community's name was shown as its founder wrote it,** with any characters that act on a terminal or turn text around. It's cleaned on the node now, as people's names are.
 - **An offer was told a second time after a pause for room.** Kim's node lets go of a community's records when they don't fit its share. It took an offer among them for gone, and with the records back, for a new one. Her phone told her twice. Now the entry waits until the community is back. The device check showed it.
 
+The device check also showed four faults of the app's, corrected in #619. [The results](testing/p12-5-7-device-checklist.md#corrected-on-the-way) list them, with [what isn't corrected](testing/p12-5-7-device-checklist.md#found-and-not-corrected).
+
 ## For the maintainer
 
 ### Names, decided 2026-12-24
@@ -111,7 +113,7 @@ Preparing the device checklist showed it. Kim leaves a community of three people
 
 **It can leave a small community silent for an hour.** A node that didn't answer isn't asked again for an hour ([ADR 0047, 4.2](decisions/0047-community-subscriptions-and-hosting.md#42-community-peers-and-partners)). Kim's node keeps to that also when it was her own connection that dropped. In a round it tries at most 9 nodes for each community. So where it knows no more than about 9, some minutes offline can leave it nobody to ask for the rest of the hour.
 
-Measured with four nodes. The three others were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after they did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes. Nothing was lost. Until then each community's page says that her node has no node to pull it from.
+Measured with four nodes. The three others were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after they did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes. Nothing was lost. Until then each community's page says that her node has no node to pull it from. In one case it said something else, on 2026-12-25: a community that had been paused for want of room, whose only other node was asked while it was off. Its page said "Nobody answered just now; still trying" for 20 minutes, in which nobody was asked.
 
 This is a rule of stage 4, not of 5.7, and nothing about it was changed. The maintainer had it recorded on 2026-12-25 for investigation before the public alpha ([Doc 43](43-p12-community-distribution-as-built.md#some-minutes-offline-can-leave-a-small-community-silent-for-an-hour-2026-12-24-for-the-public-alpha)). No correction is authorized yet.
 
@@ -136,14 +138,17 @@ The maintainer accepted all six for the prototype.
 | Why a membership is restricted, and appeals | Stage 10 |
 | Who the members are, and who vouched for whom | No screen shows it yet. The records are public |
 
-## Still to be seen on a device
+## Seen on two phones, 2026-12-25 to 28
 
-The app's tests cover each state and message from fixed answers, also at a phone's size with large text. The node's tests cover what it answers and when it tells her. **None of it has been seen on a phone yet.** [The checklist](testing/p12-5-7-device-checklist.md) has the steps, each with what to do and what should show, and with them the conditions stage 4.7 left open that can be caused now:
+The app's tests cover each state and message from fixed answers, also at a phone's size with large text. The node's tests cover what it answers and when it tells her. Then all 34 steps of [the checklist](testing/p12-5-7-device-checklist.md) were done on two Android phones, with four temporary nodes, and showed what they say they should ([the results](testing/p12-5-7-device-checklist.md#results)):
 
 - **On the first day:** everything under [what she reads](#what-she-reads) but lapsing, and her offers, suggestions and leaving in Activity.
-- **On later days:** a membership that comes back after 24 hours, a community that isn't arriving any more, and "You're a member of Gardeners now", which takes 3 days of help.
-- **With the lab's clock set ahead:** a lapse, and a leaving given up after 30 days.
-- **Not yet:** a restricted membership (stage 10), and any of it on an iPhone.
+- **On later days:** a membership that came back after 24 hours, a community that didn't arrive any more, and "You're a member of Birds now" after 3 days of help.
+- **With the lab's clock set ahead:** a lapse, and two leavings given up after 30 days.
+
+**Not seen on a device:** a restricted membership (stage 10), and any of it on an iPhone.
+
+**What was checked is the code before [#632](https://github.com/Jayotis/open-social-p2p/pull/632).** Main has been merged in since, with the warning that her own node can't be reached. That warning was tried on both phones by itself, and the two together weren't.
 
 ## Stage 5's exit
 
