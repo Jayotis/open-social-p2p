@@ -556,6 +556,9 @@ pub(crate) fn tenth(of: u64) -> u64 {
 /// Makes room for `size` bytes of discussion in `community`: a reply in
 /// `part` by `author`, a delete, or a declaration (the module's rules).
 /// `older`: the reply counts as opened, in this thread (6.4).
+/// `under`: the reply it's under, which doesn't go for it: a reply is
+/// held only with its parent (6.0c), and with no answer here yet the
+/// parent is a tip like any other.
 /// What went for it, or none if it doesn't fit: then the caller stores
 /// nothing, and dropping its transaction undoes what went here.
 #[allow(clippy::too_many_arguments)]
@@ -569,6 +572,7 @@ pub(super) fn make_room(
     owner: Option<&str>,
     own: bool,
     older: Option<&str>,
+    under: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
     let mut freed = Freed::default();
@@ -589,7 +593,7 @@ pub(super) fn make_room(
     if let Some(thread) = older.filter(|_| !own)
         && d.opened + size > theirs
     {
-        let gave = give_opened(tx, &c, owner, Some(thread), need, now)?;
+        let gave = give_opened(tx, &c, owner, Some(thread), under, need, now)?;
         if gave < need {
             return Ok(None);
         }
@@ -602,7 +606,7 @@ pub(super) fn make_room(
     // What waits counts with the newcomers' while it waits.
     let level = !own && part != Part::Members && d.newcomers_hold() + size > sure;
     if !level && d.opened > theirs {
-        gave += give_opened(tx, &c, owner, None, need.min(d.opened - theirs), now)?;
+        gave += give_opened(tx, &c, owner, None, under, need.min(d.opened - theirs), now)?;
     }
     let copies = |need: &mut u64, freed: &mut Freed| -> Result<()> {
         if *need > 0 {
@@ -619,6 +623,7 @@ pub(super) fn make_room(
         now,
         only: Some(Part::Members),
         moves_horizon: true,
+        under,
     };
     if own {
         // The owner's own comes before copies and before others' talk:
@@ -640,7 +645,7 @@ pub(super) fn make_room(
         }
         gave += tips.give(tx, &c, need.saturating_sub(gave))?;
     } else {
-        gave += level_cut(tx, &c, author, size, need, owner, now)?;
+        gave += level_cut(tx, &c, author, size, need, owner, under, now)?;
     }
     if gave < need {
         return Ok(None);
@@ -841,6 +846,7 @@ fn level_cut(
     size: u64,
     need: u64,
     owner: Option<&str>,
+    under: Option<&str>,
     now: i64,
 ) -> Result<u64> {
     let mut gave = 0u64;
@@ -885,11 +891,12 @@ fn level_cut(
                         .prepare_cached(
                             "SELECT r.id FROM community_replies r
                              WHERE r.community = ?1 AND r.part = 'newcomers' AND r.author = ?2
+                               AND r.id IS NOT ?3
                                AND NOT EXISTS (SELECT 1 FROM community_replies u
                                                WHERE u.parent = r.id)
                              ORDER BY r.published_ms, r.id LIMIT 1",
                         )?
-                        .query_row(params![community, most], |r| r.get::<_, String>(0))
+                        .query_row(params![community, most, under], |r| r.get::<_, String>(0))
                         .optional()?
                         .map(|tip| (tip, None)),
                 };
@@ -920,13 +927,15 @@ pub(crate) fn opened_room(half: u64) -> u64 {
 
 /// Lets older replies the owner opened go until `need` bytes went or none
 /// is left that may: the thread opened least lately first, and in it the
-/// oldest tips first, never `owner`'s own, and none of `except`'s. The
-/// horizon stays: they're dated before it. Returns the bytes.
+/// oldest tips first, never `owner`'s own, none of `except`'s, and not
+/// `under`. The horizon stays: they're dated before it. Returns the
+/// bytes.
 fn give_opened(
     tx: &Transaction,
     community: &str,
     owner: Option<&str>,
     except: Option<&str>,
+    under: Option<&str>,
     need: u64,
     now: i64,
 ) -> Result<u64> {
@@ -934,7 +943,8 @@ fn give_opened(
     let mut gave = 0u64;
     for thread in community_reading::opened_least_lately(tx, community, except)? {
         while gave < need {
-            let Some(tip) = community_reading::oldest_opened_tip(tx, community, &thread, owner)?
+            let Some(tip) =
+                community_reading::oldest_opened_tip(tx, community, &thread, owner, under)?
             else {
                 break;
             };
@@ -1069,6 +1079,9 @@ struct Tips<'a> {
     /// age for room. Not when newcomers' replies past their tenth go,
     /// whatever their dates: a flood mustn't move it to today.
     moves_horizon: bool,
+    /// The reply the one room is made for is under: it doesn't go for
+    /// its own answer.
+    under: Option<&'a str>,
 }
 
 impl Tips<'_> {
@@ -1086,6 +1099,7 @@ impl Tips<'_> {
             let sql = format!(
                 "SELECT r.id FROM community_replies r INDEXED BY community_replies_by_age
                  WHERE r.community = ?1 AND r.author <> ?2 AND (?3 IS NULL OR r.part = ?3)
+                   AND r.id IS NOT ?4
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
                    AND {} (EXISTS (SELECT 1 FROM community_replies mine
                                    WHERE mine.community = r.community AND mine.thread = r.thread
@@ -1099,7 +1113,7 @@ impl Tips<'_> {
             'tips: loop {
                 let batch: Vec<String> = tx
                     .prepare_cached(&sql)?
-                    .query_map(params![community, owner, part], |r| r.get(0))?
+                    .query_map(params![community, owner, part, self.under], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 if batch.is_empty() {
                     break;
@@ -1147,9 +1161,10 @@ impl Tips<'_> {
             .prepare_cached(
                 "SELECT 1 FROM community_replies r
                  WHERE r.id = ?1 AND r.author <> ?2 AND (?3 IS NULL OR r.part = ?3)
+                   AND r.id IS NOT ?4
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)",
             )?
-            .query_row(params![id, owner, part], |_| Ok(()))
+            .query_row(params![id, owner, part, self.under], |_| Ok(()))
             .optional()?
             .is_some())
     }
@@ -1184,6 +1199,7 @@ impl GivesRoom for Discussion<'_> {
             now: self.now,
             only: None,
             moves_horizon: true,
+            under: None,
         };
         let mut removed = 0;
         // Older replies the owner opened, past their half of discussion's
@@ -1194,6 +1210,7 @@ impl GivesRoom for Discussion<'_> {
                 tx,
                 community,
                 self.owner,
+                None,
                 None,
                 need.min(d.opened - theirs),
                 self.now,
@@ -2452,6 +2469,48 @@ pub(in crate::db) mod tests {
         assert_eq!(still(&db), before);
         assert!(!held(&db, &m1.0));
         db.discussion_bytes(&c).unwrap();
+    }
+
+    /// 6.0c: a reply is held only with the one it's under. Kim's reply
+    /// has no answer on Jo's node yet, so it's a tip, and the oldest, when
+    /// Bob's answer to it comes to a room that's full. It went for its
+    /// own answer, which was then held with nothing above it and offered
+    /// to peers who could get no path for it. It stays: a later tip goes
+    /// for the answer, and with no other tip, an answer finds no room.
+    #[test]
+    fn a_reply_never_takes_the_room_of_the_one_its_under() {
+        let t = talk();
+        let (kim, bob) = (&t.w.kim, &t.w.bob);
+        let (kim_s, bob_s) = (declare(kim, &t, at(1)), declare(bob, &t, at(1)));
+        let now = at(9);
+        let a = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
+        let b = say(bob, &t, Some(&a), &bob_s, founding(), "Aren't they", at(3));
+        // Longer than his answer, so that it makes the answer's room.
+        let long = "And the beans did well, and the peas, and the squash. ".repeat(4);
+        let beside = say(bob, &t, None, &bob_s, founding(), &long, at(4));
+        assert!(size(&beside) >= size(&b));
+        let full = room(u64::MAX / 2, 0);
+
+        // Kim's, and Bob's later remark beside it: the remark goes.
+        let (_d1, db) = listening(&t);
+        hear_with(&db, &a, &kim_s, now).unwrap();
+        hear_with(&db, &beside, &bob_s, now).unwrap();
+        assert!(taken(&db, &b, full, now + 1));
+        assert!(held(&db, &a.0), "the reply it's under is still there");
+        assert!(held(&db, &b.0) && !held(&db, &beside.0));
+        db.discussion_bytes(&t.w.c).unwrap();
+
+        // Kim answers him. His answer is the only tip now, and it's the
+        // one hers is under: nothing may go, and hers finds no room.
+        let d = say(kim, &t, Some(&b), &kim_s, founding(), "Quite", at(5));
+        let got = admit(&db, &d, full, now + 2);
+        assert!(
+            !matches!(got.received, Received::Stored { .. }),
+            "{:?}",
+            got.received
+        );
+        assert!(held(&db, &a.0) && held(&db, &b.0) && !held(&db, &d.0));
+        db.discussion_bytes(&t.w.c).unwrap();
     }
 
     /// 6.0d: past the tenth a newcomer's reply takes the place of the

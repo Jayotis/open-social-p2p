@@ -863,6 +863,8 @@ impl Db {
             if let Some((part, size)) = talk
                 && !room.woken
             {
+                // The reply it's under doesn't go for it.
+                let under = reply.as_ref().and_then(|r| r.parent).map(|p| p.to_string());
                 // What went for one that doesn't fit is undone.
                 tx.execute_batch("SAVEPOINT room")?;
                 let mut made = community_discussion::make_room(
@@ -875,6 +877,7 @@ impl Db {
                     a.owner.as_deref(),
                     a.own,
                     older.as_deref(),
+                    under.as_deref(),
                     now,
                 )?;
                 if made.is_none() {
@@ -1985,6 +1988,11 @@ impl Waiting<'_> {
             && let Some(room) = &a.discussion
             && !room.woken
         {
+            // A reply that waits, for its author's declaration or a
+            // voucher, doesn't wait in the room of the reply it's under.
+            let under = ReplyFacts::of(*self.id, self.record)
+                .and_then(|r| r.parent)
+                .map(|p| p.to_string());
             let made = community_discussion::make_room(
                 &tx,
                 self.community,
@@ -1995,6 +2003,7 @@ impl Waiting<'_> {
                 a.owner.as_deref(),
                 a.own,
                 None,
+                under.as_deref(),
                 self.arrived,
             )?;
             match made {
