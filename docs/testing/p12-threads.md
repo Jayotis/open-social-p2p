@@ -344,7 +344,7 @@ Doc 25 G's list, and ADR 0049's "measured alongside". Reported for each world, b
 - **A node's store:** bytes of records, discussion, tombstones and files against its budget; the database's size against the signed size of what it holds, which is the first of the [scaling concerns](p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha) already recorded.
 - **The run itself:** wall time, processor time, the process's most memory, disk at the most.
 
-**The check that the machine kept up.** The eight-day worlds at 250, variants A and D, found pulls timing out once the simulator needed about 2,000 seconds of processor time for an hour of test clock. A day on which more than *2%* of pulls time out has its time marks read as inconclusive, and the report says so.
+**The check that the machine kept up.** The eight-day worlds at 250, variants A and D, found pulls timing out once the simulator needed about 2,000 seconds of processor time for an hour of test clock. A day on which more than *2%* of pulls time out has its time marks read as inconclusive, and the report says so. It is counted as it reads: every pull a node makes of a peer, and every one of them that stops on a wait that ran out (the connection's or a request's), added up over the day's nodes. Pulls that fail otherwise (a busy peer, a refusal, a connection that broke) say nothing of the machine: the report gives them beside the others, and they aren't part of the check.
 
 **Every mark is explained from recorded events.** A node logs, for each reply, placement, receipt, delete and tombstone, what became of it and why, as stage 5.6's event log does for work. Counters, not debug text.
 
@@ -487,6 +487,14 @@ The review of the harness asked for eight corrections. Each is in the judge or t
 7. **Credited work** ([before formal acceptance](#before-formal-acceptance)).
 8. **The little-room copy's integrity marks are ordinary assertions again.** The small world's test asserted every integrity mark in that copy but two: "behind", and "a reply offered is a reply taken". What was behind their misses is corrected, in the node (#642) and in the harness ([what the small worlds showed](#what-the-small-worlds-showed)). The copy now asserts every integrity mark, and that its nodes were behind for reasons the judge can account for.
 
+**Corrected after the second review (2026-12-28): the check that the machine kept up.** The plan's check is "more than 2% of pulls time out" on a day. The judge had taken, for each node, its failed pulls divided by its rounds, and the median of that over the nodes. That is neither a share of the pulls nor of the timeouts: a node makes several pulls a round, a pull refused by a busy peer counted as a timeout does, and the median hid a few nodes that timed out all day. A node's round now counts the pulls it made of its peers and, among those that failed, the ones that stopped on a wait that ran out (`Pulled::pulls`, `timed_out`; two counters, nothing a node does is changed). The judge adds both up over the day's nodes and applies the 2%. The report gives each day's pulls made, timed out and their share, and those that failed otherwise in a column of their own.
+
+- `community_pull_counts` (node): a peer that answers, one that refuses, one that never answers a request and one that is off the network are each one pull; the second failed and didn't time out, the last two timed out.
+- `the_machine_kept_up_unless_two_in_a_hundred_pulls_timed_out` (judge): a day the old measure threw out for busy peers is kept, with its failures still counted; a day it passed while two nodes of seven timed out on a fifth of their pulls is not; 20 of 1,000 is within the 2% and 21 isn't.
+- The small world plants both in a run's files: a tenth of every node's pulls failed otherwise leaves every verdict as it was, and the same failures as timeouts on the second day take that day out and leave the first.
+
+One limit, as counted: a pull of a peer that is switched off stops on a wait too. In the small world's copy with the founders' nodes off that was 20 of 8,890 pulls (0.2%), since a peer that didn't answer isn't asked again for an hour; the small world itself had none in 17,319. A world with many nodes off at once could pass 2% for that reason, and its report gives the day's figures to tell.
+
 **The storage rule the marks follow,** as the maintainer stated it (2026-12-28): newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected.
 
 #### The newcomers' tenth: a mark a node test holds
@@ -554,7 +562,7 @@ The little-room copy is seven nodes for one test day with far less room than the
 
 Not authorized yet, each waiting for the maintainer's word:
 
-3. The size trial, then the exploratory round: A, its copies, C.
+3. The size trial, then the exploratory round: A, its copies, C. **The size trial alone is authorized (2026-12-28):** world A at its full size for two test days, then a report.
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review.
 5. The formal round, one world at a time, each started when ready.
 6. World E, once the device checks are over and that machine is free.

@@ -1304,7 +1304,7 @@ Three totals are kept by triggers, as [ADR 0052](0052-rounds-do-not-read-history
 
 #### Readings, where the rule left the how to the code
 
-These are the developer's, for the maintainer to confirm or change.
+These are the developer's. The maintainer accepted them for the prototype after the external review of 2026-12-28.
 
 - **What waits goes the last to come first.** It hasn't been shown, and its sender's list offers it again.
 - **A recognized member's reply that waits is still counted as a newcomer's while it waits.** Kim's first reply on Jo's node comes before her declaration and waits for it. If the newcomers' tenth is full of newcomers' records it finds no room, though Kim is a member. The room it wanted is noted, so it comes when that much is free. Counting it as a member's from the start would mean trusting who signed it before its basis is checked; the question is open.
@@ -1323,7 +1323,7 @@ These are the developer's, for the maintainer to confirm or change.
 - **One early return.** Replies passed by unfetched count as 1 KiB each, so the node can go back once before they fit. It then fetches each once, finds no room, notes their real sizes, and stays.
 - **Declarations kept as a reply's evidence count in discussion, not against the tenth.** A newcomer's declaration is about as large as a reaction. Many newcomers with one reaction each can hold about as much again in declarations, in room members' replies gave up while the newcomers were inside their tenth.
 - **A chain that can't be read within a pull's pages waits its 20 minutes.** Ten pages of a path are read again each round until it does. Nothing is fetched.
-- **A record passed over waits for a tenth more room,** as a community that's behind waits for a tenth of its room before its lists start over ([ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget)). If 5 KB comes free and the record needed 4, it isn't fetched until a tenth more than at the last try could be made.
+- **A record passed over waits for a tenth more room,** as a community that's behind waits for a tenth of its room before its lists start over ([ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget)). If 5 KB comes free and the record needed 4, it isn't fetched until a tenth more than at the last try could be made. After the review of 2026-12-28 this stays as built for the prototype, recorded as a known limitation: recovery can be delayed when there is room enough for the record itself and less than that tenth.
 - **A record that waits for what it names never makes talk give way.** A placement that isn't proved yet, on a node with no free room for it, is passed over though members' replies could go: it isn't checked, and what isn't checked displaces nothing. The node is behind until there's free room or the placement's receipts come.
 - **The order in which a file gets its room** is [as built](#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27), kept for the prototype.
 
