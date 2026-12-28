@@ -422,8 +422,38 @@ Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consoli
 | 1 | With Alice's node and every founder's node off, a newcomer's emoji gets round. Her node then earns a voucher by real work, and her next text reply is taken on every node, and none dated before the voucher | Aim 1's path, in one piece. **Built:** `osp-node/tests/community_newcomer_to_words.rs` |
 | 2 | **Generated.** Random threads fed to two nodes in different orders, some records twice, with a restart: the same thread on both, and no deleted text shown once its delete is stored | The rules of aims 2 and 3 |
 | 3 | A file every node wants takes discussion's room down to half on a real node, and no further | Aim 4: files against talk |
-| 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4 |
+| 4 | **Generated, with a scale test.** One identity's 1,000 replies, 1,000 identities' reactions, a chain 2,000 deep and 5,000 replies under one, fed to one node beside members' replies: at most 10 pages a pull, the pending table within its bound, newcomers within their tenth, no member's reply displaced, and a round's database steps unchanged | The bounds of aim 4. **Built, with four known misses** ([below](#found-by-test-4-a-flood-on-a-small-full-node)): `osp-node/tests/community_flood.rs` |
 | 5 | One post placed in two communities: two threads with their own replies, receipts and withdrawal; the post's delete takes it from both | Aim 6: Doc 25 G's sixth scenario. **Built:** `osp-node/tests/community_post_two_communities.rs` |
+
+### Found by test 4: a flood on a small, full node
+
+**The setting.** Jo's node has 800 KB for Gardeners. Alice, Kim and Jimmy have said 120 long replies under Alice's post, 637 KB: past discussion's half, in room no file wants, which the rules allow. Mallory's peer, one of the two Jo's node pulls from, then lists 16,300 reactions by 1,701 identities nobody has heard of, all properly signed and dated today. The test runs it twice, with a tenth of the flood (1,630 reactions, 171 identities) and with all of it, in rounds five minutes apart.
+
+**What holds, as the rules say.**
+
+| Mark | Seen |
+| --- | --- |
+| A pull asks Mallory's peer for at most 10 pages of lists and 10 of paths | Every round |
+| At most 200 records wait for the community | 164 at most |
+| No identity holds more than 10 reactions of a day | Every round, the one identity's 1,000 included |
+| The subscription stays active, the placement confirmed, no pull fails | Every round |
+| Unused room is used: the flood is held while nobody else wants the room | 99 KB and 108 KB of it held |
+| Once members say 60 more replies, the flood's go first, down to newcomers' tenth (39,687 bytes), and only then the members' oldest | 38,827 bytes left; held are the members' newest |
+| With Mallory's peer quiet again, a round with nothing new costs the same after a tenth of the flood and after all of it | 7,475 and 7,312 database steps a round; about 6,900 before either |
+
+**What doesn't.** Four things, all while the node's room is full and records are waiting. The test keeps them as named exceptions: each is held to what was seen, and the test fails when one stops showing.
+
+1. **A member's reply is away from Jo's node, one at a time.** With the whole flood, in five of the 16 rounds Jo's node held 119 of the members' 120 replies. The one missing was back from Alice's node about a quarter of an hour later each time. The rule says a newcomer's reply never lets a member's go. *Cause:* a reply that waits for its proof takes room as it is parked, and is not yet counted with newcomers, so making room for it can take a member's oldest reply. Traced in a variant of this flood (replies refused after their declarations came: 5 of 120 went); in the test's own rounds it is read from the same code and from the next miss, not traced.
+2. **The community is over its room**, by 26 bytes with a tenth of the flood and 2,667 with all of it, while 28 and 148 records wait. *Cause not confirmed.* The amounts fit a reply's words being counted a few bytes smaller when room is reserved than when the waiting row is written.
+3. **The community is marked "behind", and every list starts again.** "Behind" is the node's note that it passed over a record it needs (a membership or a placement) for want of room; when room returns, it reads every peer's list from the start. A newcomer's declaration that finds no room sets it, because a declaration is filed with membership records. With a tenth of the flood this happened in 4 of 20 rounds. *Cause demonstrated:* the rounds that set it are exactly the rounds where a declaration found no room, and with declarations that come as a reply's evidence settled as discussion's (one expression, tried and taken out again) it wasn't set once in 40 rounds.
+4. **The list doesn't end.** With a tenth of the flood, Jo's node was still fetching 622 records in the twentieth round and storing none: 23,888 fetches for 1,630 reactions listed. The whole flood ended in 16 rounds. *Cause:* the room had space for two more reactions and not for their declarations. Such a reply waits its 20 minutes, a list isn't read past a waiting record, and everything after it is fetched again every round. A reply with no room for itself is passed by at once; one with no room for its declaration isn't. With miss 3 corrected in the trial the list did move on, by two to four records every 20 minutes, which for this list is about three days.
+
+**What it costs, and whom.** Mallory needs a node that Jo's node pulls from, about 170 identities, which cost nothing, and 1.5 MB of signed reactions. Jo's node then spends 0.6 to 1.5 MB of traffic every round with her peer for as long as she lists them, and re-reads every other peer's list every fourth round. Nobody sees a wrong thread; with the whole flood, a reader at Jo's node can find one old reply of a member missing for a quarter of an hour. It needs a node whose room for the community is nearly full of members' talk. At the default room of 10 GiB that is a long way off, and copies of files give way first.
+
+**What would correct them** (none built; they touch the code [#639](https://github.com/Jayotis/open-social-p2p/pull/639)'s correction touches, so they wait for its decision):
+
+- *Misses 3 and 4:* settle a declaration that came as a reply's evidence as discussion's, and when it finds no room let the reply go at once and pass it by, as a reply with no room is.
+- *Misses 1 and 2:* count what waits for discussion with newcomers when room is made for it, so a waiting newcomer's reply can only take newcomers' room; and reserve what the waiting row will take.
 
 **What they add to CI.** A few minutes of the Rust tests' parts between them, and the small world a few more on the runners the standing worlds use. That is against the direction of [the consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27), which will have to carry them: they are new behaviour covered, and the round's target is met by how tests are built and grouped, not by leaving these out.
 
