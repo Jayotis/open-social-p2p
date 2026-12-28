@@ -31,6 +31,12 @@
 //!   members say more than Jo's node has room for. The flood's replies
 //!   go first, down to a tenth of discussion's half, and only then the
 //!   members' oldest.
+//! - **The room is kept.** After every round of the flood no member's
+//!   reply is away, the community's records are within its room, and it
+//!   isn't marked behind: nothing essential was passed over.
+//! - **The list ends.** Mallory's list is read to its end within the
+//!   rounds given, and what Jo's node fetched is no more than twice what
+//!   was on offer.
 //!
 //! And a scale test in the way of ADR 0052: the whole of it runs twice,
 //! once with a tenth of the flood and once with all of it. When Mallory's
@@ -40,22 +46,12 @@
 //! # What it found
 //!
 //! Four things the rules of ADR 0049's 6.0d say don't happen, on a node
-//! whose room is small and nearly full of members' talk. They are kept
-//! here as found (`KNOWN`), each held to what was seen so that none gets
-//! worse unnoticed, and the test fails when one no longer shows, so that
-//! it comes off the list. `docs/testing/p12-threads.md` has them in
-//! words, with what would correct each.
-//!
-//! - **A member's reply is away.** While the flood's records wait, the
-//!   community is over its room, and a round lets a member's oldest tip
-//!   go to fit. It comes back from Alice's node when they stop waiting.
-//! - **Over its room.** By a few thousand bytes while records wait.
-//! - **Marked behind.** A newcomer's declaration that finds no room marks
-//!   the community as having passed essential records over, and the next
-//!   round starts every list again.
-//! - **A list that doesn't end.** A reply with room for itself and none
-//!   for its declaration waits its 20 minutes, the list waits with it,
-//!   and everything after it is fetched again every round.
+//! whose room is small and nearly full of members' talk: a member's
+//! reply away for a few rounds, the community over its room while
+//! records waited, the community marked behind, and a list that didn't
+//! end. They were kept here as known exceptions until their causes were
+//! corrected (ADR 0049, "Room, clarified"), and are the last two marks
+//! above now, asserted as written.
 //!
 //! The clock is moved here, so this file holds one test.
 
@@ -105,28 +101,6 @@ const ROUNDS: u64 = 10;
 
 /// The rounds the flood is given, five minutes apart.
 const FLOOD_ROUNDS: usize = 20;
-
-/// What the test found that the rules say doesn't happen (module docs),
-/// in one run of the flood.
-#[derive(Debug, Default, PartialEq)]
-struct Misses {
-    /// The most members' replies away from Jo's node after a round.
-    members_away: usize,
-    /// The most bytes its records were over its room.
-    over_room: u64,
-    /// The rounds that left the community marked behind.
-    behind: usize,
-    /// What the last round fetched, if the list hadn't ended by then.
-    still_fetching: Option<usize>,
-}
-
-/// The most of each that is known and allowed for now.
-const KNOWN: Misses = Misses {
-    members_away: 1,
-    over_room: 4 * KB,
-    behind: FLOOD_ROUNDS / 2,
-    still_fetching: Some(2 * MAX_IDS_PAGE),
-};
 
 /// How a statement starts that debug builds run to check kept totals
 /// against a whole read of their rows: not a round's own work
@@ -578,7 +552,6 @@ struct Outcome {
     fetched: usize,
     most_waiting: u64,
     kept: usize,
-    misses: Misses,
 }
 
 /// `ROUNDS` rounds of Jo's node with nothing new, a minute apart: each
@@ -594,9 +567,26 @@ async fn idle(jo: &Node) -> BTreeMap<String, StatementCost> {
             "a round with nothing new: {pulled:?}"
         );
     }
-    let mut statements = jo.take_statements();
+    let taken = jo.take_statements();
     jo.count_statements(false).unwrap();
-    statements.retain(|sql, _| !sql.starts_with(CHECK));
+    // An author of posts is kept in one of two tables, by whether her
+    // profile has come, and a round's upkeep runs the same statement
+    // over each (`prune_community_authors`). Which she's in when the
+    // rounds are counted isn't the flood's doing, and the cost of
+    // finding a post of hers went from one statement to the other
+    // between runs, 45 steps of it. The two are counted as one.
+    let mut statements = BTreeMap::<String, StatementCost>::new();
+    for (sql, cost) in taken {
+        if sql.starts_with(CHECK) {
+            continue;
+        }
+        let one = statements
+            .entry(sql.replace("community_author_asks", "community_authors"))
+            .or_default();
+        one.runs += cost.runs;
+        one.steps += cost.steps;
+        one.scanned += cost.scanned;
+    }
     statements
 }
 
@@ -688,8 +678,8 @@ async fn flooded(seed: u64, tenth: bool) -> Outcome {
 
     // The flood: rounds five minutes apart, until one is listed nothing.
     mallory.open.store(true, Ordering::SeqCst);
-    let mut misses = Misses::default();
     let (mut rounds, mut fetched, mut most_waiting) = (0, 0, 0);
+    let mut ended = false;
     while rounds < FLOOD_ROUNDS {
         let pulled = jo.pull_communities().await.unwrap();
         rounds += 1;
@@ -715,29 +705,23 @@ async fn flooded(seed: u64, tenth: bool) -> Outcome {
         assert!(k.most_of_one <= 10 && k.of_the_one <= 10, "{when}");
         // The community stays whole.
         assert!(placed(&jo, community, tomatoes).await, "{when}");
-        // The known misses, no worse than known.
-        let away = 120 - holds(&said).await.len();
-        let (over, behind) = room(&when);
-        assert!(
-            away <= KNOWN.members_away,
-            "{when}: {away} members' replies away"
-        );
-        assert!(
-            over <= KNOWN.over_room,
-            "{when}: {over} bytes over its room"
-        );
-        misses.members_away = misses.members_away.max(away);
-        misses.over_room = misses.over_room.max(over);
-        misses.behind += usize::from(behind);
-        misses.still_fetching = (pulled.listed > 0).then_some(pulled.fetched);
-        if pulled.listed == 0 {
+        // The room is kept: no member's reply away, nothing over the
+        // room, nothing essential passed over.
+        assert_eq!(holds(&said).await.len(), 120, "{when}: members' replies");
+        assert_eq!(room(&when), (0, false), "{when}: over its room, behind");
+        ended = pulled.listed == 0;
+        if ended {
             break;
         }
         pass(5 * MINUTE);
     }
     let pulls = rounds;
-    assert!(misses.behind <= KNOWN.behind, "{misses:?}");
-    assert!(misses.still_fetching <= KNOWN.still_fetching, "{misses:?}");
+    // The list ends, and nothing of it is fetched round after round.
+    assert!(ended, "the list hadn't ended after {pulls} rounds");
+    assert!(
+        fetched <= 2 * offered,
+        "{fetched} fetched of {offered} on offer"
+    );
     // Every member's reply is there when the flood's rounds are over, and
     // the room is full of the flood: more of it than newcomers are sure of.
     assert_eq!(holds(&said).await.len(), 120);
@@ -796,7 +780,6 @@ async fn flooded(seed: u64, tenth: bool) -> Outcome {
         fetched,
         most_waiting,
         kept: kept_of_flood,
-        misses,
     }
 }
 
@@ -811,36 +794,14 @@ async fn a_flood_at_full_size_is_bounded_and_costs_a_round_nothing_more() {
     for (name, o) in [("a tenth", &small), ("all", &full)] {
         eprintln!(
             "{name}: {} offered in {} rounds, {} fetched, {} waiting at most, {} held when it \
-             went quiet; steps a round with nothing new: {} before, {} after; {:?}",
-            o.offered, o.pulls, o.fetched, o.most_waiting, o.kept, o.before, o.after, o.misses
+             went quiet; steps a round with nothing new: {} before, {} after",
+            o.offered, o.pulls, o.fetched, o.most_waiting, o.kept, o.before, o.after
         );
     }
     assert_eq!((small.offered, full.offered), (1_630, 16_300));
     // The chain can't be taken from its deep end at full size: its
     // records wait, and `flooded` held them to the bound.
     assert!(full.most_waiting > 100, "{} waited", full.most_waiting);
-
-    // The known misses still show, each where it was found. One that
-    // doesn't comes off `KNOWN` and out of the module docs, and its mark
-    // is asserted as written.
-    let still = "no longer shows, so take it off the known misses";
-    assert_eq!(
-        (small.misses.members_away, full.misses.members_away),
-        (0, 1),
-        "a member's reply away with the whole flood: {still}"
-    );
-    assert!(
-        small.misses.over_room > 0 && full.misses.over_room > 0,
-        "over its room: {still}"
-    );
-    assert!(
-        small.misses.behind > 0 && full.misses.behind == 0,
-        "marked behind with a tenth of the flood: {still}"
-    );
-    assert!(
-        small.misses.still_fetching.is_some() && full.misses.still_fetching.is_none(),
-        "a tenth of the flood's list doesn't end: {still}"
-    );
 
     // A round with nothing new costs the same after a tenth of the flood
     // and after all of it. A tenth more, and 40 steps a round: a statement
