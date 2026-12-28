@@ -54,7 +54,7 @@ use osp_proto::{
         IntroductionOutcome, KindScope, MAX_GET_IDS, MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS,
         MAX_IDS_PAGE, MAX_REFERRALS, MAX_THREAD_PAGE, Participation, Scope, Withdrawal,
     },
-    framing::{read_frame_max, write_frame},
+    framing::{read_frame_max, read_frame_sized, write_frame},
     rfc3339_from_ms,
     rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
@@ -111,6 +111,99 @@ pub enum Received {
     /// 6.0e). It isn't bad data and costs whoever sent it nothing. This
     /// peer's list passes it.
     NotHeld { why: &'static str },
+}
+
+/// What a node's pulls received from its peers, in the bytes of the
+/// answers' frames, by what was asked for (ADR 0049, stage 6.5: what a
+/// reply costs on the wire, its lists included). Counted with the `sim`
+/// feature only, for `osp-sim`: a built node has neither the counters
+/// nor the code that adds to them.
+#[cfg(feature = "sim")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PullReceived {
+    /// Pages of the discussion scope's list, and their bytes.
+    pub discussion_lists: u64,
+    pub discussion_list_bytes: u64,
+    /// Pages of every other scope's list.
+    pub other_lists: u64,
+    pub other_list_bytes: u64,
+    /// Pages of paths: the records above a reply, up to its thread's top.
+    pub paths: u64,
+    pub path_bytes: u64,
+    /// Pages of a thread the owner opened.
+    pub threads: u64,
+    pub thread_bytes: u64,
+    /// Answers to `get`, with whatever came beside the records, and
+    /// the records in them.
+    pub gets: u64,
+    pub get_bytes: u64,
+    pub records: u64,
+    /// Of those records the replies, and their bytes as signed.
+    pub replies: u64,
+    pub reply_bytes: u64,
+}
+
+#[cfg(feature = "sim")]
+impl PullReceived {
+    pub fn add(&mut self, other: &PullReceived) {
+        self.discussion_lists += other.discussion_lists;
+        self.discussion_list_bytes += other.discussion_list_bytes;
+        self.other_lists += other.other_lists;
+        self.other_list_bytes += other.other_list_bytes;
+        self.paths += other.paths;
+        self.path_bytes += other.path_bytes;
+        self.threads += other.threads;
+        self.thread_bytes += other.thread_bytes;
+        self.gets += other.gets;
+        self.get_bytes += other.get_bytes;
+        self.records += other.records;
+        self.replies += other.replies;
+        self.reply_bytes += other.reply_bytes;
+    }
+
+    /// One answer of `bytes` bytes to `req`.
+    fn note(&mut self, req: &CommunityRequest, answer: &CommunityResponse, bytes: u32) {
+        let bytes = u64::from(bytes);
+        match req {
+            CommunityRequest::Ids {
+                scope: Scope::Discussion,
+                ..
+            } => {
+                self.discussion_lists += 1;
+                self.discussion_list_bytes += bytes;
+            }
+            CommunityRequest::Ids { .. } => {
+                self.other_lists += 1;
+                self.other_list_bytes += bytes;
+            }
+            CommunityRequest::Path { .. } => {
+                self.paths += 1;
+                self.path_bytes += bytes;
+            }
+            CommunityRequest::Thread { .. } => {
+                self.threads += 1;
+                self.thread_bytes += bytes;
+            }
+            CommunityRequest::Get { .. } => {
+                self.gets += 1;
+                self.get_bytes += bytes;
+                if let CommunityResponse::Records { records, .. } = answer {
+                    self.records += records.len() as u64;
+                    for obj in records {
+                        let reply = matches!(
+                            obj.stored_payload(),
+                            Ok(Payload::Community(record)) if record.body.kind() == "reply"
+                        );
+                        if reply {
+                            self.replies += 1;
+                            self.reply_bytes += obj.payload_bytes().len() as u64;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What one round of pulling did, over every community and peer.
@@ -3831,7 +3924,15 @@ impl Pull<'_> {
     /// the pull began.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
         ensure!(!self.core.interrupted(self.community, self.run)?, STOPPED);
-        ask(self.conn, req).await
+        let (answer, _bytes) = ask_sized(self.conn, req).await?;
+        // For `osp-sim`: what the answer cost on the wire.
+        #[cfg(feature = "sim")]
+        self.core
+            .pull_received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(req, &answer, _bytes);
+        Ok(answer)
     }
 }
 
@@ -3890,19 +3991,24 @@ pub fn set_have_answer_delay(delay: Duration) {
 
 /// One request in its own stream, and its answer.
 pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
+    Ok(ask_sized(conn, req).await?.0)
+}
+
+/// `ask`, and the bytes the answer's frame held.
+async fn ask_sized(conn: &Connection, req: &CommunityRequest) -> Result<(CommunityResponse, u32)> {
     let asked = async {
         let (mut send, mut recv) = conn.open_bi().await?;
         write_frame(&mut send, req).await?;
         send.finish()?;
-        read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
+        read_frame_sized(&mut recv, MAX_ANSWER_FRAME).await
     };
     match tokio::time::timeout(network_wait(PULL_WAIT), asked).await {
         // Busy, as the community protocol answers it, or as the strangers'
         // limit closes the connection (ADR 0047 §4.2, busy peers).
-        Ok(Ok(CommunityResponse::Error { message })) if message == crate::social::BUSY => {
+        Ok(Ok((CommunityResponse::Error { message }, _))) if message == crate::social::BUSY => {
             Err(anyhow::Error::new(PeerBusy))
         }
-        Ok(Ok(CommunityResponse::Error { message })) => {
+        Ok(Ok((CommunityResponse::Error { message }, _))) => {
             bail!("its node answered: {message}")
         }
         Ok(Ok(resp)) => Ok(resp),
@@ -4433,6 +4539,19 @@ impl Node {
     #[cfg(feature = "sim")]
     pub fn community_pending_stands(&self) -> Result<(u64, u64)> {
         self.core.db.pending_stands()
+    }
+
+    /// What this node's pulls received since the last call, in the bytes
+    /// of its peers' answers (`PullReceived`). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn take_pull_received(&self) -> PullReceived {
+        std::mem::take(
+            &mut *self
+                .core
+                .pull_received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// What `community`'s records and files may grow to on this node, as
