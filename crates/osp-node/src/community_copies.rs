@@ -446,8 +446,11 @@ pub(crate) struct Share {
     pub lacks: u64,
     pub records: RecordBytes,
     /// Of `records`, what its discussion holds: replies with their texts,
-    /// their deletes, declarations and tombstones (ADR 0049, 6.0d).
+    /// their deletes, declarations and tombstones, and what waits for
+    /// it (ADR 0049, 6.0d).
     pub discussion: u64,
+    /// Of `discussion`, the owner's own replies.
+    pub own_talk: u64,
     /// The owner's cap on it.
     pub limit: Option<u64>,
 }
@@ -615,7 +618,8 @@ impl Core {
             let found = self.fill_wanted_bytes(&sub.community)?;
             let media_want = media + wanted + found;
             let records = self.db.community_record_bytes(&sub.community)?;
-            let discussion = self.db.discussion_bytes(&sub.community)?.all();
+            let talk = self.db.discussion_bytes(&sub.community)?;
+            let (discussion, own_talk) = (talk.all(), talk.own);
             let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
             // One resumed after a pause for room wants what its essential
             // records took, until they're back (ADR 0047, amended
@@ -640,6 +644,7 @@ impl Core {
                 limit,
                 parts,
                 discussion,
+                own_talk,
                 wanted + found,
             ));
         }
@@ -647,7 +652,7 @@ impl Core {
         let shares = shares_of(&wants, quota);
         let total: u64 = rows.iter().map(|r| r.1).sum();
         let mut out = HashMap::new();
-        for (c, held, want, records, limit, parts, discussion, lacks) in rows {
+        for (c, held, want, records, limit, parts, discussion, own_talk, lacks) in rows {
             let more: Vec<(CommunityId, u64)> = wants
                 .iter()
                 .map(|&(o, w)| (o, if o == c { limit.unwrap_or(quota) } else { w }))
@@ -664,6 +669,7 @@ impl Core {
                     lacks,
                     records,
                     discussion,
+                    own_talk,
                     limit,
                 },
             );

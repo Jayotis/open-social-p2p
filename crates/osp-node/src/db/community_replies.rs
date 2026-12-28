@@ -536,13 +536,14 @@ pub(super) fn stored(
     text: Option<&ReplyText>,
     bytes: usize,
     opened: bool,
+    own: bool,
 ) -> Result<()> {
     let part = Part::of(standing);
     tx.prepare_cached(
         "INSERT INTO community_replies
          (id, community, thread, parent, author, day, published_ms, standing, salt, text,
-          part, bytes, text_bytes, opened)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+          part, bytes, text_bytes, opened, own)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?
     .execute(params![
         r.id.to_string(),
@@ -559,6 +560,7 @@ pub(super) fn stored(
         bytes as i64,
         text.map_or(0, ReplyText::bytes) as i64,
         opened,
+        own,
     ])?;
     if let (Part::Members, Some(parent)) = (part, &r.parent) {
         community_discussion::bring_up(tx, parent)?;
