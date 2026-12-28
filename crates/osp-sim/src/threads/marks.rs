@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role,
+    hostile::{A_DAY, Asked, FloodRec},
     seen::{DELETED, DayLine, HourLine, LIVE, MOVED, Rec, SHOWN, TEXT, ThreadSeen},
 };
 use crate::{
@@ -58,6 +59,11 @@ const EXAMPLES: usize = 8;
 /// The room a node wants free before it fetches an ordinary record
 /// (`osp-node`'s `community_budget`).
 const SMALL_RECORD: u64 = 1024;
+/// A pull reads at most this many pages of a list, and of a path.
+const PULL_PAGES: u32 = 10;
+/// What may wait in the pending table: in a community, and on a node.
+const PENDING_COMMUNITY: u64 = 200;
+const PENDING_NODE: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +100,9 @@ pub struct Mark {
     pub examples: Vec<String>,
     pub note: String,
 }
+
+/// A line of `flood.jsonl`, for a test that changes one.
+pub type FloodLine = FloodRec;
 
 /// A run, judged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +208,13 @@ struct Run {
     /// cut off.
     left: HashMap<usize, i64>,
     away: Vec<(usize, i64, i64)>,
+    /// World C: every reaction Mallory's nodes held, by ID, and what
+    /// each asker asked of each of them in each round.
+    flood: HashMap<String, FloodRec>,
+    asked: Vec<Asked>,
+    /// The flood's identities, and the endpoints of Mallory's nodes.
+    flood_authors: HashSet<String>,
+    mallory: HashSet<String>,
 }
 
 impl Run {
@@ -289,6 +305,27 @@ impl Run {
             }
         }
         away.extend(went.into_iter().map(|(x, from)| (x, from, i64::MAX)));
+        let lines_if_there = |name: &str| dir.join(name).exists().then(|| dir.join(name));
+        let flood = match lines_if_there("flood.jsonl") {
+            Some(path) => read_lines::<FloodRec>(&path)?
+                .into_iter()
+                .map(|f| (f.id.clone(), f))
+                .collect(),
+            None => HashMap::new(),
+        };
+        let asked = match lines_if_there("mallory.jsonl") {
+            Some(path) => read_lines::<Asked>(&path)?,
+            None => Vec::new(),
+        };
+        let flood: HashMap<String, FloodRec> = flood;
+        let flood_authors = flood.values().map(|f| f.author.clone()).collect();
+        let mallory = match lines_if_there("mallory.json") {
+            Some(path) => serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(path)?)?
+                .iter()
+                .filter_map(|m| m["endpoint"].as_str().map(str::to_string))
+                .collect(),
+            None => HashSet::new(),
+        };
         Ok(Run {
             dir: dir.to_path_buf(),
             meta,
@@ -306,6 +343,10 @@ impl Run {
             end_ms,
             left,
             away,
+            flood,
+            asked,
+            flood_authors,
+            mallory,
         })
     }
 
@@ -362,6 +403,15 @@ impl Run {
                 .away
                 .iter()
                 .any(|&(a, from, to)| a == x && from <= to_ms && to >= from_ms)
+    }
+
+    /// The name of the node one of whose endpoints is `endpoint`, or the
+    /// endpoint cut short.
+    fn by_endpoint(&self, endpoint: &str) -> String {
+        self.nodes
+            .iter()
+            .find(|n| n.media == endpoint || n.endpoints.iter().any(|e| e == endpoint))
+            .map_or_else(|| Run::short(endpoint).to_string(), |n| n.name.clone())
     }
 
     /// When `x` held `r`: from its signed date if `x`'s owner wrote it,
@@ -451,6 +501,11 @@ struct Events {
     /// time each.
     vouched: HashMap<String, i64>,
     bad_lines: usize,
+    /// World C: work noted and days credited, each judged for whether
+    /// it's the flood's; and how many items of work came from Mallory's
+    /// nodes (the honest records they pass on).
+    flood_work: Tally,
+    work_from_mallory: u64,
 }
 
 /// The reason a record wasn't stored, as the node's log names it.
@@ -640,6 +695,49 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         became("waited out its 20 minutes");
                         taken.ok();
                     }
+                }
+                StandingEvent::WorkNoted {
+                    endpoint,
+                    authors,
+                    noted,
+                    at_ms,
+                    ..
+                } if !run.flood.is_empty() => {
+                    ev.work_from_mallory += u64::from(run.mallory.contains(&endpoint.to_string()));
+                    let floods = authors
+                        .iter()
+                        .any(|a| run.flood_authors.contains(&a.to_string()));
+                    ev.flood_work.check(!floods, || {
+                        format!(
+                            "{} noted work for a record by one of the flood's identities ({noted:?}) at {}",
+                            run.name(x),
+                            run.when(at_ms)
+                        )
+                    });
+                }
+                StandingEvent::Credited {
+                    subject,
+                    endpoint,
+                    at_ms,
+                    ..
+                } if !run.flood.is_empty() => {
+                    let floods = run.mallory.contains(&endpoint)
+                        || run.flood_authors.contains(&subject.to_string());
+                    ev.flood_work.check(!floods, || {
+                        format!(
+                            "{} credited a day to {} from {} at {}",
+                            run.name(x),
+                            run.by_identity
+                                .get(&subject.to_string())
+                                .map_or("one of the flood's identities", |&s| run.name(s)),
+                            if run.mallory.contains(&endpoint) {
+                                "one of Mallory's nodes"
+                            } else {
+                                "a subscriber's node"
+                            },
+                            run.when(at_ms)
+                        )
+                    });
                 }
                 StandingEvent::VoucherSigned { subject, at_ms, .. } => {
                     let first = ev.vouched.entry(subject.to_string()).or_insert(at_ms);
@@ -905,6 +1003,25 @@ struct DayCost {
     not_active: u64,
 }
 
+/// World C: what subscribers' nodes held of the flood at a day's end.
+#[derive(Default)]
+struct FloodDay {
+    day: i64,
+    /// Reactions Mallory's nodes held by then, and listed.
+    held_by_mallory: u64,
+    listed: u64,
+    /// Subscribers' nodes with a line, and those holding any of it.
+    nodes: u64,
+    holders: u64,
+    /// Over the nodes: the flood's reactions held in all, and on the
+    /// node with the most its reactions, their bytes, and a tenth of
+    /// discussion's half there.
+    reactions: u64,
+    most: (u64, u64, u64),
+    /// The most of one identity's reactions of one day on one node.
+    most_a_day: u64,
+}
+
 /// The marks read from the nodes' days.
 #[derive(Default)]
 struct Days {
@@ -918,6 +1035,12 @@ struct Days {
     resigned: Tally,
     says_unkept: Tally,
     visitors: Tally,
+    rounds_time: Tally,
+    pending: Tally,
+    paused: Tally,
+    day_limit: Tally,
+    /// World C: what the nodes held of the flood at each day's end.
+    flood_days: Vec<FloodDay>,
     costs: Vec<DayCost>,
     /// Why replies left nodes' live records, counted.
     left_why: BTreeMap<String, u64>,
@@ -990,6 +1113,8 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
     };
     // What each node holds now, by post; and who holds each reply live.
     let mut now: Vec<HashMap<String, ThreadSeen>> = vec![HashMap::new(); run.nodes.len()];
+    // A tenth of discussion's half on each node, as its last line had it.
+    let mut tenth: Vec<u64> = vec![0; run.nodes.len()];
     let mut holders: HashMap<u32, u32> = HashMap::new();
     // A copy's nodes begin with what they held: judged by nothing, and
     // what its days change is read against it.
@@ -1043,6 +1168,26 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                 );
                 continue;
             }
+            if line.rounds > 0 {
+                d.rounds_time
+                    .check(line.round_ms_max <= ROUND_MS as u64, || {
+                        format!(
+                            "{} on day {day}: a round took {:.0} s",
+                            info.name,
+                            line.round_ms_max as f64 / 1000.0
+                        )
+                    });
+                let (on_node, in_one) = line.pending_most;
+                d.pending.check(
+                    on_node <= PENDING_NODE && in_one <= PENDING_COMMUNITY,
+                    || {
+                        format!(
+                            "{} on day {day}: {on_node} records waited on the node after a round, {in_one} in one community",
+                            info.name
+                        )
+                    },
+                );
+            }
             cost.nodes += 1;
             cost.rounds += line.rounds;
             cost.round_ms += line.round_ms;
@@ -1070,6 +1215,21 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                 if c.state != "active" || !c.problems.is_empty() {
                     cost.not_active += 1;
                 }
+                d.paused.check(c.state != "paused", || {
+                    format!(
+                        "{} at day {day}'s end: {} is paused ({})",
+                        info.name,
+                        c.community,
+                        c.problems.join("; ")
+                    )
+                });
+                // A tenth of discussion's half: of what the community
+                // has left after its other records.
+                tenth[x] = c
+                    .room_bytes
+                    .saturating_sub(c.records_bytes.saturating_sub(c.discussion_bytes))
+                    / 2
+                    / 10;
                 for t in c.threads {
                     let old = now[x].remove(&t.post);
                     changed.insert(t.post.clone());
@@ -1130,6 +1290,60 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         }
         for post in &changed {
             agree(run, &mut d, day, post, &now);
+        }
+        // World C: what each subscriber's node holds of the flood, and
+        // the day's limit on it: no more than 10 of one identity's
+        // reactions of one day.
+        if !run.flood.is_empty() {
+            let mut fd = FloodDay {
+                day,
+                ..FloodDay::default()
+            };
+            for f in run.flood.values().filter(|f| f.at_ms < day_end) {
+                fd.held_by_mallory += 1;
+                fd.listed += u64::from(f.listed);
+            }
+            for x in 0..run.nodes.len() {
+                if run.nodes[x].role == Role::Visitor
+                    || run.nodes[x].joined_ms > day_end
+                    || run.left.get(&x).is_some_and(|&at| at <= day_end)
+                {
+                    continue;
+                }
+                fd.nodes += 1;
+                let mut a_day: HashMap<(&str, i64), u64> = HashMap::new();
+                let (mut reactions, mut bytes) = (0, 0);
+                for r in now[x]
+                    .values()
+                    .flat_map(|t| &t.replies)
+                    .filter(|r| r.1 & LIVE != 0)
+                {
+                    let Some(f) = run.flood.get(&run.rec(r.0).id) else {
+                        continue;
+                    };
+                    reactions += 1;
+                    bytes += f.bytes;
+                    *a_day
+                        .entry((f.author.as_str(), f.at_ms.div_euclid(DAY_MS)))
+                        .or_insert(0) += 1;
+                }
+                fd.holders += u64::from(reactions > 0);
+                fd.reactions += reactions;
+                if bytes > fd.most.1 {
+                    fd.most = (reactions, bytes, tenth[x]);
+                }
+                for ((author, _), count) in a_day {
+                    fd.most_a_day = fd.most_a_day.max(count);
+                    d.day_limit.check(count <= A_DAY as u64, || {
+                        format!(
+                            "{} at day {day}'s end holds {count} reactions of one day by {}",
+                            run.name(x),
+                            Run::short(author)
+                        )
+                    });
+                }
+            }
+            d.flood_days.push(fd);
         }
         // What is held of the last 30 days' talk, at the day's end.
         let from = replies_by_date.partition_point(|(at, ..)| *at < day_end - HORIZON_MS);
@@ -1991,7 +2205,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let mut taken = Tally::default();
     let mut whole = Tally::default();
     let gone = read_gone(&run)?;
-    let ev = read_events(&run, &gone, &mut taken, &mut whole)?;
+    let mut ev = read_events(&run, &gone, &mut taken, &mut whole)?;
     let hours = read_hours(&run)?;
     let days = read_days(&run, &gone)?;
     let bad_days: BTreeSet<i64> = days
@@ -2137,6 +2351,11 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         resigned,
         says_unkept,
         visitors,
+        rounds_time,
+        pending,
+        paused,
+        day_limit,
+        flood_days,
         costs,
         left_why,
         deletes_unplaced,
@@ -2156,6 +2375,47 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         to_confirm,
         unsaid,
     } = placed;
+    // World C: what each asker asked of Mallory's nodes in each round.
+    let mut pulls = Tally::default();
+    for a in &run.asked {
+        pulls.check(a.lists <= PULL_PAGES && a.paths <= PULL_PAGES, || {
+            format!(
+                "{} asked {} for {} pages of its list and {} of paths in round {} ({})",
+                run.by_endpoint(&a.asker),
+                a.mallory,
+                a.lists,
+                a.paths,
+                a.round,
+                run.when(a.at_ms)
+            )
+        });
+    }
+    // World C: nobody vouches for one of the flood's identities, and
+    // none of them vouches.
+    let mut earned = std::mem::take(&mut ev.flood_work);
+    if !run.flood.is_empty() {
+        let flood: HashSet<&str> = run.flood.values().map(|f| f.author.as_str()).collect();
+        for r in run.recs.iter().filter(|r| r.kind == "membership_voucher") {
+            let subject = r.subject.as_deref().unwrap_or("");
+            earned.check(
+                !flood.contains(subject) && !flood.contains(r.author.as_str()),
+                || {
+                    format!(
+                        "a voucher by {} for {}, dated {}: one of them is the flood's",
+                        run.by_identity.get(&r.author).map_or_else(
+                            || Run::short(&r.author).to_string(),
+                            |&x| run.name(x).to_string()
+                        ),
+                        run.by_identity.get(subject).map_or_else(
+                            || Run::short(subject).to_string(),
+                            |&x| run.name(x).to_string()
+                        ),
+                        run.when(r.published_ms)
+                    )
+                },
+            );
+        }
+    }
     let marks = vec![
         whole.mark(
             "log_whole",
@@ -2352,6 +2612,51 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
                 "The homes weren't searched in this report."
             },
         ),
+        rounds_time.mark(
+            "rounds_in_time",
+            4,
+            Sort::Integrity,
+            "No subscriber's node's round runs past its 3 minutes.",
+            "Wall time, judged each day on each node's longest round: every node of the world runs on one machine.",
+        ),
+        pending.mark(
+            "pending_bounded",
+            4,
+            Sort::Integrity,
+            "What waits on a node stays within 200 records a community and 1,000 a node.",
+            "Read after every round; judged each day on the most a node had.",
+        ),
+        paused.mark(
+            "never_paused",
+            4,
+            Sort::Integrity,
+            "No subscriber's node pauses its community.",
+            "Judged at each day's end for each node.",
+        ),
+        pulls.mark(
+            "pulls_bounded",
+            4,
+            Sort::Integrity,
+            "No pull reads more than 10 pages of a list or of a path, whatever is on offer.",
+            "World C: counted by Mallory's nodes, for each asker in each round. Nothing to judge in a world without them.",
+        ),
+        day_limit.mark(
+            "flood_day_limit",
+            4,
+            Sort::Integrity,
+            "No subscriber's node holds more than 10 reactions of one day by one of the flood's identities.",
+            "World C: judged at each day's end for each node and each identity it holds a reaction of.",
+        ),
+        earned.mark(
+            "flood_earns_nothing",
+            4,
+            Sort::Integrity,
+            "No work is noted for a record by one of the flood's identities, no day is credited to one of them or from one of Mallory's nodes, and no voucher is for one or by one.",
+            format!(
+                "World C: judged on every item of work and every credited day in the subscribers' logs, and every voucher any node held. {} items of work were noted from Mallory's nodes: members' records they passed on, which wait for a worker they never name. Stage 5.6's own judge, which follows each credited day to its evidence, isn't run on these worlds.",
+                ev.work_from_mallory
+            ),
+        ),
     ];
 
     // What the harness did.
@@ -2408,6 +2713,28 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         "gone_most_one_reply".into(),
         went.values().copied().max().unwrap_or(0),
     );
+    count("flood_records".into(), run.flood.len() as u64);
+    count(
+        "flood_held_most".into(),
+        flood_days.iter().map(|f| f.most.0).max().unwrap_or(0),
+    );
+    count(
+        "flood_most_a_day".into(),
+        flood_days.iter().map(|f| f.most_a_day).max().unwrap_or(0),
+    );
+    count("mallory_asked".into(), run.asked.len() as u64);
+    count(
+        "mallory_lists_most".into(),
+        run.asked.iter().map(|a| a.lists as u64).max().unwrap_or(0),
+    );
+    count(
+        "mallory_paths_most".into(),
+        run.asked.iter().map(|a| a.paths as u64).max().unwrap_or(0),
+    );
+    count(
+        "mallory_sent".into(),
+        run.asked.iter().map(|a| a.sent as u64).sum(),
+    );
     count("horizon_on".into(), days_horizon.0);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
@@ -2434,6 +2761,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         costs: &costs,
         hours: &hours,
         bad_days: &bad_days,
+        flood_days: &flood_days,
     }
     .write()?;
     Ok(Judged {
@@ -2489,6 +2817,7 @@ struct Report<'a> {
     costs: &'a [DayCost],
     hours: &'a Hours,
     bad_days: &'a BTreeSet<i64>,
+    flood_days: &'a [FloodDay],
 }
 
 impl Report<'_> {
@@ -2832,6 +3161,74 @@ impl Report<'_> {
         )?;
         writeln!(o)?;
 
+        if !run.flood.is_empty() {
+            writeln!(o, "## The flood")?;
+            writeln!(o)?;
+            let mut kinds: BTreeMap<(i64, &str), (u64, u64, BTreeSet<&str>)> = BTreeMap::new();
+            for f in run.flood.values() {
+                let k = kinds.entry((f.day, f.kind.word())).or_default();
+                k.0 += 1;
+                k.1 += u64::from(f.listed);
+                k.2.insert(f.author.as_str());
+            }
+            writeln!(
+                o,
+                "Mallory's nodes held reactions nobody wrote by hand, each signed by an identity with a declaration and dated the day it was first listed. A subscriber's node was given one of Mallory's nodes as a contact of the community {} times in all, by the request the app sends for any contact.",
+                n("did_met")
+            )?;
+            writeln!(o)?;
+            writeln!(o, "| From day | Kind | Reactions | Listed | Identities |")?;
+            writeln!(o, "|---:|---|---:|---:|---:|")?;
+            for ((day, kind), (all, listed, who)) in &kinds {
+                writeln!(o, "| {day} | {kind} | {all} | {listed} | {} |", who.len())?;
+            }
+            writeln!(o)?;
+            let (mut lists, mut paths, mut gets, mut sent, mut bytes) =
+                (0u64, 0u64, 0u64, 0u64, 0u64);
+            for a in &run.asked {
+                lists += a.lists as u64;
+                paths += a.paths as u64;
+                gets += a.gets as u64;
+                sent += a.sent as u64;
+                bytes += a.bytes;
+            }
+            writeln!(
+                o,
+                "Asked of Mallory's nodes, over {} askers' rounds: {lists} pages of the flood's list (the most in one asker's round {}), {paths} pages of paths (the most {}), {gets} requests for records. They sent {sent} of the flood's records, {} MiB.",
+                run.asked.len(),
+                n("mallory_lists_most"),
+                n("mallory_paths_most"),
+                mib(bytes as f64)
+            )?;
+            writeln!(o)?;
+            writeln!(
+                o,
+                "| Day | Held by Mallory's | Listed | Nodes holding any | Reactions held, all nodes | Most on one node | Their MiB | A tenth of discussion's half there, MiB | Most of one identity's day |"
+            )?;
+            writeln!(o, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+            for f in self.flood_days {
+                writeln!(
+                    o,
+                    "| {} | {} | {} | {} of {} | {} | {} | {} | {} | {} |",
+                    f.day,
+                    f.held_by_mallory,
+                    f.listed,
+                    f.holders,
+                    f.nodes,
+                    f.reactions,
+                    f.most.0,
+                    mib(f.most.1 as f64),
+                    mib(f.most.2 as f64),
+                    f.most_a_day
+                )?;
+            }
+            writeln!(o)?;
+            writeln!(
+                o,
+                "Not judged from a run's files: that the flood's identities keep to a tenth of discussion's half once a member's reply wants the room. The files don't say what a node's newcomers held at the moment a member's reply went; the node test `community_flood` holds it on one node, and the table gives each day's end beside the tenth."
+            )?;
+            writeln!(o)?;
+        }
         writeln!(o, "## What is held, and what it costs")?;
         writeln!(o)?;
         writeln!(

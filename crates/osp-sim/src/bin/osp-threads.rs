@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use osp_sim::threads::{
-    Change, Settings,
+    Change, Settings, compare,
     marks::{self, Options},
     world,
 };
@@ -54,6 +54,32 @@ enum Command {
         /// An empty directory for the copy.
         #[arg(long)]
         dir: PathBuf,
+    },
+    /// World C: one community of 20 subscribers' nodes with world A's
+    /// busy talk for 8 days, and Mallory's three nodes, which list a
+    /// flood of reactions from days 2 to 5. With `--control`, the same
+    /// seed and the same 20 without Mallory's.
+    C {
+        #[arg(long)]
+        seed: u64,
+        /// An empty directory for the nodes' homes, logs and report.
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        control: bool,
+        /// Each flood's size divided by this, to try the harness: 1 is
+        /// the plan's.
+        #[arg(long, default_value_t = 1)]
+        scale: usize,
+    },
+    /// A world beside its control: each mark's verdict in both and each
+    /// day's figures over the subscribers' nodes. Printed, and written
+    /// into `--run` as `compared.md`.
+    Compare {
+        #[arg(long)]
+        run: PathBuf,
+        #[arg(long)]
+        control: PathBuf,
     },
     /// The report again, from the files a run under `--dir` wrote: printed,
     /// and written there as `report.md` and `marks.json`.
@@ -115,6 +141,24 @@ async fn main() -> Result<()> {
                 Changed::LittleRoom => Change::LittleRoom,
             };
             world::run_copy(&from, day, change, days, &dir).await?
+        }
+        Command::C {
+            seed,
+            dir,
+            control,
+            scale,
+        } => {
+            empty(&dir)?;
+            let mut s = Settings::world_c(dir, seed, !control);
+            if let Some(h) = &mut s.hostile {
+                h.scale = scale.max(1);
+            }
+            world::run(&s).await?
+        }
+        Command::Compare { run, control } => {
+            let compared = compare::compare(&run, &control)?;
+            std::fs::write(run.join("compared.md"), &compared)?;
+            compared
         }
         Command::Report { dir, search_homes } => {
             marks::report_with(&dir, Options { search_homes })?

@@ -49,7 +49,9 @@ use tracing::{debug, info, warn};
 
 use super::{
     Change, CopyOf, DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, ROUNDS_A_DAY,
-    ROUNDS_AN_HOUR, Role, Settings, Talk, marks,
+    ROUNDS_AN_HOUR, Role, Settings, Talk,
+    hostile::{self, Flood, Mallory},
+    marks,
     seen::{self, CommunitySeen, DayLine, HourLine, HourSeen, Register},
 };
 use crate::{
@@ -77,6 +79,10 @@ const REACTIONS: [&str; 6] = [
     "\u{1F44B}",
 ];
 
+/// The round of a hostile day from which Mallory's nodes hold its flood:
+/// 15 minutes in, more than the 10,000 reactions of the largest take at
+/// 20 ms apart.
+const FLOOD_ROUND: i64 = 5;
 /// A restart cuts a round within this long of its start.
 const CUT_WITHIN_US: usize = 3_000;
 /// Of a community's text replies, the share Kim writes, in a hundred: one
@@ -250,6 +256,22 @@ enum Act {
     Note {
         node: usize,
     },
+    /// World C: every subscriber's node is given Mallory's nodes as
+    /// contacts.
+    Meet,
+    /// World C: Mallory's nodes hold a day's flood from now.
+    Flood {
+        kind: hostile::Kind,
+    },
+}
+
+/// World C's hostile part, running.
+struct Hostiles {
+    flood: Arc<std::sync::RwLock<Flood>>,
+    nodes: Vec<(iroh::protocol::Router, Mallory)>,
+    /// `mallory.jsonl` and `flood.jsonl`.
+    asked: Lines,
+    listed: Lines,
 }
 
 struct World {
@@ -266,6 +288,10 @@ struct World {
     scratch: PathBuf,
     /// World D's control: the nodes whose owner has written her note.
     noted: std::collections::HashSet<usize>,
+    /// Rounds run so far, which Mallory's nodes count what they're asked
+    /// by.
+    rounds: Arc<std::sync::atomic::AtomicI64>,
+    hostile: Option<Hostiles>,
 }
 
 fn now() -> i64 {
@@ -294,6 +320,133 @@ impl World {
             register,
             scratch,
             noted: Default::default(),
+            rounds: Arc::default(),
+            hostile: None,
+        })
+    }
+
+    /// World C: Mallory's nodes start, each in front of one of the first
+    /// community's founding members' nodes, holding nothing yet.
+    async fn hostile_start(&mut self) -> Result<()> {
+        let Some(h) = self.s.hostile.clone() else {
+            return Ok(());
+        };
+        let flood = Arc::new(std::sync::RwLock::new(Flood::default()));
+        let mut nodes = Vec::new();
+        let mut infos = Vec::new();
+        for n in 0..h.nodes {
+            let behind = self.state.communities[0].members[n % self.s.founding];
+            let name = format!("Mallory-{}", n + 1);
+            let (router, mallory) = Mallory::spawn(
+                &self.net,
+                &name,
+                self.nodes[behind].peer.media,
+                flood.clone(),
+                self.rounds.clone(),
+            )
+            .await
+            .with_context(|| format!("starting {name}"))?;
+            infos.push(serde_json::json!({
+                "name": name,
+                "endpoint": mallory.id().to_string(),
+                "behind": self.name(behind),
+            }));
+            nodes.push((router, mallory));
+        }
+        std::fs::write(
+            self.dir.join("mallory.json"),
+            serde_json::to_vec_pretty(&infos)?,
+        )?;
+        self.hostile = Some(Hostiles {
+            flood,
+            nodes,
+            asked: Lines::create(&self.dir.join("mallory.jsonl"))?,
+            listed: Lines::create(&self.dir.join("flood.jsonl"))?,
+        });
+        Ok(())
+    }
+
+    /// World C: every subscriber's node online is given each of
+    /// Mallory's nodes as a contact of the community, by the request the
+    /// app sends for any contact. Its node keeps it or not by its own
+    /// rules.
+    async fn meet(&mut self) -> Result<()> {
+        let Some(h) = &self.hostile else {
+            return Ok(());
+        };
+        let mallorys: Vec<(String, iroh::EndpointId)> = h
+            .nodes
+            .iter()
+            .map(|(_, m)| (m.name.clone(), m.id()))
+            .collect();
+        let community = self.state.communities[0].id;
+        for node in self.active(0) {
+            for (mallory, endpoint) in &mallorys {
+                let req = ClientRequest::CommunityContact {
+                    community,
+                    endpoint: *endpoint,
+                };
+                match call(&self.node(node), req).await {
+                    Ok(_) => self.did(Did::Met {
+                        node: self.name(node),
+                        mallory: mallory.clone(),
+                        at_ms: now(),
+                    })?,
+                    Err(e) => self.not_done(node, 0, "take a contact", format!("{e:#}"))?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// World C: Mallory's nodes hold a day's flood of `kind` from now, in
+    /// the first community's newest thread that stands and under the
+    /// first reply the node behind the first of them shows there.
+    async fn flood(&mut self, kind: hostile::Kind) -> Result<()> {
+        let Some(scale) = self.s.hostile.as_ref().map(|h| h.scale) else {
+            return Ok(());
+        };
+        if self.hostile.is_none() {
+            return Ok(());
+        }
+        let Some(thread) = self.thread_to_change(0, false) else {
+            return self.not_done(0, 0, "flood", "no thread stands".into());
+        };
+        let post = self.state.threads[thread].post;
+        let community = self.state.communities[0].id;
+        let behind = self.state.communities[0].members[0];
+        let mut under = None;
+        if let ClientResponse::CommunityThread { replies, .. } = self
+            .node(behind)
+            .handle(ClientRequest::CommunityThread { community, post })
+            .await
+        {
+            under = replies.first().map(|r| r.reply);
+        }
+        let day = (now() - self.t0).div_euclid(DAY_MS);
+        let name = osp_proto::community::thread_id(&community, &post);
+        let h = self.hostile.as_mut().expect("checked above");
+        let added = h.flood.write().unwrap_or_else(|e| e.into_inner()).add(
+            kind,
+            scale,
+            day,
+            community,
+            name,
+            under,
+            now(),
+        );
+        for rec in &added {
+            h.listed.put(rec)?;
+        }
+        h.listed.flush()?;
+        self.did(Did::Flooded {
+            kind,
+            day,
+            community: self.cname(0),
+            post: post.to_string(),
+            under: under.map(|u| u.to_string()),
+            records: added.len(),
+            at_ms: now(),
         })
     }
 
@@ -1411,6 +1564,8 @@ impl World {
     async fn round(&mut self, due: i64) -> Result<()> {
         let began_ms = now();
         let began = Instant::now();
+        self.rounds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let tasks: Vec<_> = self
             .nodes
             .iter()
@@ -1447,6 +1602,10 @@ impl World {
             if took > Duration::from_secs(20) {
                 warn!("{}'s round took {took:?}", n.info.name);
             }
+            if let Ok((all, most)) = n.peer.node.community_pending_stands() {
+                let m = &mut n.today.pending_most;
+                *m = (m.0.max(all), m.1.max(most));
+            }
             if let Some(c) = n.community
                 && let (Some(stands), _) = n
                     .peer
@@ -1463,6 +1622,13 @@ impl World {
                     }
                 }
                 n.horizon = Some(stands);
+            }
+        }
+        if let Some(h) = &mut self.hostile {
+            for (_, mallory) in &h.nodes {
+                for asked in mallory.take_asked() {
+                    h.asked.put(&asked)?;
+                }
             }
         }
         Ok(())
@@ -1683,6 +1849,7 @@ impl World {
                     held_bytes: sub.held_bytes,
                     share_bytes: sub.share_bytes,
                     files: sub.files,
+                    room_bytes: node.community_room_bytes(&c.id)?,
                     live,
                     deletes_unplaced,
                     vouched,
@@ -1815,6 +1982,18 @@ impl World {
         for _ in 0..s.restarts_a_day {
             at(rng, Act::Restart);
         }
+        // World C: from its first hostile day every subscriber's node is
+        // given Mallory's as a day starts, newcomers since included, and
+        // a day's flood is held from its fourth round: its reactions are
+        // dated in the minutes before, inside the day.
+        if let Some(h) = &s.hostile {
+            if h.days.iter().any(|(d, _)| *d <= day) {
+                first.push((0, Act::Meet));
+            }
+            for (_, kind) in h.days.iter().filter(|(d, _)| *d == day) {
+                first.push((FLOOD_ROUND, Act::Flood { kind: *kind }));
+            }
+        }
         first.append(&mut acts);
         // Stable: acts of one round stay in the order drawn.
         first.sort_by_key(|(round, _)| *round);
@@ -1857,6 +2036,8 @@ impl World {
             Act::Restart => self.restart(rng).await,
             Act::Say { community, crowd } => self.say(rng, community, crowd).await,
             Act::Note { node } => self.note(node),
+            Act::Meet => self.meet().await,
+            Act::Flood { kind } => self.flood(kind).await,
         }
     }
 
@@ -2054,6 +2235,9 @@ pub async fn run(s: &Settings) -> Result<String> {
             .await
             .context("starting a visitor's node")?;
     }
+    w.hostile_start()
+        .await
+        .context("starting Mallory's nodes")?;
     std::fs::write(
         s.dir.join("nodes.json"),
         serde_json::to_vec_pretty(&w.infos())?,
@@ -2072,6 +2256,13 @@ pub async fn run(s: &Settings) -> Result<String> {
         )?;
     }
     let parked = w.stop_all().await.context("stopping every node")?;
+    if let Some(mut h) = w.hostile.take() {
+        h.asked.flush()?;
+        h.listed.flush()?;
+        for (router, _) in h.nodes {
+            router.shutdown().await.ok();
+        }
+    }
     let infos: Vec<NodeInfo> = parked.iter().map(|(info, ..)| info.clone()).collect();
     std::fs::write(s.dir.join("nodes.json"), serde_json::to_vec_pretty(&infos)?)?;
     meta.wall_secs = started.elapsed().as_secs();
@@ -2391,6 +2582,7 @@ impl Over {
             file_bytes: 0,
             quota_mb: 0,
             keep_days: Vec::new(),
+            hostile: None,
         };
         let register = Register::create(&s.dir.join("records.jsonl"))?;
         let mut w = World::new(&settings, &s.dir, t0, register)?;

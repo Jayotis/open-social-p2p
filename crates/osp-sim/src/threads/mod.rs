@@ -29,15 +29,24 @@
 //!   bytes against its room, its rounds, and each thread that changed
 //!   since the last day's line, as the node shows it (`seen::ThreadSeen`);
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
-//!   memory; `schedule.jsonl`: each round as the harness ran it.
+//!   memory; `schedule.jsonl`: each round as the harness ran it;
+//! - in world C, `mallory.json`: Mallory's nodes and the node behind
+//!   each; `flood.jsonl`: every reaction they held, by whom, under what
+//!   and whether they listed it (`hostile::FloodRec`); `mallory.jsonl`:
+//!   what each asker asked of each of them in each round
+//!   (`hostile::Asked`).
 //!
 //! `report.md` is built from these only (`marks::report`).
 //!
 //! - `world`: the world, its owners' acts and their schedule;
+//! - `hostile`: world C's flood and the nodes that serve it;
+//! - `compare`: a world beside its control;
 //! - `seen`: what a node holds and shows at a day's end, and the records'
 //!   register;
 //! - `marks`: the marks and measures, read from a run's files.
 
+pub mod compare;
+pub mod hostile;
 pub mod marks;
 pub mod seen;
 pub mod world;
@@ -193,6 +202,10 @@ pub struct Settings {
     /// Days whose start the world is kept at, for copies: every node
     /// stops, the homes are copied, and every node starts again.
     pub keep_days: Vec<i64>,
+    /// World C: Mallory's nodes and what they list, in the first
+    /// community.
+    #[serde(default)]
+    pub hostile: Option<hostile::Hostile>,
 }
 
 impl Settings {
@@ -224,6 +237,28 @@ impl Settings {
             file_bytes: 2 << 20,
             quota_mb: 400,
             keep_days: [20, 30].into_iter().filter(|d| *d < days).collect(),
+            hostile: None,
+        }
+    }
+
+    /// World C: one community of 20 honest nodes with world A's busy
+    /// workload for 8 days, and Mallory's three nodes if `hostile`: two
+    /// calm days, a day each of the four floods, two days after. Without
+    /// them it is the control, the same seed and the same 20.
+    pub fn world_c(dir: PathBuf, seed: u64, hostile: bool) -> Settings {
+        let days = 8;
+        Settings {
+            talks: vec![Talk::film(days)],
+            founding: 14,
+            early: 2,
+            newcomer_days: vec![1, 2, 3, 4],
+            late_day: None,
+            visitors: 0,
+            open_older_from: None,
+            resign_day: None,
+            keep_days: Vec::new(),
+            hostile: hostile.then(hostile::Hostile::planned),
+            ..Settings::world_a_for(dir, seed, days)
         }
     }
 
@@ -295,6 +330,25 @@ pub enum Did {
         node: String,
         community: String,
         note: String,
+        at_ms: i64,
+    },
+    /// World C: a subscriber's node is given one of Mallory's nodes as
+    /// a contact of the community, as it would be given any.
+    Met {
+        node: String,
+        mallory: String,
+        at_ms: i64,
+    },
+    /// World C: Mallory's nodes hold a day's flood from now, in the
+    /// thread of `post`, under the reply `under` for the kinds that
+    /// answer one.
+    Flooded {
+        kind: hostile::Kind,
+        day: i64,
+        community: String,
+        post: String,
+        under: Option<String>,
+        records: usize,
         at_ms: i64,
     },
     /// A post written, outside any community.

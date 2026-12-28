@@ -4427,6 +4427,14 @@ impl Node {
         )
     }
 
+    /// The records waiting in this node's pending table, and in the
+    /// community with the most of them (ADR 0049's bounds are 1,000 and
+    /// 200). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_pending_stands(&self) -> Result<(u64, u64)> {
+        self.core.db.pending_stands()
+    }
+
     /// What `community`'s records and files may grow to on this node, as
     /// its budget stands now: its share's ceiling. For `osp-sim`.
     #[cfg(feature = "sim")]

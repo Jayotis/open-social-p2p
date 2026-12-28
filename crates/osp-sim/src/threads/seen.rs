@@ -614,6 +614,10 @@ pub struct CommunitySeen {
     pub held_bytes: u64,
     pub share_bytes: u64,
     pub files: u64,
+    /// What the community may grow to on the node as its budget stands,
+    /// records and files together.
+    #[serde(default)]
+    pub room_bytes: u64,
     /// Live records.
     pub live: usize,
     /// Deletes the node knows whose reply the harness never saw: none,
@@ -659,6 +663,10 @@ pub struct DayLine {
     pub replies: u64,
     pub tombstones: u64,
     pub pending: u64,
+    /// The most that waited after any round of the day: on the node, and
+    /// in the community with the most.
+    #[serde(default)]
+    pub pending_most: (u64, u64),
     /// Rows in all its community tables together, the node's own two
     /// settings rows aside (`community_state`, `community_vouching`):
     /// none on a visitor's node. And what its visits hold: communities,

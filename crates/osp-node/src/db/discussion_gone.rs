@@ -277,6 +277,19 @@ impl Db {
         Ok((horizon, own.max(0) as u64))
     }
 
+    /// The records that wait in the pending table: on the node, and in
+    /// the community with the most.
+    pub(crate) fn pending_stands(&self) -> Result<(u64, u64)> {
+        let conn = self.conn();
+        let (all, most): (i64, i64) = conn
+            .prepare_cached(
+                "SELECT COALESCE(SUM(n), 0), COALESCE(MAX(n), 0) FROM
+                 (SELECT COUNT(*) AS n FROM community_pending GROUP BY community)",
+            )?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((all.max(0) as u64, most.max(0) as u64))
+    }
+
     /// What went since the last call, in the order it went. Nothing from
     /// a node that doesn't keep it.
     pub(crate) fn take_gone(&self) -> Result<Vec<Gone>> {

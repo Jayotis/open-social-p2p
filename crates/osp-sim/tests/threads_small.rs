@@ -75,6 +75,15 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("offered_is_taken", Verdict::Met),
     ("visitors_hold_nothing", Verdict::Met),
     ("visitors_unknown", Verdict::Met),
+    ("rounds_in_time", Verdict::Met),
+    ("pending_bounded", Verdict::Met),
+    ("never_paused", Verdict::Met),
+    // World C's: nothing to judge without Mallory's nodes. The small
+    // hostile world (`threads_hostile`) reaches both and shows each a
+    // fault, and shows the three above one each too.
+    ("pulls_bounded", Verdict::NotJudged),
+    ("flood_day_limit", Verdict::NotJudged),
+    ("flood_earns_nothing", Verdict::NotJudged),
 ];
 
 fn verdicts(judged: &Judged) -> BTreeMap<String, Verdict> {
@@ -329,7 +338,8 @@ async fn a_small_world() {
     seen.extend(missed_or_met(&judged));
 
     // Every mark was either shown a fault it caught or judged something
-    // somewhere, but the two no world this small can reach.
+    // somewhere, but the two no world this small can reach and world C's
+    // three.
     let unreached: Vec<&str> = VERDICTS
         .iter()
         .map(|(key, _)| *key)
@@ -337,7 +347,13 @@ async fn a_small_world() {
         .collect();
     assert_eq!(
         unreached,
-        ["delivery_newcomer_text", "closed_none_let_go_outside"]
+        [
+            "delivery_newcomer_text",
+            "closed_none_let_go_outside",
+            "pulls_bounded",
+            "flood_day_limit",
+            "flood_earns_nothing"
+        ]
     );
 }
 
