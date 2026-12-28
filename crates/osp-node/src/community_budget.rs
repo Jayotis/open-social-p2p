@@ -483,24 +483,30 @@ impl Core {
                 .tried_room
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if !self.db.behind(c)? {
-                tried.remove(c);
-            } else {
-                // Its lists were started over with this much room or
-                // more, and a record still found none: one larger than
-                // all that could go for it, or one that has to wait for
-                // what it names, which waits only in room that's free.
-                // Started over with the same room, the same record is
-                // fetched and refused again, every round. A tenth more
-                // is room that wasn't tried.
-                let least = tried.get(c).copied();
-                if for_records >= least.map_or(wants, |least| least.saturating_add(wants)) {
-                    self.db.catch_up_passed_over(c)?;
-                    tried.insert(*c, for_records);
-                    debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
-                } else if least.is_some_and(|least| for_records < least) {
-                    tried.insert(*c, for_records);
-                }
+            // The room its lists were last started over with, or the
+            // least there has been since. A record that still found none
+            // then is one larger than all that could go for it, or one
+            // that has to wait for what it names, which waits only in
+            // room that's free. Started over with the same room, the
+            // same record is fetched and refused again. A tenth more is
+            // room that wasn't tried.
+            //
+            // Kept whether or not the community is behind now: the round
+            // that starts its lists over leaves it not behind until the
+            // record is met again, which can be rounds later, from a
+            // peer that wasn't pulled from. Forgotten then, the lists
+            // started over at every meeting.
+            let mut least = tried.get(c).copied();
+            if least.is_some_and(|least| for_records < least) {
+                tried.insert(*c, for_records);
+                least = Some(for_records);
+            }
+            if self.db.behind(c)?
+                && for_records >= least.map_or(wants, |least| least.saturating_add(wants))
+            {
+                self.db.catch_up_passed_over(c)?;
+                tried.insert(*c, for_records);
+                debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
             }
             drop(tried);
             by.insert(*c, room);
