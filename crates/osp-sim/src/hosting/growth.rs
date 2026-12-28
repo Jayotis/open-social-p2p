@@ -70,9 +70,13 @@ use super::late::{self, Follow, Late};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
     Bits, DAY_MS, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
-    file_bytes, found_with, import, label, memory, pct, quantile, show,
+    file_bytes, found_led, import, label, memory, pct, quantile, show,
 };
 use crate::month::rng::Rng;
+use crate::threads::{
+    Role,
+    world::{Over, OverSettings},
+};
 
 pub(super) const ALICE: usize = 0;
 const FILE_BYTES: usize = 256 * 1024;
@@ -171,6 +175,13 @@ pub struct Settings {
     /// only author, needs nothing from anyone: alone, no subscriber can
     /// become a member. Part 8's members are its authors and Tom.
     pub founding_members: usize,
+    /// Stage 6.5's world D: a community's talk laid over this world, on
+    /// the same nodes (`threads::world::Over`), its files under
+    /// `dir/threads`. True: a few text posts placed a day, and replies
+    /// and reactions from every subscriber. False, the control: the same
+    /// text posts placed, no replies, and each member writes one text
+    /// note. None: this world as it always ran.
+    pub threads: Option<bool>,
 }
 
 /// The founding members of a world that measures membership: ADR 0050's
@@ -1200,6 +1211,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         community_disk_floor: 0,
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
+        record_standing_events: s.threads.is_some(),
         own_community_rounds: false,
         ..s.waits.apply(SimSettings::default())
     };
@@ -1250,7 +1262,15 @@ pub async fn run(s: &Settings) -> Result<String> {
         ready.insert(n, peer);
     }
     let members: Vec<_> = ready.values().map(|p| p.node.identity()).collect();
-    let gardeners = found_with(&peers[ALICE].node, "Gardeners", &members).await?;
+    // World D and its control name Alice a founder, so that she may
+    // place the posts its talk answers: the pair differs by the talk only.
+    let gardeners = found_led(
+        &peers[ALICE].node,
+        "Gardeners",
+        &members,
+        s.threads.is_some(),
+    )
+    .await?;
     let community = gardeners.id;
     let scratch = s.dir.join("files");
     std::fs::create_dir_all(&scratch)?;
@@ -1315,6 +1335,20 @@ pub async fn run(s: &Settings) -> Result<String> {
     let t0 = osp_proto::clock::now_ms();
     saved.hour0_ms = t0;
     let total_hours = s.trial_hours.unwrap_or(s.days * 24);
+    let mut over = match s.threads {
+        Some(talk) => Some(Over::new(
+            &OverSettings {
+                dir: s.dir.join("threads"),
+                seed: s.seed,
+                days: (total_hours + 23) / 24,
+                talk,
+                founding: first_members + 1,
+            },
+            community,
+            "Gardeners",
+        )?),
+        None => None,
+    };
 
     let mut hours_out = std::io::BufWriter::new(std::fs::File::create(s.dir.join("hours.jsonl"))?);
     let mut trace_out = match s.trace {
@@ -1574,6 +1608,19 @@ pub async fn run(s: &Settings) -> Result<String> {
             // to fetch the records.
             clock_to(t0 + hour * HOUR_MS + r * ROUND_MS);
             let now = osp_proto::clock::now_ms();
+            // World D's talk for the round, on the nodes there so far.
+            if let Some(over) = over.as_mut() {
+                while over.len() < peers.len() {
+                    let n = over.len();
+                    let role = match n {
+                        ALICE => Role::Founder,
+                        n if n <= first_members => Role::Member,
+                        _ => Role::Newcomer,
+                    };
+                    over.add(peers[n].lend(), role)?;
+                }
+                over.round(day, hh * ROUNDS_AN_HOUR + r).await?;
+            }
             // After seeding, Alice's node goes once her minutes are up.
             if hour == fails::EVENT_HOUR
                 && let Some(case) = s.fails
@@ -1705,6 +1752,9 @@ pub async fn run(s: &Settings) -> Result<String> {
             rounds += tasks.len();
             for t in tasks {
                 let (who, done, took) = t.await?;
+                if let Some(over) = over.as_mut() {
+                    over.pulled(&who, &done, took);
+                }
                 if let Err(e) = done {
                     debug!("{who}'s round: {e:#}");
                 }
@@ -2056,6 +2106,12 @@ pub async fn run(s: &Settings) -> Result<String> {
             hour,
             founders,
         )?;
+        if let Some(over) = over.as_mut() {
+            over.hour()?;
+            if hh == 23 || hour + 1 == total_hours {
+                over.end_day(day).await?;
+            }
+        }
         let h = Hour {
             hour,
             started: peers.len(),
@@ -2246,8 +2302,25 @@ pub async fn run(s: &Settings) -> Result<String> {
     saved.saturated = intros.saturated;
     std::fs::write(s.dir.join("saved.json"), serde_json::to_string(&saved)?)?;
     std::fs::remove_dir_all(&scratch).ok();
-    for p in peers {
-        p.shutdown().await.ok();
+    // World D's talk gives its handles on the nodes back first, and is
+    // handed what each node logged as it stopped.
+    match over.take() {
+        Some(over) => {
+            let mut ending = over.end()?;
+            for p in peers {
+                let name = p.name.clone();
+                match p.shutdown_taking_events().await {
+                    Ok(events) => ending.last(&name, &events)?,
+                    Err(e) => warn!("{name} didn't stop: {e:#}"),
+                }
+            }
+            ending.report()?;
+        }
+        None => {
+            for p in peers {
+                p.shutdown().await.ok();
+            }
+        }
     }
     let hours = read_hours(&s.dir)?;
     let text = report(&saved, &hours);
@@ -4703,6 +4776,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         waits: saved.waits.unwrap_or_default(),
         media: saved.media,
         founding_members: saved.founding_members,
+        threads: None,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -4737,6 +4811,7 @@ mod tests {
             waits: Waits::default(),
             media: Media::default(),
             founding_members: 1,
+            threads: None,
         }
     }
 

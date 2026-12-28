@@ -48,6 +48,8 @@ pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
 pub(crate) mod community_writer;
+#[cfg(feature = "sim")]
+pub(crate) mod discussion_gone;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;

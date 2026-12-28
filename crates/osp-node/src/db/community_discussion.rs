@@ -579,6 +579,16 @@ pub(super) fn make_room(
     if size <= room.free {
         return Ok(Some(freed));
     }
+    #[cfg(feature = "sim")]
+    let _why = {
+        use super::discussion_gone::{Why, because};
+        because(match (own, older.is_some(), part) {
+            (true, _, _) => Why::Own,
+            (false, true, _) => Why::Opened,
+            (false, false, Part::Members) => Why::Members,
+            (false, false, Part::Newcomers) => Why::Newcomers,
+        })
+    };
     let c = community.to_string();
     let mut need = size - room.free;
     let mut gave = 0u64;
@@ -605,12 +615,23 @@ pub(super) fn make_room(
     // nothing go but a newcomer's.
     // What waits counts with the newcomers' while it waits.
     let level = !own && part != Part::Members && d.newcomers_hold() + size > sure;
+    #[cfg(feature = "sim")]
+    let _past =
+        level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
         gave += give_opened(tx, &c, owner, None, under, need.min(d.opened - theirs), now)?;
     }
     let copies = |need: &mut u64, freed: &mut Freed| -> Result<()> {
         if *need > 0 {
             let gone = release_copies_in(tx, community, *need, room.media_room, true)?;
+            #[cfg(feature = "sim")]
+            super::discussion_gone::copies(
+                tx,
+                &community.to_string(),
+                gone.count as u64,
+                gone.bytes,
+                now,
+            )?;
             *need = need.saturating_sub(gone.bytes);
             if gone.count > 0 {
                 freed.copies.push(gone);
@@ -713,6 +734,8 @@ fn give_waiting(tx: &Transaction, community: &str, need: u64) -> Result<u64> {
 /// Takes the record `id` out of the pending table, with what it waited
 /// for.
 fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
+    #[cfg(feature = "sim")]
+    super::discussion_gone::waiting(tx, id)?;
     tx.prepare_cached("DELETE FROM community_waits WHERE waiting = ?1")?
         .execute(params![id])?;
     tx.prepare_cached("DELETE FROM community_pending WHERE id = ?1")?
@@ -726,6 +749,8 @@ fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
 /// and everything listed after it was fetched again every round.
 /// Returns their bytes.
 pub(super) fn drop_waiting_for(tx: &Transaction, declaration: &str) -> Result<u64> {
+    #[cfg(feature = "sim")]
+    let _why = super::discussion_gone::because(super::discussion_gone::Why::Waited);
     let waiting: Vec<(String, i64)> = tx
         .prepare_cached(
             "SELECT p.id, p.bytes FROM community_waits w
@@ -772,6 +797,8 @@ pub(super) fn give_waiting_for(
     if gone < need || go == waiting.len() {
         return Ok(None);
     }
+    #[cfg(feature = "sim")]
+    let _why = super::discussion_gone::because(super::discussion_gone::Why::Declaration);
     for (id, _) in &waiting[..go] {
         drop_waiting(tx, id)?;
     }
@@ -1012,6 +1039,8 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
         bytes += size.max(0) as u64;
     }
     remove_record(tx, community, id)?;
+    #[cfg(feature = "sim")]
+    super::discussion_gone::reply(tx, community, id, &part, &author, bytes, now)?;
     // One of the owner's kept the replies above it.
     if own && let Some(parent) = &parent {
         keep_no_more(tx, parent)?;
@@ -1339,6 +1368,8 @@ fn bound_tombstones(tx: &Transaction, community: &str, half: u64) -> Result<usiz
             )?
             .execute(params![community, over as i64])?;
     }
+    #[cfg(feature = "sim")]
+    super::discussion_gone::tombstones(tx, community, gone as u64, crate::db::now_ms())?;
     Ok(gone)
 }
 
@@ -1463,6 +1494,8 @@ impl Db {
             .query_row(params![id], |r| r.get(0))
             .optional()?;
         if bytes.is_some() {
+            #[cfg(feature = "sim")]
+            let _why = super::discussion_gone::because(super::discussion_gone::Why::Waited);
             drop_waiting(&tx, &id)?;
             tx.commit()?;
         }
@@ -2113,6 +2146,116 @@ pub(in crate::db) mod tests {
         db.walk_vouchers(&c, WALK, now).unwrap();
         assert_eq!(part(&db, &j3), "newcomers");
         db.discussion_bytes(&c).unwrap();
+    }
+
+    /// For the simulator (`sim`, `discussion_gone`): a reply that goes for
+    /// room is noted with whose room it went for, and what a dropped
+    /// transaction let go is noted nowhere, since it didn't go.
+    #[cfg(feature = "sim")]
+    #[test]
+    fn what_goes_for_room_is_noted_with_why_and_what_stays_isnt() {
+        use crate::db::discussion_gone::Why;
+
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (kim, mallory) = (&t.w.kim, &t.w.mallory);
+        let [kim_s, mallory_s] = [kim, mallory].map(|k| declare(k, &t, at(1)));
+        let now = at(9);
+        let emoji = |n: usize| {
+            say(
+                mallory,
+                &t,
+                None,
+                &mallory_s,
+                None,
+                &"🌱".repeat(n),
+                at(3) + n as i64,
+            )
+        };
+        let word = |n: i64, text: &str| say(kim, &t, None, &kim_s, founding(), text, at(2) + n);
+        let (x1, x2, x3) = (emoji(1), emoji(2), emoji(3));
+        let (m1, m2, m3) = (word(1, "Row 1"), word(2, "Row 2"), word(3, "Row 3"));
+        // The tenth holds two emoji replies, and nothing is free.
+        let sure = size(&x1) + size(&x2) + 8;
+        let full = room(10 * sure, 16);
+        hear_with(&db, &m1, &kim_s, now).unwrap();
+        hear(&db, &m2, now).unwrap();
+        hear_with(&db, &x1, &mallory_s, now).unwrap();
+        hear(&db, &x2, now).unwrap();
+
+        // Nothing is noted before the node is told to.
+        assert!(db.take_gone().unwrap().is_empty());
+        db.record_gone().unwrap();
+
+        // Mallory's third, past the newcomers' tenth, lets her own oldest
+        // go; Kim's third, Kim's.
+        assert!(taken(&db, &x3, full, now));
+        assert!(taken(&db, &m3, full, now));
+        let gone = db.take_gone().unwrap();
+        let noted: Vec<_> = gone
+            .iter()
+            .map(|g| {
+                (
+                    g.kind.as_str(),
+                    g.id.clone().unwrap(),
+                    g.part.clone().unwrap(),
+                    g.why,
+                )
+            })
+            .collect();
+        assert_eq!(
+            noted,
+            [
+                (
+                    "reply",
+                    x1.0.id().to_string(),
+                    "newcomers".to_string(),
+                    Why::NewcomersPast
+                ),
+                (
+                    "reply",
+                    m1.0.id().to_string(),
+                    "members".to_string(),
+                    Why::Members
+                ),
+            ]
+        );
+        assert_eq!(
+            gone[0].author.as_deref(),
+            Some(mallory.public().to_string().as_str())
+        );
+        assert_eq!((gone[0].bytes, gone[0].at_ms), (size(&x1), now));
+        // Taken once.
+        assert!(db.take_gone().unwrap().is_empty());
+
+        // A reply larger than everything that may go: tips went for it
+        // inside the transaction, it didn't fit, and the transaction was
+        // dropped. They're all held, and none is noted.
+        let long = word(4, &"a long row ".repeat(300));
+        assert!(!taken(&db, &long, room(10 * sure, 0), now));
+        for kept in [&m2, &m3, &x2, &x3] {
+            assert!(held(&db, &kept.0));
+        }
+        assert!(db.take_gone().unwrap().is_empty());
+
+        // Inside their tenth a newcomer's reply takes room as a member's
+        // does (6.0d): Mallory's second, which the tenth still holds, lets
+        // Kim's oldest go, and the note says whose room it went for.
+        let (_dir, db) = listening(&t);
+        hear_with(&db, &m1, &kim_s, now).unwrap();
+        hear(&db, &m2, now).unwrap();
+        hear_with(&db, &x1, &mallory_s, now).unwrap();
+        db.record_gone().unwrap();
+        assert!(taken(&db, &x2, full, now));
+        let gone = db.take_gone().unwrap();
+        let noted: Vec<_> = gone
+            .iter()
+            .map(|g| (g.id.clone().unwrap(), g.part.clone().unwrap(), g.why))
+            .collect();
+        assert_eq!(
+            noted,
+            [(m1.0.id().to_string(), "members".to_string(), Why::Newcomers)]
+        );
     }
 
     /// 6.0c: the horizon. A node lists discussion from 30 days before it

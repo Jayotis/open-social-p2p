@@ -54,7 +54,7 @@ use osp_proto::{
         IntroductionOutcome, KindScope, MAX_GET_IDS, MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS,
         MAX_IDS_PAGE, MAX_REFERRALS, MAX_THREAD_PAGE, Participation, Scope, Withdrawal,
     },
-    framing::{read_frame_max, write_frame},
+    framing::{read_frame_max, read_frame_sized, write_frame},
     rfc3339_from_ms,
     rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
@@ -113,6 +113,99 @@ pub enum Received {
     NotHeld { why: &'static str },
 }
 
+/// What a node's pulls received from its peers, in the bytes of the
+/// answers' frames, by what was asked for (ADR 0049, stage 6.5: what a
+/// reply costs on the wire, its lists included). Counted with the `sim`
+/// feature only, for `osp-sim`: a built node has neither the counters
+/// nor the code that adds to them.
+#[cfg(feature = "sim")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PullReceived {
+    /// Pages of the discussion scope's list, and their bytes.
+    pub discussion_lists: u64,
+    pub discussion_list_bytes: u64,
+    /// Pages of every other scope's list.
+    pub other_lists: u64,
+    pub other_list_bytes: u64,
+    /// Pages of paths: the records above a reply, up to its thread's top.
+    pub paths: u64,
+    pub path_bytes: u64,
+    /// Pages of a thread the owner opened.
+    pub threads: u64,
+    pub thread_bytes: u64,
+    /// Answers to `get`, with whatever came beside the records, and
+    /// the records in them.
+    pub gets: u64,
+    pub get_bytes: u64,
+    pub records: u64,
+    /// Of those records the replies, and their bytes as signed.
+    pub replies: u64,
+    pub reply_bytes: u64,
+}
+
+#[cfg(feature = "sim")]
+impl PullReceived {
+    pub fn add(&mut self, other: &PullReceived) {
+        self.discussion_lists += other.discussion_lists;
+        self.discussion_list_bytes += other.discussion_list_bytes;
+        self.other_lists += other.other_lists;
+        self.other_list_bytes += other.other_list_bytes;
+        self.paths += other.paths;
+        self.path_bytes += other.path_bytes;
+        self.threads += other.threads;
+        self.thread_bytes += other.thread_bytes;
+        self.gets += other.gets;
+        self.get_bytes += other.get_bytes;
+        self.records += other.records;
+        self.replies += other.replies;
+        self.reply_bytes += other.reply_bytes;
+    }
+
+    /// One answer of `bytes` bytes to `req`.
+    fn note(&mut self, req: &CommunityRequest, answer: &CommunityResponse, bytes: u32) {
+        let bytes = u64::from(bytes);
+        match req {
+            CommunityRequest::Ids {
+                scope: Scope::Discussion,
+                ..
+            } => {
+                self.discussion_lists += 1;
+                self.discussion_list_bytes += bytes;
+            }
+            CommunityRequest::Ids { .. } => {
+                self.other_lists += 1;
+                self.other_list_bytes += bytes;
+            }
+            CommunityRequest::Path { .. } => {
+                self.paths += 1;
+                self.path_bytes += bytes;
+            }
+            CommunityRequest::Thread { .. } => {
+                self.threads += 1;
+                self.thread_bytes += bytes;
+            }
+            CommunityRequest::Get { .. } => {
+                self.gets += 1;
+                self.get_bytes += bytes;
+                if let CommunityResponse::Records { records, .. } = answer {
+                    self.records += records.len() as u64;
+                    for obj in records {
+                        let reply = matches!(
+                            obj.stored_payload(),
+                            Ok(Payload::Community(record)) if record.body.kind() == "reply"
+                        );
+                        if reply {
+                            self.replies += 1;
+                            self.reply_bytes += obj.payload_bytes().len() as u64;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// What one round of pulling did, over every community and peer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pulled {
@@ -124,8 +217,16 @@ pub struct Pulled {
     pub stored: usize,
     /// Times a peer's epoch was new, so its list began from the start.
     pub new_epochs: usize,
+    /// Pulls made of a peer: a connection to it was asked for. One that a
+    /// pause stopped before that isn't one.
+    pub pulls: usize,
     /// Pulls that stopped on an error, such as a peer out of reach.
     pub failed: usize,
+    /// Of those that failed, the ones that stopped on a wait that ran out:
+    /// the peer's endpoint didn't connect within it, or a request had no
+    /// answer within it. The others are a busy peer, a refusal or a
+    /// connection that broke.
+    pub timed_out: usize,
     /// Records listed that weren't fetched and that the cursor moved past
     /// (ADR 0049, 6.0f): discussion outside the horizon or with no room,
     /// and what waited out its 20 minutes from that peer.
@@ -956,10 +1057,10 @@ impl Core {
             // it worked with as a lead, for this round to try (amended
             // 2026-12-22, part 4).
             self.leads_round(community)?;
-            let began = record.is_some().then(Instant::now);
+            let began = record.is_some().then(|| (Instant::now(), pulled.clone()));
             let answered = self.pull_places(community, &mut pulled).await;
-            if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
-                r.pulled(*community, began, answered.is_ok());
+            if let (Some(r), Some((began, before))) = (record.as_deref_mut(), began) {
+                r.pulled(*community, began, answered.is_ok(), &before, &pulled);
             }
             let answered = answered?;
             // Files that missed every announcement, asked about from one
@@ -2690,6 +2791,9 @@ impl Core {
     ) -> Result<PullAnswer> {
         let before = pulled.stored;
         let done = self.pull_community_once(community, peer, pulled).await;
+        if done.as_ref().is_err_and(timed_out) {
+            pulled.timed_out += 1;
+        }
         self.record(|| {
             Ok(CommunityDecision::Pulled {
                 community: *community,
@@ -2718,6 +2822,7 @@ impl Core {
         let Some(run) = self.db.subscription_run(community)? else {
             return Ok(PullAnswer::Stopped);
         };
+        pulled.pulls += 1;
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         // Paused or ended while the connection was made.
         if self.interrupted(community, run)? {
@@ -2879,6 +2984,26 @@ impl std::fmt::Display for ConnectFailure {
 }
 
 impl std::error::Error for ConnectFailure {}
+
+/// A request that had no answer within the wait. On the error, so a pull
+/// that timed out can be counted apart from one that failed otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnswerTimedOut;
+
+impl std::fmt::Display for AnswerTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its node didn't answer in time")
+    }
+}
+
+impl std::error::Error for AnswerTimedOut {}
+
+/// Whether a pull stopped on a wait that ran out: the connection's
+/// (`ConnectFailure::TimedOut`) or a request's (`AnswerTimedOut`).
+fn timed_out(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ConnectFailure>() == Some(&ConnectFailure::TimedOut)
+        || e.downcast_ref::<AnswerTimedOut>().is_some()
+}
 
 /// Times the phases of a round, one after another.
 struct Timer<'a> {
@@ -3163,6 +3288,19 @@ impl Pull<'_> {
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
         let mut passed_over = false;
+        // For the simulator's log: the discussion passed by, with why.
+        #[cfg(feature = "sim")]
+        let mut passed: Vec<(ObjectId, &'static str)> = Vec::new();
+        #[cfg(feature = "sim")]
+        let logging = discussion && db.standing_log().on();
+        #[cfg(feature = "sim")]
+        let mut pass = |id: ObjectId, why: &'static str| {
+            if logging {
+                passed.push((id, why));
+            }
+        };
+        #[cfg(not(feature = "sim"))]
+        let pass = |_: ObjectId, _: &'static str| {};
         // Members' talk passed by for want of room, as bytes: what has
         // to be free before discussion is listed again.
         let mut short = None::<u64>;
@@ -3172,16 +3310,19 @@ impl Pull<'_> {
             }
             if db.community_waited_out(&self.peer, &r.id, now)? {
                 pulled.passed_by += 1;
+                pass(r.id, "waited_out");
                 continue;
             }
             // Tried from this list already, and not here: let go since,
             // or refused for room (`Db::set_community_tried`).
             if discussion && r.seq <= tried {
                 pulled.passed_by += 1;
+                pass(r.id, "tried");
                 continue;
             }
             if discussion && before_horizon(r, since) {
                 pulled.passed_by += 1;
+                pass(r.id, "before_horizon");
                 continue;
             }
             // A reply whose author's day is full here, by the replies this
@@ -3192,6 +3333,7 @@ impl Pull<'_> {
                 && db.discussion_day_full(self.community, &author, published_ms)?
             {
                 pulled.passed_by += 1;
+                pass(r.id, "day_full");
                 continue;
             }
             if full
@@ -3200,6 +3342,7 @@ impl Pull<'_> {
                 match discussion {
                     true => {
                         pulled.passed_by += 1;
+                        pass(r.id, "no_room");
                         // A list gives no sizes: a small record's for a
                         // recognized member's reply, and nothing for a
                         // newcomer's, which is owed no room.
@@ -3247,9 +3390,13 @@ impl Pull<'_> {
                 lacking.push(r);
             } else {
                 pulled.passed_by += 1;
+                pass(r.id, "unheld");
                 unheld.push((r.id, target));
             }
         }
+        #[cfg(feature = "sim")]
+        self.core
+            .log_passed_by(self.community, self.peer, std::mem::take(&mut passed));
         if passed_over {
             db.set_behind(self.community, true)?;
         }
@@ -3901,7 +4048,15 @@ impl Pull<'_> {
     /// the pull began.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
         ensure!(!self.core.interrupted(self.community, self.run)?, STOPPED);
-        ask(self.conn, req).await
+        let (answer, _bytes) = ask_sized(self.conn, req).await?;
+        // For `osp-sim`: what the answer cost on the wire.
+        #[cfg(feature = "sim")]
+        self.core
+            .pull_received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(req, &answer, _bytes);
+        Ok(answer)
     }
 }
 
@@ -3960,19 +4115,24 @@ pub fn set_have_answer_delay(delay: Duration) {
 
 /// One request in its own stream, and its answer.
 pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
+    Ok(ask_sized(conn, req).await?.0)
+}
+
+/// `ask`, and the bytes the answer's frame held.
+async fn ask_sized(conn: &Connection, req: &CommunityRequest) -> Result<(CommunityResponse, u32)> {
     let asked = async {
         let (mut send, mut recv) = conn.open_bi().await?;
         write_frame(&mut send, req).await?;
         send.finish()?;
-        read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
+        read_frame_sized(&mut recv, MAX_ANSWER_FRAME).await
     };
     match tokio::time::timeout(network_wait(PULL_WAIT), asked).await {
         // Busy, as the community protocol answers it, or as the strangers'
         // limit closes the connection (ADR 0047 §4.2, busy peers).
-        Ok(Ok(CommunityResponse::Error { message })) if message == crate::social::BUSY => {
+        Ok(Ok((CommunityResponse::Error { message }, _))) if message == crate::social::BUSY => {
             Err(anyhow::Error::new(PeerBusy))
         }
-        Ok(Ok(CommunityResponse::Error { message })) => {
+        Ok(Ok((CommunityResponse::Error { message }, _))) => {
             bail!("its node answered: {message}")
         }
         Ok(Ok(resp)) => Ok(resp),
@@ -3980,7 +4140,7 @@ pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<Com
             Some(reason) if closed_busy(&reason) => Err(e.context(PeerBusy)),
             _ => Err(e),
         },
-        Err(_) => bail!("its node didn't answer in time"),
+        Err(_) => Err(anyhow::Error::new(AnswerTimedOut)),
     }
 }
 
@@ -4464,6 +4624,98 @@ impl Node {
     /// `SimSettings::record_standing_events` (ADR 0048 §5.6). For `osp-sim`.
     pub fn take_standing_events(&self) -> Vec<Logged> {
         self.core.db.standing_log().take()
+    }
+
+    /// What left this node's discussions since the last call, and why,
+    /// with `SimSettings::record_standing_events` (ADR 0049, stage 6.5).
+    /// For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn take_discussion_gone(&self) -> Result<Vec<crate::db::discussion_gone::Gone>> {
+        self.core.db.take_gone()
+    }
+
+    /// The bytes `community`'s discussion holds on this node: replies
+    /// with their texts, their deletes, the declarations held for them
+    /// and deleted marks (ADR 0049, 6.0d). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_discussion_bytes(&self, community: &CommunityId) -> Result<u64> {
+        Ok(self.core.db.discussion_bytes(community)?.all())
+    }
+
+    /// `community`'s horizon for discussion once this node has started
+    /// one (none inside: it lists from the start), the bytes of its
+    /// owner's own replies, which give way to nothing, and the bytes of
+    /// the replies that could give way to another record. Unlike
+    /// `discussion_horizon` it starts no horizon. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_discussion_stands(
+        &self,
+        community: &CommunityId,
+    ) -> Result<(Option<Option<i64>>, u64, u64)> {
+        self.core.db.discussion_stands(
+            &community.to_string(),
+            &self.core.signer.identity().to_string(),
+        )
+    }
+
+    /// The room for records this node last started a community's lists
+    /// over with, or the least it has had since, if it did since it
+    /// started: behind, it starts them over again only with a tenth of
+    /// the room more. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_room_tried(&self, community: &CommunityId) -> Option<u64> {
+        self.core
+            .community_room
+            .tried_room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(community)
+            .copied()
+    }
+
+    /// The records waiting in this node's pending table, and in the
+    /// community with the most of them (ADR 0049's bounds are 1,000 and
+    /// 200). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_pending_stands(&self) -> Result<(u64, u64)> {
+        self.core.db.pending_stands()
+    }
+
+    /// What this node's pulls received since the last call, in the bytes
+    /// of its peers' answers (`PullReceived`). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn take_pull_received(&self) -> PullReceived {
+        std::mem::take(
+            &mut *self
+                .core
+                .pull_received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// What `community`'s records and files may grow to on this node, as
+    /// its budget stands now: its share's ceiling. For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_room_bytes(&self, community: &CommunityId) -> Result<u64> {
+        Ok(self
+            .core
+            .community_budget(now_ms())?
+            .shares
+            .get(community)
+            .map_or(0, |s| s.ceiling))
+    }
+
+    /// What this node knows deleted in `community`: the IDs of replies
+    /// and other records, each with the ID of the delete if the node
+    /// holds it, and with true the names of threads whose post it knows
+    /// deleted (ADR 0049, stage 6.5). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn community_deletes_known(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(String, bool, Option<String>)>> {
+        self.core.db.deletes_known(&community.to_string())
     }
 
     /// The time this node's writes to its work tables took since the last

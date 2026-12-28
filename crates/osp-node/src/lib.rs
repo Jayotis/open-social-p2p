@@ -96,6 +96,8 @@ pub use config::{
     SeedCarrier,
 };
 pub use db::BlobClass;
+#[cfg(feature = "sim")]
+pub use db::discussion_gone::{Gone as DiscussionGone, Why as GoneWhy};
 /// Each cut a trim of the kept evidence makes, for the measured run.
 #[cfg(feature = "sim")]
 pub use db::evidence::audit as evidence_audit;

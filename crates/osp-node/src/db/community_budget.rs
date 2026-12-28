@@ -1577,6 +1577,8 @@ pub(super) fn release_copies_in(
 
 /// Removes one record and what the views derived from it.
 pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
+    #[cfg(feature = "sim")]
+    super::discussion_gone::receipt(tx, community, id)?;
     tx.execute("DELETE FROM community_records WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_live WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_media WHERE record = ?1", params![id])?;

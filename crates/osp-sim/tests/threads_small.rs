@@ -1,0 +1,1088 @@
+//! `osp-threads`, small: the harness of stage 6.5's worlds
+//! (`docs/testing/p12-threads.md`), checked. One community of seven
+//! subscribers and a visitor talks for two test days; two copies of it
+//! run a day more, one with its founder's node off and one with little
+//! room.
+//!
+//! **What this is for:** that the harness counts what it says it counts,
+//! and that each mark notices what it's for. It isn't a measurement: its
+//! numbers are far too small to say anything of a community, and no
+//! figure of the plan is judged from it.
+//!
+//! - The run's files agree with each other: what the owners did, by the
+//!   harness's log, is what the nodes' records show.
+//! - Every mark has the verdict a small honest world gives it, the ones
+//!   with nothing to judge named, so a mark that goes quiet is seen.
+//! - Each mark is then shown a run in which one thing is wrong, made by
+//!   changing one of the run's files by hand: it is missed, and no mark
+//!   but those that must go with it changes.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use osp_sim::threads::{
+    Change, Settings, Talk,
+    marks::{self, Judged, Options, Verdict},
+    world,
+};
+use serde_json::{Value, json};
+
+#[test]
+fn a_small_world_of_threads_counts_what_it_says() {
+    let ran = std::thread::Builder::new()
+        .name("a small world of threads".into())
+        .stack_size(64 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(a_small_world())
+        })
+        .unwrap();
+    if let Err(panicked) = ran.join() {
+        std::panic::resume_unwind(panicked);
+    }
+}
+
+/// The verdict of each mark in the small honest world. `Not`: nothing
+/// in two days of seven nodes for it to judge.
+const VERDICTS: &[(&str, Verdict)] = &[
+    ("log_whole", Verdict::Met),
+    ("delivery_reaction", Verdict::Met),
+    ("delivery_newcomer_text", Verdict::NotJudged),
+    ("words_need_standing", Verdict::Met),
+    ("agreement_replies", Verdict::Met),
+    ("closed_none_kept", Verdict::Met),
+    ("closed_none_let_go_outside", Verdict::NotJudged),
+    ("delivery_member_reply", Verdict::Met),
+    ("delivery_closure", Verdict::Met),
+    ("deleted_not_shown", Verdict::Met),
+    ("delivery_delete_hour", Verdict::Met),
+    ("delivery_delete_day", Verdict::Met),
+    ("left_for_a_reason", Verdict::Met),
+    ("members_not_let_go_for_newcomers", Verdict::NotJudged),
+    ("files_not_let_go_for_newcomers", Verdict::NotJudged),
+    ("never_behind", Verdict::Met),
+    ("says_part_unkept", Verdict::NotJudged),
+    ("confirmed_needs_two", Verdict::Met),
+    ("agreement_placements", Verdict::Met),
+    ("delivery_confirmed", Verdict::Met),
+    ("says_confirmed", Verdict::Met),
+    ("stays_shown", Verdict::Met),
+    ("resigned_writer", Verdict::Met),
+    ("offered_is_taken", Verdict::Met),
+    ("visitors_hold_nothing", Verdict::Met),
+    ("visitors_unknown", Verdict::Met),
+    ("rounds_in_time", Verdict::Met),
+    ("pending_bounded", Verdict::Met),
+    ("never_paused", Verdict::Met),
+    ("delivery_file", Verdict::Met),
+    // World C's: nothing to judge without Mallory's nodes. The small
+    // hostile world (`threads_hostile`) reaches both and shows each a
+    // fault, and shows the three above one each too.
+    ("pulls_bounded", Verdict::NotJudged),
+    ("flood_day_limit", Verdict::NotJudged),
+    ("flood_earns_nothing", Verdict::NotJudged),
+];
+
+fn verdicts(judged: &Judged) -> BTreeMap<String, Verdict> {
+    judged
+        .marks
+        .iter()
+        .map(|m| (m.key.clone(), m.verdict))
+        .collect()
+}
+
+async fn a_small_world() {
+    let temp = tempfile::tempdir().unwrap();
+    // OSP_THREADS_DIR: where to leave the run's files, to read them after.
+    let dir = match std::env::var_os("OSP_THREADS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => temp.path().to_path_buf(),
+    };
+    let days = 2;
+    let s = Settings {
+        days,
+        talks: vec![Talk {
+            posts: 3,
+            posts_with_file: 1,
+            replies: 40,
+            reactions: 3,
+            taken_back_in_1000: 250,
+            closings: vec![(1, None)],
+            delete_days: vec![1],
+            withdraw_days: vec![1],
+            ..Talk::film(days)
+        }],
+        founding: 5,
+        founders: 1,
+        writers: 2,
+        early: 1,
+        newcomer_days: vec![1],
+        late_day: None,
+        restarts_a_day: 1,
+        visitors: 1,
+        open_older_from: None,
+        resign_day: Some(1),
+        founders_off_hours: 4,
+        file_bytes: 64 * 1024,
+        quota_mb: 50,
+        keep_days: vec![1],
+        ..Settings::world_a(dir.join("world"), 651)
+    };
+    world::run(&s).await.unwrap();
+    let world = dir.join("world");
+    let judged = marks::judge(&world, Options { search_homes: true }).unwrap();
+    eprintln!("{}", judged.report);
+
+    // The run's files agree with each other.
+    let n = |key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    assert_eq!((n("nodes"), n("subscribers"), n("days")), (8, 7, 2));
+    assert_eq!(
+        n("did_replied"),
+        n("records_reply"),
+        "every reply written is a record"
+    );
+    assert_eq!(
+        n("did_replied"),
+        n("did_replied_words") + n("did_replied_emoji")
+    );
+    assert_eq!(
+        n("did_signed"),
+        n("records_placement"),
+        "every placement signed is a record"
+    );
+    assert_eq!(
+        n("did_asked_to_place"),
+        n("did_signed"),
+        "every placement asked for was signed"
+    );
+    assert_eq!(n("did_sponsored"), n("records_sponsorship"));
+    assert_eq!(n("did_closed"), n("records_thread_closure"));
+    assert_eq!(n("did_withdrew"), n("records_placement_withdrawal"));
+    assert_eq!(
+        n("did_took_back") + n("did_deleted_post"),
+        n("records_delete"),
+        "every reply taken back and every post deleted left a delete"
+    );
+    assert_eq!(
+        n("deletes_unplaced"),
+        0,
+        "the harness knows what each delete deletes"
+    );
+    // And everything a world is to hold happened in this one.
+    for (what, least) in [
+        ("did_replied_words", 40),
+        ("did_replied_emoji", 4),
+        ("did_took_back", 3),
+        ("did_signed", 5),
+        ("did_sponsored", 1),
+        ("did_closed", 1),
+        ("did_withdrew", 1),
+        ("did_deleted_post", 1),
+        ("did_recognized", 1),
+        ("did_accepted_writer", 1),
+        ("did_resigned", 1),
+        ("did_restarted", 2),
+        ("did_visited", 2),
+        ("did_kept", 1),
+        ("records_receipt", 10),
+    ] {
+        assert!(n(what) >= least, "{what}: {} of at least {least}", n(what));
+    }
+
+    // With room for its records no node lets a placement go, or a
+    // receipt of a placement it calls confirmed.
+    for none in [
+        "placements_no_longer_held",
+        "confirmed_kept_without_two",
+        "gone_rows",
+    ] {
+        assert_eq!(n(none), 0, "{none}");
+    }
+
+    // Every placement judged was one two members could witness, and
+    // none of them went unwitnessed.
+    assert_eq!(n("placements_unwitnessed"), 0);
+    // With room for every record no node is left out of who could hold
+    // one, so the shares over all the subscribers there are the marks'.
+    assert_eq!(n("no_room_left_out"), 0);
+    for key in ["reaction", "member_reply", "closure", "delete_hour"] {
+        let mark = judged.mark(&format!("delivery_{key}")).unwrap();
+        assert_eq!(
+            (
+                n(&format!("all_there_judged_{key}")),
+                n(&format!("all_there_reached_{key}"))
+            ),
+            (mark.judged, mark.judged - mark.failed),
+            "{key}, over all the subscribers there"
+        );
+    }
+    assert!(judged.report.contains("Of all there, after 1 h"));
+    // The newcomers' first vouchers are the community's own.
+    let newcomers = nodes(&world)
+        .iter()
+        .filter(|n| n["role"] == "newcomer")
+        .count() as u64;
+    assert!(newcomers > 0);
+    assert_eq!(n("newcomers_film"), newcomers);
+    assert_eq!(n("first_voucher_film") + n("never_vouched_film"), newcomers);
+    assert!(judged.report.contains("| Film |"));
+    // A post's file was placed, and what the pulls received was taken.
+    assert!(n("files_placed") >= 1);
+    for what in [
+        "received_discussion_lists",
+        "received_discussion_list_bytes",
+        "received_other_list_bytes",
+        "received_get_bytes",
+        "received_replies",
+        "received_reply_bytes",
+    ] {
+        assert!(n(what) > 0, "{what}");
+    }
+    assert!(
+        n("received_replies") >= n("did_replied"),
+        "each reply written was fetched by a node at least"
+    );
+
+    // Each mark's verdict.
+    let honest = verdicts(&judged);
+    let expected: BTreeMap<String, Verdict> =
+        VERDICTS.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    assert_eq!(honest, expected);
+
+    // Each mark notices what it's for.
+    let files = dir.join("changed");
+    // What the honest world itself gave each mark to judge.
+    let mut seen = missed_or_met(&judged);
+    let mut wrong = Vec::new();
+    for (name, missed, change) in changes() {
+        let _ = std::fs::remove_dir_all(&files);
+        copy_files(&world, &files);
+        change(&files);
+        let judged = marks::judge(&files, Options::default()).unwrap();
+        let mut expected = honest.clone();
+        // The homes aren't copied: nothing to search.
+        expected.insert("visitors_unknown".into(), Verdict::NotJudged);
+        // A key with a `+` before it: the change gives that mark
+        // something to judge, and it holds.
+        for key in missed {
+            match key.strip_prefix('+') {
+                Some(met) => expected.insert(met.to_string(), Verdict::Met),
+                None => expected.insert(key.to_string(), Verdict::Missed),
+            };
+        }
+        if verdicts(&judged) != expected {
+            let got = verdicts(&judged);
+            let differs: Vec<String> = expected
+                .iter()
+                .filter(|(k, v)| got.get(*k) != Some(v))
+                .map(|(k, v)| format!("{k}: {:?}, not {v:?}", got[k]))
+                .collect();
+            wrong.push(format!("{name}: {}", differs.join("; ")));
+        }
+        seen.extend(missed.iter().copied().filter(|key| !key.starts_with('+')));
+    }
+    assert!(
+        wrong.is_empty(),
+        "marks that didn't answer a change as they must:\n{}",
+        wrong.join("\n")
+    );
+
+    // The check that the machine kept up: more than 2% of a day's pulls
+    // timing out, over every node. The world's own pulls were counted,
+    // and its days kept up.
+    assert!(n("pulls_made") > 0);
+    assert_eq!(n("days_not_kept_up"), 0);
+    // Every node with a tenth of its pulls failed, and none of them on a
+    // wait: a busy peer, a refusal. The day is judged as it was.
+    let pulls_failed = |timed_out_on: Option<i64>| {
+        let _ = std::fs::remove_dir_all(&files);
+        copy_files(&world, &files);
+        for node in std::fs::read_dir(files.join("nodes")).unwrap() {
+            let days = format!(
+                "nodes/{}/days.jsonl",
+                node.unwrap().file_name().to_string_lossy()
+            );
+            change_lines(&files, &days, |days| {
+                for day in days.iter_mut() {
+                    let failed = day["pulled"]["pulls"].as_u64().unwrap() / 10;
+                    day["pulled"]["failed"] = json!(failed);
+                    let on_a_wait = timed_out_on == day["day"].as_i64();
+                    day["pulled"]["timed_out"] = json!(if on_a_wait { failed } else { 0 });
+                }
+                true
+            });
+        }
+        marks::judge(&files, Options::default()).unwrap()
+    };
+    let failed = pulls_failed(None);
+    let count = |judged: &Judged, key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    assert!(count(&failed, "pulls_failed_otherwise") >= n("pulls_made") / 11);
+    assert_eq!(count(&failed, "pulls_timed_out"), 0);
+    assert_eq!(count(&failed, "days_not_kept_up"), 0);
+    let mut expected = honest.clone();
+    expected.insert("visitors_unknown".into(), Verdict::NotJudged);
+    assert_eq!(verdicts(&failed), expected, "failures that aren't timeouts");
+    // The same failures, on waits that ran out, on the second day: that
+    // day isn't kept up with, the first is, and the report says so.
+    let timed_out = pulls_failed(Some(1));
+    assert_eq!(
+        count(&timed_out, "pulls_failed_otherwise"),
+        count(&failed, "pulls_failed_otherwise") - count(&timed_out, "pulls_timed_out")
+    );
+    assert!(count(&timed_out, "pulls_timed_out") > 0);
+    assert_eq!(count(&timed_out, "days_not_kept_up"), 1);
+    assert!(
+        timed_out
+            .report
+            .contains("The machine didn't keep up on days {1}"),
+        "the report names the day"
+    );
+
+    // A visitor's identity in a subscriber's home is found.
+    let lee = nodes(&world)
+        .into_iter()
+        .find(|n| n["role"] == "visitor")
+        .unwrap();
+    let planted = world.join("homes/film-kim/planted");
+    std::fs::write(
+        &planted,
+        format!("seen: {}", lee["identity"].as_str().unwrap()),
+    )
+    .unwrap();
+    let judged = marks::judge(&world, Options { search_homes: true }).unwrap();
+    assert_eq!(
+        judged.mark("visitors_unknown").unwrap().verdict,
+        Verdict::Missed
+    );
+    std::fs::remove_file(&planted).unwrap();
+    seen.push("visitors_unknown");
+
+    // The copies run, and what only they have is judged.
+    let off = dir.join("founders-off");
+    world::run_copy(&world, 1, Change::FoundersOff, 1, &off)
+        .await
+        .unwrap();
+    let judged = marks::judge(&off, Options::default()).unwrap();
+    eprintln!("{}", judged.report);
+    let n = |key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    assert_eq!(n("did_away"), 2, "Alice's node went off, and came back");
+    assert_eq!(
+        n("did_deleted_post"),
+        1 + 1,
+        "her delete, carried by a newcomer's node, and the day's own"
+    );
+    assert_integrity(&judged, &[]);
+    seen.extend(missed_or_met(&judged));
+
+    let little = dir.join("little-room");
+    world::run_copy(&world, 1, Change::LittleRoom, 1, &little)
+        .await
+        .unwrap();
+    let judged = marks::judge(&little, Options::default()).unwrap();
+    eprintln!("{}", judged.report);
+    let n = |key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    assert_eq!(
+        n("did_room"),
+        6,
+        "the room of every subscriber there at the day's start was set"
+    );
+    assert!(n("gone_rows") > 0, "something was let go for room");
+    // The room stays as set to the end, through the day's restart.
+    let squeezed = std::fs::read_dir(little.join("nodes"))
+        .unwrap()
+        .filter(|node| {
+            let hours = lines(&node.as_ref().unwrap().path().join("hours.jsonl"));
+            hours.last().is_some_and(|hour| {
+                hour["communities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["room_bytes"].as_u64().unwrap() < 1 << 20)
+            })
+        })
+        .count();
+    assert_eq!(
+        squeezed, 6,
+        "nodes whose room is still the copy's at its end"
+    );
+    assert!(n("horizon_on") > 0, "a horizon moved on as replies went");
+    assert_eq!(n("deletes_unplaced"), 0);
+    // Every integrity mark holds in this copy too. Two of them were
+    // exceptions here until the node was corrected (#642): nodes were
+    // behind for hours while they held replies that could give way, and
+    // replies waited with nothing in the log to say what became of them.
+    assert_integrity(&judged, &[]);
+    // Nodes this short of room are behind, and each such hour is one the
+    // judge can account for.
+    assert!(
+        n("behind_no_room_hours")
+            + n("behind_waits_for_a_tenth_hours")
+            + n("behind_tried_hours")
+            + n("behind_new_hours")
+            > 0,
+        "no node was behind for want of room"
+    );
+    for key in ["members_not_let_go_for_newcomers", "says_part_unkept"] {
+        assert_eq!(
+            judged.mark(key).unwrap().verdict,
+            Verdict::Met,
+            "{key} in little room"
+        );
+    }
+    // Nodes that said they had no room are left out of the marks and
+    // counted among everyone a record was for: over all of them no more
+    // records reach 95% than over those that could hold them.
+    for key in ["reaction", "member_reply"] {
+        let mark = judged.mark(&format!("delivery_{key}")).unwrap();
+        assert!(
+            n(&format!("all_there_reached_{key}")) <= mark.judged - mark.failed,
+            "{key}, over all the subscribers there"
+        );
+        assert!(n(&format!("all_there_judged_{key}")) >= mark.judged);
+    }
+    eprintln!(
+        "little room: {} nodes left out for no room; member replies reaching 95%: {} of {} that could hold them, {} of {} of all there",
+        n("no_room_left_out"),
+        judged.mark("delivery_member_reply").unwrap().judged
+            - judged.mark("delivery_member_reply").unwrap().failed,
+        judged.mark("delivery_member_reply").unwrap().judged,
+        n("all_there_reached_member_reply"),
+        n("all_there_judged_member_reply"),
+    );
+    seen.extend(missed_or_met(&judged));
+
+    // Every mark was either shown a fault it caught or judged something
+    // somewhere, but the two no world this small can reach and world C's
+    // three.
+    let unreached: Vec<&str> = VERDICTS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| !seen.contains(key))
+        .collect();
+    assert_eq!(
+        unreached,
+        [
+            "delivery_newcomer_text",
+            "closed_none_let_go_outside",
+            "pulls_bounded",
+            "flood_day_limit",
+            "flood_earns_nothing"
+        ]
+    );
+}
+
+/// No integrity mark is missed, but those named.
+fn assert_integrity(judged: &Judged, but: &[&str]) {
+    for m in &judged.marks {
+        if m.sort == marks::Sort::Integrity && !but.contains(&m.key.as_str()) {
+            assert_ne!(m.verdict, Verdict::Missed, "{}: {:?}", m.key, m.examples);
+        }
+    }
+}
+
+fn missed_or_met(judged: &Judged) -> Vec<&'static str> {
+    VERDICTS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| {
+            judged
+                .mark(key)
+                .is_some_and(|m| m.verdict != Verdict::NotJudged)
+        })
+        .collect()
+}
+
+/// Adds to Kim's node's rows that it let a member's reply it holds go
+/// an hour before the end, for `why`.
+fn plant_gone(dir: &Path, why: &str) {
+    let records = lines(&dir.join("records.jsonl"));
+    let days = lines(&dir.join(KIM));
+    // A reply Kim's node holds at the end.
+    let last = days.last().unwrap();
+    let held = last["communities"][0]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["replies"].as_array().unwrap())
+        .find(|r| r[1].as_u64().unwrap() & LIVE != 0)
+        .unwrap();
+    let rec = &records[held[0].as_u64().unwrap() as usize];
+    let row = json!({
+        "community": rec["community"], "kind": "reply", "id": rec["id"],
+        "part": "members", "author": rec["author"], "why": why,
+        "count": 1, "bytes": rec["bytes"],
+        "at_ms": last["at_ms"].as_i64().unwrap() - 3_600_000,
+    });
+    change_lines(dir, "nodes/film-kim/gone.jsonl", |rows| {
+        rows.push(row);
+        true
+    });
+}
+
+/// Adds to Kim's node's rows that it let copies of files go an hour
+/// before the end, for `why`.
+fn plant_copies_gone(dir: &Path, why: &str) {
+    let days = lines(&dir.join(KIM));
+    let last = days.last().unwrap();
+    let community = lines(&dir.join("records.jsonl"))[0]["community"].clone();
+    let row = json!({
+        "community": community, "kind": "copy", "why": why,
+        "count": 2, "bytes": 131_072,
+        "at_ms": last["at_ms"].as_i64().unwrap() - 3_600_000,
+    });
+    change_lines(dir, "nodes/film-kim/gone.jsonl", |rows| {
+        rows.push(row);
+        true
+    });
+}
+
+/// The posts with a file, by what the harness wrote: each one's author
+/// and its files' hashes.
+fn file_posts(dir: &Path) -> Vec<(Value, Vec<Value>)> {
+    lines(&dir.join("harness.jsonl"))
+        .into_iter()
+        .filter_map(|d| {
+            let wrote = d.get("wrote")?;
+            let blobs = wrote.get("blobs")?.as_array()?.clone();
+            Some((wrote["node"].clone(), blobs))
+        })
+        .collect()
+}
+
+/// The run's files without its nodes' homes.
+fn copy_files(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), to.join(&name)).unwrap();
+        } else if name == "nodes" {
+            for node in std::fs::read_dir(entry.path()).unwrap() {
+                let node = node.unwrap();
+                let into = to.join("nodes").join(node.file_name());
+                std::fs::create_dir_all(&into).unwrap();
+                for file in std::fs::read_dir(node.path()).unwrap() {
+                    let file = file.unwrap();
+                    std::fs::copy(file.path(), into.join(file.file_name())).unwrap();
+                }
+            }
+        }
+    }
+}
+
+fn nodes(dir: &Path) -> Vec<Value> {
+    serde_json::from_slice(&std::fs::read(dir.join("nodes.json")).unwrap()).unwrap()
+}
+
+fn lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn write_lines(path: &Path, lines: &[Value]) {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Changes the lines of `file` under `dir` with `change`, which says
+/// whether it changed anything: it must.
+fn change_lines(dir: &Path, file: &str, change: impl FnOnce(&mut Vec<Value>) -> bool) {
+    let path = dir.join(file);
+    let mut all = lines(&path);
+    assert!(change(&mut all), "nothing in {file} to change");
+    write_lines(&path, &all);
+}
+
+/// The thread lines of a node's days, each with its day's place.
+fn threads(days: &mut [Value]) -> impl Iterator<Item = (usize, &mut Value)> {
+    days.iter_mut().enumerate().flat_map(|(d, day)| {
+        day["communities"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .flat_map(|c| c["threads"].as_array_mut().unwrap().iter_mut())
+            .map(move |t| (d, t))
+    })
+}
+
+const SHOWN: u64 = 1;
+const TEXT: u64 = 2;
+const DELETED: u64 = 4;
+const MOVED: u64 = 8;
+const LIVE: u64 = 16;
+const KIM: &str = "nodes/film-kim/days.jsonl";
+
+type Change1 = Box<dyn Fn(&Path)>;
+
+/// One thing wrong at a time: what is changed, the marks that must miss
+/// for it, and the change.
+fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
+    let flag = |dir: &Path, has: u64, lacks: u64, set: u64, clear: u64| {
+        change_lines(dir, KIM, |days| {
+            // The last line that has such a reply: nothing after it
+            // takes the change back.
+            let found = threads(days)
+                .flat_map(|(_, t)| t["replies"].as_array_mut().unwrap().iter_mut())
+                .filter(|r| {
+                    let flags = r[1].as_u64().unwrap();
+                    flags & has == has && flags & lacks == 0
+                })
+                .last();
+            found.is_some_and(|r| {
+                r[1] = json!((r[1].as_u64().unwrap() | set) & !clear);
+                true
+            })
+        })
+    };
+    vec![
+        (
+            "a deleted reply's words shown",
+            // And the other nodes, which know the same delete, don't.
+            &["deleted_not_shown", "agreement_replies"],
+            Box::new(move |dir| flag(dir, DELETED, 0, SHOWN | TEXT, 0)),
+        ),
+        (
+            "one node puts a reply under another parent",
+            &["agreement_replies"],
+            Box::new(move |dir| flag(dir, LIVE | SHOWN, DELETED | MOVED, MOVED, 0)),
+        ),
+        (
+            "one node shows a reply without its words",
+            &["agreement_replies"],
+            Box::new(move |dir| flag(dir, LIVE | SHOWN | TEXT, DELETED, 0, TEXT)),
+        ),
+        (
+            "a placement confirmed with no receipt held",
+            &["confirmed_needs_two"],
+            Box::new(|dir| {
+                change_lines(dir, KIM, |days| {
+                    // The first line that says so: a node that has said
+                    // so goes on, whatever it lets go later.
+                    let found = threads(days).find(|(_, t)| {
+                        t["placements"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|p| p["confirmed"] == true)
+                    });
+                    found.is_some_and(|(_, t)| {
+                        t["receipts"] = json!([]);
+                        true
+                    })
+                })
+            }),
+        ),
+        (
+            "a placement confirmed whose receipts the node's notes say left it",
+            // No mark misses: a node goes on calling a placement
+            // confirmed after it lets receipts go, and with a line a
+            // day the first line that says so can come after they went.
+            &[],
+            Box::new(|dir| {
+                let mut left = Vec::new();
+                change_lines(dir, KIM, |days| {
+                    let found = threads(days).find(|(_, t)| {
+                        t["placements"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|p| p["confirmed"] == true)
+                    });
+                    found.is_some_and(|(_, t)| {
+                        left = t["receipts"].as_array().unwrap().clone();
+                        t["receipts"] = json!([]);
+                        true
+                    })
+                });
+                let records = lines(&dir.join("records.jsonl"));
+                change_lines(dir, "nodes/film-kim/gone.jsonl", |gone| {
+                    for n in &left {
+                        let r = records.iter().find(|r| &r["n"] == n).unwrap();
+                        gone.push(json!({
+                            "community": r["community"], "kind": "receipt", "id": r["id"],
+                            "author": r["author"], "why": "fit", "count": 1,
+                            "bytes": r["bytes"], "at_ms": 0,
+                        }));
+                    }
+                    !left.is_empty()
+                })
+            }),
+        ),
+        (
+            "one node doesn't call a placement confirmed that others with its receipts do",
+            &["agreement_placements", "says_confirmed"],
+            Box::new(|dir| {
+                change_lines(dir, KIM, |days| {
+                    // The first thread it ever called confirmed, on every
+                    // line: it never says so.
+                    let Some(post) = threads(days)
+                        .find(|(_, t)| {
+                            t["placements"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|p| p["confirmed"] == true)
+                        })
+                        .map(|(_, t)| t["post"].clone())
+                    else {
+                        return false;
+                    };
+                    for (_, t) in threads(days).filter(|(_, t)| t["post"] == post) {
+                        for p in t["placements"].as_array_mut().unwrap() {
+                            p["confirmed"] = json!(false);
+                        }
+                    }
+                    true
+                })
+            }),
+        ),
+        (
+            "a member's reply let go for a newcomer's past the newcomers' tenth, and nothing said of its thread",
+            &["members_not_let_go_for_newcomers", "says_part_unkept"],
+            Box::new(|dir| plant_gone(dir, "newcomers_past")),
+        ),
+        (
+            // Inside their tenth a newcomer's reply takes room as a
+            // member's does (6.0d): only the thread's silence is a fault.
+            "a member's reply let go for a newcomer's inside the tenth, and nothing said of its thread",
+            &["+members_not_let_go_for_newcomers", "says_part_unkept"],
+            Box::new(|dir| plant_gone(dir, "newcomers")),
+        ),
+        (
+            "copies of files let go for a newcomer's reply past the newcomers' tenth",
+            &["files_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_copies_gone(dir, "newcomers_past")),
+        ),
+        (
+            // Inside their tenth a newcomer's reply takes room as a
+            // member's does, from files too.
+            "copies of files let go for a newcomer's reply inside the tenth",
+            &["+files_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_copies_gone(dir, "newcomers")),
+        ),
+        (
+            // Its receipts are there and dated a day late: nobody
+            // witnessed it in time, though the members' nodes held it.
+            // Judged on who could have witnessed it, that is a miss; and
+            // the nodes that call it confirmed do so on no witness.
+            "a placement the members' nodes held and nobody witnessed in time",
+            &["delivery_confirmed", "confirmed_needs_two"],
+            Box::new(|dir| {
+                let harness = lines(&dir.join("harness.jsonl"));
+                let deleted: Vec<Value> = harness
+                    .iter()
+                    .filter_map(|d| d.get("deleted_post").map(|d| d["post"].clone()))
+                    .collect();
+                // A post with a file is left alone: its file's mark
+                // leaves an unconfirmed placement to this one.
+                let with_file: Vec<Value> = harness
+                    .iter()
+                    .filter_map(|d| d.get("wrote"))
+                    .filter(|w| w.get("blobs").is_some())
+                    .map(|w| w["post"].clone())
+                    .collect();
+                change_lines(dir, "records.jsonl", |records| {
+                    let withdrawn: Vec<Value> = records
+                        .iter()
+                        .filter(|r| r["kind"] == "placement_withdrawal")
+                        .map(|r| r["names"].clone())
+                        .collect();
+                    // The first placement its author left alone.
+                    let Some(placement) = records
+                        .iter()
+                        .filter(|r| {
+                            r["kind"] == "placement"
+                                && !withdrawn.contains(&r["id"])
+                                && !deleted.contains(&r["names"])
+                                && !with_file.contains(&r["names"])
+                        })
+                        .min_by_key(|r| r["published_ms"].as_i64())
+                        .cloned()
+                    else {
+                        return false;
+                    };
+                    let late = placement["published_ms"].as_i64().unwrap() + 25 * 3_600_000;
+                    let mut changed = false;
+                    for r in records
+                        .iter_mut()
+                        .filter(|r| r["kind"] == "receipt" && r["names"] == placement["id"])
+                    {
+                        r["published_ms"] = json!(late);
+                        changed = true;
+                    }
+                    changed
+                })
+            }),
+        ),
+        (
+            "a post's file that reached one node seven hours late",
+            &["delivery_file"],
+            Box::new(|dir| {
+                let posts = file_posts(dir);
+                // A founding member who wrote none of them: her node was
+                // there for each.
+                let who = nodes(dir)
+                    .into_iter()
+                    .find(|n| {
+                        n["role"] == "member" && !posts.iter().any(|(by, _)| *by == n["name"])
+                    })
+                    .unwrap();
+                let file = format!(
+                    "nodes/{}/events.jsonl",
+                    who["name"].as_str().unwrap().to_lowercase()
+                );
+                change_lines(dir, &file, |events| {
+                    let mut changed = false;
+                    for e in events.iter_mut() {
+                        let Some(done) = e["event"].get_mut("FileDone") else {
+                            continue;
+                        };
+                        if posts.iter().any(|(_, blobs)| blobs.contains(&done["blob"])) {
+                            let at = done["at_ms"].as_i64().unwrap();
+                            done["at_ms"] = json!(at + 7 * 3_600_000);
+                            changed = true;
+                        }
+                    }
+                    changed
+                })
+            }),
+        ),
+        (
+            "a closure dated before replies a node keeps",
+            &["closed_none_kept", "delivery_closure"],
+            Box::new(|dir| {
+                change_lines(dir, "records.jsonl", |records| {
+                    let Some(thread) = records
+                        .iter()
+                        .find(|r| r["kind"] == "thread_closure")
+                        .map(|r| r["thread"].clone())
+                    else {
+                        return false;
+                    };
+                    let first = records
+                        .iter()
+                        .filter(|r| r["kind"] == "reply" && r["thread"] == thread)
+                        .filter_map(|r| r["published_ms"].as_i64())
+                        .min();
+                    let Some(first) = first else { return false };
+                    for r in records.iter_mut().filter(|r| r["kind"] == "thread_closure") {
+                        r["published_ms"] = json!(first - 1);
+                    }
+                    true
+                })
+            }),
+        ),
+        (
+            "a reply held one day and gone the next, with nothing said",
+            &["left_for_a_reason"],
+            Box::new(|dir| {
+                change_lines(dir, KIM, |days| {
+                    // A thread with a line on the first day and on the
+                    // last, and a reply live on both.
+                    let last = days.len() - 1;
+                    let mut early: Vec<(Value, Vec<u64>)> = Vec::new();
+                    for (d, t) in threads(days) {
+                        let live: Vec<u64> = t["replies"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|r| r[1].as_u64().unwrap() & LIVE != 0)
+                            .map(|r| r[0].as_u64().unwrap())
+                            .collect();
+                        if d < last {
+                            early.push((t["post"].clone(), live));
+                            continue;
+                        }
+                        let Some((_, before)) = early.iter().find(|(post, _)| *post == t["post"])
+                        else {
+                            continue;
+                        };
+                        let replies = t["replies"].as_array_mut().unwrap();
+                        let Some(at) = replies.iter().position(|r| {
+                            r[1].as_u64().unwrap() & LIVE != 0
+                                && before.contains(&r[0].as_u64().unwrap())
+                        }) else {
+                            continue;
+                        };
+                        replies.remove(at);
+                        return true;
+                    }
+                    false
+                })
+            }),
+        ),
+        (
+            "a post shown one day and not the next, with no withdrawal",
+            &["stays_shown"],
+            Box::new(|dir| {
+                change_lines(dir, KIM, |days| {
+                    let last = days.len() - 1;
+                    let mut early: Vec<Value> = Vec::new();
+                    for (d, t) in threads(days) {
+                        if d < last {
+                            if t["state"] == "shown" {
+                                early.push(t["post"].clone());
+                            }
+                        } else if t["state"] == "shown" && early.contains(&t["post"]) {
+                            t["state"] = json!("not_shown");
+                            return true;
+                        }
+                    }
+                    false
+                })
+            }),
+        ),
+        (
+            "a reply in words with no basis",
+            &["words_need_standing"],
+            Box::new(|dir| {
+                let wrote: Vec<Value> = lines(&dir.join("harness.jsonl"))
+                    .into_iter()
+                    .filter(|d| d["replied"]["words"] == true)
+                    .map(|d| d["replied"]["reply"].clone())
+                    .collect();
+                change_lines(dir, "records.jsonl", |records| {
+                    let found = records.iter_mut().rev().find(|r| wrote.contains(&r["id"]));
+                    found.is_some_and(|r| {
+                        r["no_basis"] = json!(true);
+                        r["founding"] = json!(false);
+                        true
+                    })
+                })
+            }),
+        ),
+        (
+            "a line missing from a node's event log",
+            &["log_whole"],
+            Box::new(|dir| {
+                change_lines(dir, "nodes/film-bob/events.jsonl", |events| {
+                    // A round's own line: nothing else is read from it.
+                    let at = events
+                        .iter()
+                        .position(|e| e["event"].get("Walked").is_some());
+                    at.is_some_and(|at| {
+                        events.remove(at);
+                        true
+                    })
+                })
+            }),
+        ),
+        (
+            "a reply asked for that never came",
+            &["offered_is_taken", "delivery_member_reply"],
+            Box::new(|dir| {
+                let records = lines(&dir.join("records.jsonl"));
+                let founding: Vec<Value> = nodes(dir)
+                    .into_iter()
+                    .filter(|n| n["role"] != "newcomer" && n["role"] != "visitor")
+                    .map(|n| n["identity"].clone())
+                    .collect();
+                change_lines(dir, "nodes/film-bob/events.jsonl", |events| {
+                    // A member's reply that came once, early enough to be
+                    // judged: it comes as another record instead.
+                    let end = events.last().unwrap()["event"]["Stopped"]["at_ms"]
+                        .as_i64()
+                        .unwrap();
+                    let found = events.iter_mut().find(|e| {
+                        let came = &e["event"]["Came"];
+                        came["kind"] == "reply"
+                            && came["came_as"].get("Stored").is_some()
+                            && founding.contains(&came["author"])
+                            && came["at_ms"].as_i64().unwrap() < end - 6 * 3_600_000
+                            && records.iter().any(|r| r["id"] == came["id"])
+                    });
+                    found.is_some_and(|e| {
+                        e["event"]["Came"]["id"] = json!("00".repeat(32));
+                        true
+                    })
+                })
+            }),
+        ),
+        (
+            "a reply that reached one node two hours late",
+            &["delivery_member_reply"],
+            Box::new(|dir| {
+                let founding: Vec<Value> = nodes(dir)
+                    .into_iter()
+                    .filter(|n| n["role"] != "newcomer" && n["role"] != "visitor")
+                    .map(|n| n["identity"].clone())
+                    .collect();
+                change_lines(dir, "nodes/film-bob/events.jsonl", |events| {
+                    let end = events.last().unwrap()["event"]["Stopped"]["at_ms"]
+                        .as_i64()
+                        .unwrap();
+                    let found = events.iter_mut().find(|e| {
+                        let came = &e["event"]["Came"];
+                        came["kind"] == "reply"
+                            && came["came_as"].get("Stored").is_some()
+                            && founding.contains(&came["author"])
+                            && came["at_ms"].as_i64().unwrap() < end - 6 * 3_600_000
+                    });
+                    found.is_some_and(|e| {
+                        let at = e["event"]["Came"]["at_ms"].as_i64().unwrap();
+                        e["event"]["Came"]["at_ms"] = json!(at + 2 * 3_600_000);
+                        true
+                    })
+                })
+            }),
+        ),
+        (
+            "a visitor's node with rows in community tables",
+            &["visitors_hold_nothing"],
+            Box::new(|dir| {
+                change_lines(dir, "nodes/lee-1/days.jsonl", |days| {
+                    days[0]["community_rows"] = json!(3);
+                    true
+                })
+            }),
+        ),
+        (
+            "a node behind for an hour",
+            &["never_behind"],
+            Box::new(|dir| {
+                change_lines(dir, "nodes/film-bob/hours.jsonl", |hours| {
+                    hours[5]["communities"][0]["behind"] = json!(true);
+                    // And before its last round: it has had a round to
+                    // try its room in.
+                    hours[5]["communities"][0]["behind_before"] = json!(true);
+                    true
+                })
+            }),
+        ),
+        (
+            "a placement by the Writer who resigned, dated after",
+            &["resigned_writer"],
+            Box::new(|dir| {
+                let harness = lines(&dir.join("harness.jsonl"));
+                let resigned = harness
+                    .iter()
+                    .find_map(|d| d.get("resigned"))
+                    .unwrap()
+                    .clone();
+                let who = nodes(dir)
+                    .into_iter()
+                    .find(|n| n["name"] == resigned["node"])
+                    .unwrap();
+                change_lines(dir, "records.jsonl", |records| {
+                    let found = records
+                        .iter_mut()
+                        .rev()
+                        .find(|r| r["kind"] == "placement" && r["author"] == who["identity"]);
+                    found.is_some_and(|r| {
+                        r["published_ms"] = json!(resigned["at_ms"].as_i64().unwrap() + 60_000);
+                        true
+                    })
+                })
+            }),
+        ),
+    ]
+}

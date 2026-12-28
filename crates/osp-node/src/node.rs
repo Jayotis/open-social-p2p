@@ -614,6 +614,10 @@ pub(crate) struct Core {
     /// tests (ADR 0037).
     #[cfg(feature = "sim")]
     pub who_vouched_askers: Mutex<Vec<EndpointId>>,
+    /// What this node's pulls received and the simulator hasn't taken
+    /// yet (ADR 0049, stage 6.5).
+    #[cfg(feature = "sim")]
+    pub pull_received: Mutex<crate::community::PullReceived>,
     /// With `SimSettings::record_community_decisions`, the community
     /// decisions not yet taken by the simulator (ADR 0047 §4.6).
     pub community_decisions: Mutex<Vec<crate::community_copies::CommunityDecision>>,
@@ -797,6 +801,10 @@ impl Node {
         // by a build before the mark gets it here, once.
         db.mark_own_replies(&signer.identity())?;
         db.standing_log().set(sim.record_standing_events);
+        #[cfg(feature = "sim")]
+        if sim.record_standing_events {
+            db.record_gone()?;
+        }
         db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
@@ -1050,6 +1058,8 @@ impl Node {
             meetings: Mutex::new(Vec::new()),
             #[cfg(feature = "sim")]
             who_vouched_askers: Mutex::new(Vec::new()),
+            #[cfg(feature = "sim")]
+            pull_received: Default::default(),
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
             day_worker_candidates: Default::default(),

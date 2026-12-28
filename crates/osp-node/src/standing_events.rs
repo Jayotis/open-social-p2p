@@ -148,6 +148,19 @@ pub enum StandingEvent {
         ids: Vec<ObjectId>,
         at_ms: i64,
     },
+    /// Discussion `peer` listed that this node lacks and didn't ask for,
+    /// and why (ADR 0049, 6.0f): `waited_out` its 20 minutes from that
+    /// peer, `before_horizon`, its author's `day_full` here, `no_room`,
+    /// or a delete of a record this node doesn't hold (`unheld`). With
+    /// `Asked`, everything a peer listed that this node lacked. Logged by
+    /// builds with `sim` only, for stage 6.5's harness.
+    PassedBy {
+        community: CommunityId,
+        peer: EndpointId,
+        why: Cow<'static, str>,
+        ids: Vec<ObjectId>,
+        at_ms: i64,
+    },
     /// A record in the answer to `request` that it didn't ask for, before
     /// it's filtered out: never checked, stored or counted.
     Unasked {
@@ -399,6 +412,21 @@ pub struct CommunityPull {
     pub took_us: u64,
     /// False if the pull failed, which stops the round.
     pub done: bool,
+    /// What the pull did, over the community's peers (`Pulled`). Not in
+    /// logs from before stage 6.5's harness (2026-12-27).
+    #[serde(default)]
+    pub listed: u32,
+    #[serde(default)]
+    pub fetched: u32,
+    #[serde(default)]
+    pub stored: u32,
+    #[serde(default)]
+    pub passed_by: u32,
+    #[serde(default)]
+    pub path_pages: u32,
+    /// Its peers' pulls that stopped on an error.
+    #[serde(default)]
+    pub failed: u32,
 }
 
 /// Calls of one kind and their wall time: how many; their processing in
@@ -682,13 +710,30 @@ impl RoundRecord {
         active.clone_into(&mut self.active);
     }
 
-    /// `community`'s pull, which began at `began` and has just ended.
-    pub(crate) fn pulled(&mut self, community: CommunityId, began: Instant, done: bool) {
+    /// `community`'s pull, which began at `began` and has just ended:
+    /// the round's counts `before` it and `after`.
+    pub(crate) fn pulled(
+        &mut self,
+        community: CommunityId,
+        began: Instant,
+        done: bool,
+        before: &crate::community::Pulled,
+        after: &crate::community::Pulled,
+    ) {
+        let since = |after: usize, before: usize| {
+            u32::try_from(after.saturating_sub(before)).unwrap_or(u32::MAX)
+        };
         self.pulls.push(CommunityPull {
             community,
             after_us: micros(began.saturating_duration_since(self.began)),
             took_us: micros(began.elapsed()),
             done,
+            listed: since(after.listed, before.listed),
+            fetched: since(after.fetched, before.fetched),
+            stored: since(after.stored, before.stored),
+            passed_by: since(after.passed_by, before.passed_by),
+            path_pages: since(after.path_pages, before.path_pages),
+            failed: since(after.failed, before.failed),
         });
     }
 
@@ -739,6 +784,34 @@ impl Core {
             at_ms: now_ms(),
         });
         Some(request)
+    }
+
+    /// Logs the discussion `peer` listed that this node passed by, each
+    /// with why, an event a reason.
+    #[cfg(feature = "sim")]
+    pub(crate) fn log_passed_by(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        passed: Vec<(ObjectId, &'static str)>,
+    ) {
+        let log = self.db.standing_log();
+        if passed.is_empty() || !log.on() {
+            return;
+        }
+        let mut by_why: BTreeMap<&'static str, Vec<ObjectId>> = BTreeMap::new();
+        for (id, why) in passed {
+            by_why.entry(why).or_default().push(id);
+        }
+        for (why, ids) in by_why {
+            log.push(|| StandingEvent::PassedBy {
+                community: *community,
+                peer,
+                why: Cow::Borrowed(why),
+                ids,
+                at_ms: now_ms(),
+            });
+        }
     }
 
     /// Logs a record in the answer to `request` that wasn't asked for,
