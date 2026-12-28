@@ -104,6 +104,9 @@ pub(crate) struct RecordRoom {
     /// what discussion's room is reckoned from (ADR 0049, 6.0d).
     pub held: u64,
     pub discussion: u64,
+    /// The files it would fetch and doesn't hold: room that isn't free
+    /// for discussion past its half (ADR 0049, 6.0d).
+    pub lacks: u64,
 }
 
 impl RecordRoom {
@@ -114,6 +117,23 @@ impl RecordRoom {
         self.room
             .saturating_sub(self.records.saturating_sub(self.discussion))
             / 2
+    }
+
+    /// The room discussion may take without anything giving way but
+    /// what it may ask to (ADR 0049, 6.0d: "each side may hold more than
+    /// half while the other doesn't want the room"). `free` is what
+    /// nothing holds. Of it, discussion has what no file the community
+    /// would fetch is waiting for. Its own side of the split is its own
+    /// whatever files want, up to `own`: the free room, and where copies
+    /// may go for it, theirs.
+    ///
+    /// So room that discussion's oldest replies were let go to make for a
+    /// file isn't room for them to come back into, and past its half
+    /// discussion doesn't count on a copy's place.
+    pub(crate) fn free_for_talk(&self, free: u64, own: u64) -> u64 {
+        let unused = free.saturating_sub(self.lacks);
+        let side = self.discussion_half().saturating_sub(self.discussion);
+        unused.max(side.min(own))
     }
 }
 
@@ -386,6 +406,7 @@ impl Core {
                 media: s.share.saturating_sub(s.records.all),
                 held: s.held,
                 discussion: s.discussion,
+                lacks: s.lacks,
             };
             // Discussion's upkeep for the round: its tombstones inside
             // their tenth, and its horizon back where lack of room pushed
@@ -396,7 +417,12 @@ impl Core {
                 .room
                 .saturating_sub(room.records)
                 .min(budget.left + room.copies);
-            if free >= SMALL_RECORD.max(room.room / 10)
+            // For discussion, not room a wanted file waits for, nor a
+            // copy's place once it holds its half: the replies that went
+            // would come back before the file is fetched, or come back
+            // and go again one by one, every round.
+            let unheld = budget.left.min(room.room.saturating_sub(room.held));
+            if room.free_for_talk(unheld, free) >= SMALL_RECORD.max(room.room / 10)
                 && self.db.discussion_pushed(c)?
                 && self.db.discussion_room_given(c, now_ms())?
             {
@@ -472,7 +498,12 @@ impl Core {
                 // than it holds and would fetch.
                 let room = DiscussionRoom {
                     half: r.discussion_half(),
-                    free: rooms.left.min(r.room.saturating_sub(r.held)),
+                    // Less what its wanted files wait for: past its half
+                    // a reply takes the place of discussion's own oldest.
+                    free: {
+                        let free = rooms.left.min(r.room.saturating_sub(r.held));
+                        r.free_for_talk(free, free)
+                    },
                     media_room: r.media,
                     woken: false,
                 };
@@ -1101,6 +1132,37 @@ mod tests {
         assert!(!room_returned(0, 0));
         assert!(room_returned(1, 1));
         assert!(!room_returned(u64::MAX, u64::MAX - 1));
+    }
+
+    /// 6.0d, "each side may hold more than half while the other doesn't
+    /// want the room": what discussion may take of the free room. A
+    /// community with room for 1,000 after 100 of other records, so 450
+    /// a side.
+    #[test]
+    fn discussion_takes_free_room_no_wanted_file_waits_for() {
+        let room = |discussion: u64, lacks: u64| RecordRoom {
+            room: 1000,
+            records: 100 + discussion,
+            discussion,
+            lacks,
+            ..RecordRoom::default()
+        };
+        // No file is wanted: all that's free, past its half too.
+        assert_eq!(room(600, 0).free_for_talk(300, 300), 300);
+        // Past its half, with a file of 250 wanted: what the file leaves.
+        assert_eq!(room(600, 250).free_for_talk(300, 300), 50);
+        assert_eq!(room(600, 300).free_for_talk(300, 300), 0);
+        assert_eq!(room(600, 900).free_for_talk(300, 300), 0);
+        // Under its half, its side is its own whatever files want: up to
+        // half, and no more than is free.
+        assert_eq!(room(400, 900).free_for_talk(300, 300), 50);
+        assert_eq!(room(100, 900).free_for_talk(300, 300), 300);
+        assert_eq!(room(100, 900).free_for_talk(40, 40), 40);
+        // Where copies may go for it, as when its horizon may go back,
+        // their room counts under its half and not past it.
+        assert_eq!(room(100, 0).free_for_talk(0, 300), 300);
+        assert_eq!(room(400, 0).free_for_talk(0, 300), 50);
+        assert_eq!(room(600, 0).free_for_talk(0, 300), 0);
     }
 
     fn rooms(room: u64, records: u64, essential: u64, left: u64) -> (CommunityId, RecordRooms) {
