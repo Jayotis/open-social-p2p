@@ -775,15 +775,40 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                                 arrived.entry(n).or_insert(at_ms);
                             }
                             if let Some(since) = since {
-                                // Stored in the end either way. Whether
-                                // it was within the 20 minutes a record
-                                // waits is told apart, and reported.
-                                became(if at_ms <= since + WAITS_MS + TAKEN_WITHIN_MS {
-                                    "taken, after waiting for what it names"
-                                } else {
-                                    "taken, after waiting past its 20 minutes"
+                                // Stored in the end isn't stored in
+                                // time. A reply has its 20 minutes of
+                                // waiting and two rounds. One stored
+                                // after that is a miss, unless the node
+                                // said by then why the wait ended: it
+                                // let the reply go while it waited, and
+                                // this is the reply come again.
+                                let by = since + WAITS_MS + TAKEN_WITHIN_MS;
+                                let let_go = gone.waited[x].get(&id).and_then(|rows| {
+                                    rows.iter().find(|(_, went)| (since..=by).contains(went))
                                 });
-                                taken.ok();
+                                if at_ms <= by {
+                                    became("taken, after waiting for what it names");
+                                    taken.ok();
+                                } else if let Some((why, _)) = let_go {
+                                    became(&format!(
+                                        "taken when it came again: let go while it waited: {}",
+                                        why_word(*why)
+                                    ));
+                                    taken.ok();
+                                } else {
+                                    became(
+                                        "stored after its 20 minutes and two rounds, no reason logged by then",
+                                    );
+                                    taken.fail(|| {
+                                        format!(
+                                            "{} had reply {} waiting from {} and stored it at {}, past its 20 minutes and two rounds, with nothing logged by then",
+                                            run.name(x),
+                                            Run::short(&id),
+                                            run.when(since),
+                                            run.when(at_ms)
+                                        )
+                                    });
+                                }
                             }
                         }
                         Some(why) => {

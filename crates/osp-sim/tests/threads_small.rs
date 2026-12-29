@@ -684,10 +684,12 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
         })
     };
     // A member's reply that Bob's node stored as it came, early enough
-    // to be judged: it comes and waits instead, and the next line of a
-    // round's own becomes a round's second look at it, three minutes
-    // later, with `came_as` as what became of it.
-    let retried = |dir: &Path, came_as: Value| {
+    // to be judged: it comes and waits instead, and a later line of a
+    // round's own becomes a round's second look at it, with `came_as`
+    // as what became of it. With `late` none, that is the next such
+    // line, three minutes on. With `late`, it is the first one more than
+    // that long after the reply came, at that line's own time.
+    let retried = |dir: &Path, came_as: Value, late: Option<i64>| {
         let records = lines(&dir.join("records.jsonl"));
         let founding: Vec<Value> = nodes(dir)
             .into_iter()
@@ -708,19 +710,26 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             }) else {
                 return false;
             };
-            let Some(round) = events[at..]
-                .iter()
-                .position(|e| e["event"].get("Walked").is_some())
-            else {
+            let came_at = events[at]["event"]["Came"]["at_ms"].as_i64().unwrap();
+            let Some(round) = events[at..].iter().position(|e| {
+                let walked = &e["event"]["Walked"];
+                walked.is_object()
+                    && late.is_none_or(|ms| walked["at_ms"].as_i64().unwrap() > came_at + ms)
+            }) else {
                 return false;
+            };
+            let looked = match late {
+                Some(_) => events[at + round]["event"]["Walked"]["at_ms"]
+                    .as_i64()
+                    .unwrap(),
+                None => came_at + 180_000,
             };
             events[at]["event"]["Came"]["came_as"] = json!("Waiting");
             let came = events[at]["event"]["Came"].clone();
-            let came_at = came["at_ms"].as_i64().unwrap();
             events[at + round]["event"] = json!({ "Retried": {
                 "id": came["id"], "community": came["community"], "kind": came["kind"],
                 "author": came["author"], "from": came["peer"], "arrived_ms": came_at,
-                "came_as": came_as, "at_ms": came_at + 180_000,
+                "came_as": came_as, "at_ms": looked,
             }});
             true
         })
@@ -1090,13 +1099,24 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             // of it is still owed, and nothing says.
             "a reply a round looked at again and left waiting, to the run's end",
             &["offered_is_taken", "delivery_member_reply"],
-            Box::new(move |dir| retried(dir, json!("Waiting"))),
+            Box::new(move |dir| retried(dir, json!("Waiting"), None)),
         ),
         (
             // No mark misses: the round's line says what became of it.
             "a reply that waited and a round stored",
             &[],
-            Box::new(move |dir| retried(dir, json!({ "Stored": { "woke": 0 } }))),
+            Box::new(move |dir| retried(dir, json!({ "Stored": { "woke": 0 } }), None)),
+        ),
+        (
+            // Stored in the end isn't stored in time: past the 20
+            // minutes a reply waits and two rounds, with nothing logged
+            // by then to say why. It reached Bob's node inside the hour
+            // all the same, so the delivery mark is met.
+            "a reply that waited and a round stored only after its 20 minutes and two rounds",
+            &["offered_is_taken"],
+            Box::new(move |dir| {
+                retried(dir, json!({ "Stored": { "woke": 0 } }), Some(27 * 60_000))
+            }),
         ),
         (
             "a reply asked for that never came",
