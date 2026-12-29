@@ -733,8 +733,10 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                             }
                         }
                         (CameAs::Waiting, _) => {
+                            // Its 20 minutes run from when it first
+                            // came, whatever came again since.
                             if reply {
-                                waiting.insert(id, at_ms);
+                                waiting.entry(id).or_insert(at_ms);
                             }
                         }
                         (_, Some(why)) => {
@@ -749,20 +751,64 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         (_, None) => {}
                     }
                 }
+                // Taken up from waiting: woken by a record that came, or
+                // looked at again by a round.
                 StandingEvent::Woke {
+                    id, came_as, at_ms, ..
+                }
+                | StandingEvent::Retried {
                     id, came_as, at_ms, ..
                 } => {
                     let id = id.to_string();
-                    let reply = waiting.remove(&id).is_some();
+                    // Looked at and left waiting for something else: it
+                    // waits on, from when it first came. What becomes of
+                    // it is still owed.
+                    if came_as == CameAs::Waiting {
+                        continue;
+                    }
+                    let since = waiting.remove(&id);
+                    let reply = since.is_some();
                     let n = run.rec_n.get(&id).copied();
                     match why_not(&came_as) {
                         None => {
                             if let (Some(n), CameAs::Stored { .. }) = (n, &came_as) {
                                 arrived.entry(n).or_insert(at_ms);
                             }
-                            if reply {
-                                became("taken, after waiting for what it names");
-                                taken.ok();
+                            if let Some(since) = since {
+                                // Stored in the end isn't stored in
+                                // time. A reply has its 20 minutes of
+                                // waiting and two rounds. One stored
+                                // after that is a miss, unless the node
+                                // said by then why the wait ended: it
+                                // let the reply go while it waited, and
+                                // this is the reply come again.
+                                let by = since + WAITS_MS + TAKEN_WITHIN_MS;
+                                let let_go = gone.waited[x].get(&id).and_then(|rows| {
+                                    rows.iter().find(|(_, went)| (since..=by).contains(went))
+                                });
+                                if at_ms <= by {
+                                    became("taken, after waiting for what it names");
+                                    taken.ok();
+                                } else if let Some((why, _)) = let_go {
+                                    became(&format!(
+                                        "taken when it came again: let go while it waited: {}",
+                                        why_word(*why)
+                                    ));
+                                    taken.ok();
+                                } else {
+                                    became(
+                                        "stored after its 20 minutes and two rounds, no reason logged by then",
+                                    );
+                                    taken.fail(|| {
+                                        format!(
+                                            "{} had reply {} waiting from {} and stored it at {}, past its 20 minutes and two rounds, with nothing logged by then",
+                                            run.name(x),
+                                            Run::short(&id),
+                                            run.when(since),
+                                            run.when(at_ms)
+                                        )
+                                    });
+                                }
                             }
                         }
                         Some(why) => {
@@ -1240,6 +1286,7 @@ struct Days {
     deleted_shown: Tally,
     left_for_reason: Tally,
     stays_shown: Tally,
+    unconfirmed_ends: Tally,
     confirmed_two: Tally,
     resigned: Tally,
     says_unkept: Tally,
@@ -1463,6 +1510,33 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                     }
                 }
             }
+            // A post still shown on a placement the node never held two
+            // eligible receipts for, past its 72 hours: the rule didn't
+            // run. Judged on a node that is on and had its rounds.
+            if line.online && line.rounds > 0 && !has_left {
+                for t in now[x].values().filter(|t| {
+                    t.state.as_deref() == Some("shown") && !t.placements.iter().any(|p| p.confirmed)
+                }) {
+                    let due = shown_until(t);
+                    if due.is_some_and(|due| line.at_ms < due) {
+                        continue;
+                    }
+                    d.unconfirmed_ends.check(
+                        due.is_some_and(|due| line.at_ms <= due + SHOWN_SLACK_MS),
+                        || {
+                            format!(
+                                "{} at day {day}'s end: thread {}, never confirmed there, is still shown {}",
+                                info.name,
+                                Run::short(&t.post),
+                                match due {
+                                    Some(due) => format!("past {}", run.when(due)),
+                                    None => "by no placement".into(),
+                                }
+                            )
+                        },
+                    );
+                }
+            }
         }
         // A reply that went for room: the node says part of its thread
         // isn't kept.
@@ -1586,6 +1660,21 @@ fn read_day(lines: &mut std::io::Lines<BufReader<File>>, path: &Path) -> Result<
     }
 }
 
+/// How long past its 72 hours an unconfirmed placement may still read as
+/// shown on a node that is on: its next round, and the hour's line.
+const SHOWN_SLACK_MS: i64 = HOUR_MS;
+
+/// When the last placement a node shows the thread's post by, none of
+/// them confirmed there, stops being shown: 72 hours after its date. None
+/// if it shows it by no placement.
+fn shown_until(t: &ThreadSeen) -> Option<i64> {
+    t.placements
+        .iter()
+        .filter(|p| p.shown)
+        .map(|p| p.published_ms + osp_proto::placement::UNCONFIRMED_FOR_MS)
+        .max()
+}
+
 /// The marks one node's line for a thread is judged by on its own.
 #[allow(clippy::too_many_arguments)]
 fn judge_line(
@@ -1657,8 +1746,9 @@ fn judge_line(
             d.placements_unheld += 1;
             return;
         }
-        d.stays_shown
-            .check(t.state.as_deref() == Some("shown") || by_author, || {
+        let still = t.state.as_deref() == Some("shown");
+        if o.placements.iter().any(|p| p.confirmed) {
+            d.stays_shown.check(still || by_author, || {
                 format!(
                     "{} on day {day}: thread {} went from shown to {:?} with no withdrawal or delete",
                     run.name(x),
@@ -1666,6 +1756,25 @@ fn judge_line(
                     t.state
                 )
             });
+        } else if !still && !by_author {
+            // Shown on a placement the node never held two eligible
+            // receipts for: it stops being shown 72 hours after the
+            // placement's date (ADR 0049, 6.1), and not before.
+            let due = shown_until(o);
+            d.unconfirmed_ends
+                .check(due.is_some_and(|due| at_ms >= due), || {
+                    format!(
+                        "{} on day {day}: thread {}, never confirmed there, went from shown to {:?} {}",
+                        run.name(x),
+                        Run::short(&t.post),
+                        t.state,
+                        match due {
+                            Some(due) => format!("before {}", run.when(due)),
+                            None => "with no placement it showed it by".into(),
+                        }
+                    )
+                });
+        }
     }
     // Deleted words, and a deleted post, aren't shown.
     for r in t.replies.iter().filter(|r| r.1 & DELETED != 0) {
@@ -2822,6 +2931,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         deleted_shown,
         left_for_reason,
         stays_shown,
+        unconfirmed_ends,
         confirmed_two,
         resigned,
         says_unkept,
@@ -3052,10 +3162,17 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "stays_shown",
             6,
             Sort::Integrity,
-            "A post a node shows doesn't stop being shown but by its author's withdrawal or delete.",
+            "A post a node shows on a placement it holds two eligible receipts for doesn't stop being shown but by its author's withdrawal or delete.",
             format!(
-                "Judged while the node holds a placement of the post. A node that holds none any more, and still holds something of the thread, let the record go: {placements_unheld} times here, each to be read."
+                "Judged while the node holds a placement of the post, on the placements it said were confirmed the day before. A node that holds none any more, and still holds something of the thread, let the record go: {placements_unheld} times here, each to be read."
             ),
+        ),
+        unconfirmed_ends.mark(
+            "unconfirmed_ends",
+            6,
+            Sort::Integrity,
+            "A post a node shows on a placement it never held two eligible receipts for stops being shown 72 hours after the placement's date: not before, but by its author's withdrawal or delete, and not later.",
+            "Judged at each day's end on a node that is on: a post that stopped being shown is read against the last placement the node showed it by, and one still shown may be an hour past its 72.",
         ),
         Tally {
             judged: resigned.judged + resigned_after.judged,

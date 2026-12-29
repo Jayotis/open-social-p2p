@@ -228,6 +228,8 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 - **Normal CI,** the checks every pull request runs, takes about 25 minutes. The longest are the Rust tests, in 4 parts of 16 to 21 minutes each, and the standing worlds, in 3 parts of 15 to 25 minutes. Lint and the release build's check take under 2 minutes each.
 - **The workspace builds 171 test programs,** 133 of them in `osp-node` and 21 in `osp-sim`. Each of `osp-node`'s integration tests is a program of its own, linked against the whole node.
 
+**Recorded for the round (the maintainer, 2026-12-29):** a commit that changes only documentation, pushed to a pull request that also carries code, repeats the full CI workload. CI decides what to run from the whole pull request against main, not from the last push. A one-paragraph correction to the exploratory report (#647) ran every Rust test part and every standing world again, about 40 minutes of runners. A pull request of documentation alone skips them. Until the round takes it up, such a correction waits for the next push its pull request needs anyway.
+
 **Not decided here:** what is cleaned up, how the tests are grouped, and how CI is split. Those go into a plan the maintainer reviews before any of it is built, as [the consolidation after stage 4.6](43-p12-community-distribution-as-built.md#consolidation-decisions) did. Nothing of the round is started, and it doesn't change stage 6.5 or 6.6.
 
 ## Stage 7 — governance history and certification (Docs 32, 33; ADR 0050)

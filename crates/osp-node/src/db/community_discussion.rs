@@ -87,7 +87,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
-    community_reading, community_standing,
+    community_reading, community_replies, community_standing,
 };
 
 /// Whether `community_records r` is discussion's: a reply, a delete of
@@ -1607,9 +1607,18 @@ impl Db {
     /// Whether a listed reply by `author` dated `published_ms` would find
     /// its author's day full here, so the node passes it by without
     /// fetching it (6.0f). Counted from the replies held, never from what
-    /// lists say. A hundred for an author who is a recognized member here
-    /// now, or whose held replies of that day stood on a member's basis;
-    /// ten for anyone else.
+    /// lists say, and by the day's two counts (6.0e): a hundred in all,
+    /// ten of them not a member's.
+    ///
+    /// A list's entry doesn't say what the reply stands on. With a
+    /// hundred held nothing has a place. With fewer than ten held that
+    /// aren't a member's, any reply may have one, and it's fetched. In
+    /// between only a member's reply has a place, so it's fetched if its
+    /// author could have signed one that day by what this node holds: a
+    /// reply of that day held here stood on a member's basis, or they're
+    /// a recognized member now, or were one until after that date. For
+    /// anyone else it's passed by: Mallory's eleventh and her thousandth
+    /// cost no request.
     pub(crate) fn discussion_day_full(
         &self,
         community: &CommunityId,
@@ -1618,26 +1627,19 @@ impl Db {
     ) -> Result<bool> {
         let conn = self.conn();
         let day = published_ms.div_euclid(osp_proto::standing::DAY_MS);
-        let (held, members): (i64, i64) = conn
-            .prepare_cached(
-                "SELECT COUNT(*), COALESCE(SUM(standing = 'member'), 0) FROM community_replies
-                 WHERE community = ?1 AND author = ?2 AND day = ?3",
-            )?
-            .query_row(
-                params![community.to_string(), author.to_string(), day],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-        if held < Standing::Newcomer.a_day() as i64 {
-            return Ok(false);
-        }
-        if held >= Standing::Member.a_day() as i64 {
+        let held = community_replies::held_that_day(&conn, community, author, day)?;
+        if held.full() {
             return Ok(true);
         }
-        let member = members > 0
-            || matches!(
-                community_standing::read(&conn, community, author)?.status,
-                Status::Member { .. } | Status::Pending
-            );
+        if !held.members_only() {
+            return Ok(false);
+        }
+        let member = held.all > held.newcomers
+            || match community_standing::read(&conn, community, author)?.status {
+                Status::Member { .. } | Status::Pending => true,
+                Status::Lapsed { at } | Status::Withdrawn { since: at } => published_ms < at,
+                Status::Restricted | Status::Never => false,
+            };
         Ok(!member)
     }
 
