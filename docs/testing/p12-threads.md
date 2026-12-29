@@ -578,14 +578,14 @@ World A at its full population for two test days, everyone there from day 0 (`--
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A, ordinary talk | 45 | 50 and 4 visitors | 9 h 30 m | 24.4 h | 2.1 GiB | 33.0 GB | 24 | 6 | 3: one of delivery, two of integrity |
 | A′, the author's and the founders' nodes off for 48 hours | 2, from day 20 | 42 and 4 | 35 m | 47 m | 0.7 GiB | 7.4 GB | 16 | 16 | 1 of integrity |
-| A′, a fifth of the nodes gone for good | 3, from day 30 | 48 and 4 | 1 h 19 m | 1 h 44 m | 0.9 GiB | 11.3 GB | 16 | 16 | 1 of integrity |
+| A′, nodes gone for good: 8 of 48, 16.7% | 3, from day 30 | 48 and 4 | 1 h 19 m | 1 h 44 m | 0.9 GiB | 11.3 GB | 16 | 16 | 1 of integrity |
 | A′, little room | 5, from day 30 | 48 and 4 | 1 h 13 m | 3.1 h | 1.3 GiB | 11.3 GB | 24 | 4 | 5: three of delivery, two of integrity |
 | C, a hostile discussion | 8 | 20 and Mallory's 3 | 1 h 26 m | 6.9 h | 0.95 GiB | 4.4 GB | 22 | 7 | 4: three of delivery, one of integrity |
 | C's control, the same world with no flood | 8 | 20 | 19 m | 1.4 h | 0.8 GiB | 2.7 GB | 21 | 10 | 2: one of delivery, one of integrity |
 
 No pull timed out in world A (2.7 million made), one did in world C and none in its control, no day of those three was one the machine didn't keep up with, and the kernel's log has no fault over the two days. World A's disk is 14 GB of homes at the end and 17 GB for the two days kept for the copies.
 
-**The campaign stopped itself after world A,** as it was written to after any world with an integrity mark missed, and stood for seven hours until the misses were read. They were read from the saved files (below), neither makes a later world invalid, and it went on from the second world on the same binary. It stopped the same way after each world that missed the mark again, every world did, and each was read before going on. The maintainer accepted those decisions on 2026-12-29. **Every verdict in this section is the one the judge gave on the day,** on the binary named above: no world was judged again with a corrected judge, and none was run again.
+**The campaign stopped itself after world A,** as it was written to after any world with an integrity mark missed, and stood for seven hours until the misses were read. They were read from the saved files (below), neither makes a later world invalid, and it went on from the second world on the same binary. It stopped the same way after each world that missed the mark again, every world did, and each was read before going on. The maintainer accepted those decisions on 2026-12-29. **Every verdict in this section is the one the judge gave on the day,** on the binary named above, and no world was run again. Afterwards the judge corrected in #646 read worlds A and C and the little-room copy again from the saved files. Those readings are written beside the originals, never over them, and are reported in [their own section](#corrected-after-the-exploratory-round-2026-12-29): they change no verdict given here.
 
 ### World A: what the community did
 
@@ -709,7 +709,7 @@ Every reaction, of every age, reached everyone within the hour (1,786 reactions)
 - **Integrity, missed: a reply offered is a reply taken, 171 of 18,431.** Uma's two nodes on their joining day; all 171 replies are in their databases. The same gap.
 - A day of this copy took 16 to 17 minutes of wall time against 9 in world A, for the waits on the nodes that were off.
 
-**A fifth of the nodes gone for good** (from day 30, 3 days; four nodes of each community, 8 of 48, a founding Writer among them).
+**Nodes gone for good: eight of 48, 16.7%** (from day 30, 3 days; four nodes of each community, a founding Writer among them). That is less than the fifth this copy is named for. [The plan](#world-as-two-communities) has five nodes of each community; the harness took a fifth of each community's 24 nodes and rounded down. **The formal scenario requires five of each community,** and the harness is to be corrected to take them (below).
 
 - **Nothing that was said became unavailable.** Of the 10,140 replies of the last 30 days, every one that its author hadn't taken back is held and shown by at least 19 of the remaining nodes of its community at the end. Every placed post's file is on at least 12 of Film's 20 remaining nodes.
 - **Talk went on:** every record signed in the three days reached every remaining node within the hour (691 members' replies, 336 vouched newcomers', 29 deletes, 32 placements with their 128 receipts). Xan's nodes joined on day 32 into the smaller community and took everything. At the last hour a node was on 19 lists at the median and 13 at the least.
@@ -825,7 +825,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 **Before the formal round, each needing the maintainer's word:**
 
 1. **The log line and the two judge defects the external reviewer confirmed,** in their own change ([#646](https://github.com/Jayotis/open-social-p2p/pull/646), decided 2026-12-29): the node's event log gets a line when a round looks again at a record that waited, whatever becomes of it; in the judge, a reply a round leaves waiting stays waiting; and the shown-post mark is judged for confirmed placements, with the 72 hours of an unconfirmed one judged by a mark of its own.
-2. **The other corrections to the judge and the harness** in the table: the timeouts of switched-off nodes, a delete on a node that holds only the tombstone, a node that has every reply back, and what a copy knows of its world's earlier days. All are in `osp-sim`, none changes a target, and none is made yet.
+2. **The other corrections to the judge and the harness** in the table: the timeouts of switched-off nodes, a delete on a node that holds only the tombstone, a node that has every reply back, and what a copy knows of its world's earlier days. With them, the copy that loses nodes for good takes five of each community, as the plan has it, where this round's took four. All are in `osp-sim`, none changes a target, and none is made yet.
 3. **The day's two counts** (finding 1), in their own change ([#645](https://github.com/Jayotis/open-social-p2p/pull/645), decided 2026-12-29).
 4. **What an opened thread proves** (finding 6): decided 2026-12-29, and proposed as an amendment to ADR 0049 in [#648](https://github.com/Jayotis/open-social-p2p/pull/648), for review before anything is built.
    - *Withdrawn: the peer says whether its own copy is whole.* This report first recommended it. The maintainer's example ends it: Alice's node holds 48 replies, Bob's has only ever received 17 and never let one go, and Jo's asks Bob's. Bob's node can't establish that it received everything, and a dishonest node could simply claim its list was whole.
