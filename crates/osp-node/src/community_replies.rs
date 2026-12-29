@@ -9,9 +9,9 @@
 //! She doesn't choose that. Her node reads it from the records it holds.
 //!
 //! Her node signs within the limits every node enforces on what it takes
-//! in (6.0e), so every honest node holds the same replies of hers: ten a
-//! day, or a hundred as a recognized member, and dated no earlier than the
-//! reply she answers.
+//! in (6.0e), so every honest node holds the same replies of hers: a
+//! hundred a day, ten of them at most before she's a recognized member,
+//! and dated no earlier than the reply she answers.
 
 use anyhow::{Context, Result, bail, ensure};
 use osp_proto::{
@@ -33,10 +33,11 @@ use crate::{
 const EMOJI_ONLY: &str = "your reply can be emoji for now: text opens once a member's node \
      has vouched for yours";
 
-/// What the owner is told at the day's limit: every node holds ten of a
-/// day's replies from one identity, or a hundred from a recognized member.
-const DAY_FULL: &str = "that's today's replies in this community: ten a day, or a hundred \
-     once you're a recognized member";
+/// What the owner is told at the day's limit: every node holds a hundred
+/// of a day's replies from one identity, and of them ten that aren't a
+/// recognized member's.
+const DAY_FULL: &str = "that's today's replies in this community: ten a day until you're \
+     a recognized member, and a hundred a day in all";
 
 impl Core {
     /// The owner answers in the thread `post` starts in `community`: the
@@ -78,15 +79,14 @@ impl Core {
             !self.db.thread_closed_at(community, &thread, published_ms)?,
             "that thread is closed"
         );
+        // The day's two counts, by what this reply will stand on (6.0e):
+        // becoming a member during the day starts neither over.
+        let (basis, standing) = self.db.reply_basis(community, &me, published_ms)?;
         ensure!(
-            !self.db.discussion_day_full(community, &me, published_ms)?,
+            self.db
+                .reply_day_has_place(community, &me, published_ms, standing)?,
             "{DAY_FULL}"
         );
-        let basis = self.db.reply_basis(community, &me, published_ms)?;
-        let standing = match &basis {
-            None => Standing::Newcomer,
-            Some(_) => Standing::Vouched,
-        };
         let mut salt = [0u8; SALT_BYTES];
         getrandom::fill(&mut salt)
             .map_err(|e| anyhow::anyhow!("no random bytes for a reply's salt: {e}"))?;

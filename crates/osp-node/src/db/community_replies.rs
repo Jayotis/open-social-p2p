@@ -442,20 +442,30 @@ pub(super) fn taken_back(tx: &Transaction, r: &ReplyFacts) -> Result<bool> {
     Ok(false)
 }
 
-/// How many replies this node holds from `r`'s author in its community
-/// for the UTC day of its date, deleted ones among them: a reply and its
-/// delete still took one of the day's places.
-fn held_that_day(tx: &Transaction, r: &ReplyFacts) -> Result<usize> {
-    let n: i64 = tx
+/// What this node holds from `author` in `community` for the UTC day
+/// `day` of their signed dates, deleted ones among them: a reply and its
+/// delete still took one of the day's places. All of them, and those that
+/// don't stand on a member's basis, each as it was judged when it was
+/// taken (6.0e).
+pub(super) fn held_that_day(
+    conn: &rusqlite::Connection,
+    community: &CommunityId,
+    author: &iroh::PublicKey,
+    day: i64,
+) -> Result<reply::DayHeld> {
+    let (all, newcomers): (i64, i64) = conn
         .prepare_cached(
-            "SELECT COUNT(*) FROM community_replies
+            "SELECT COUNT(*), COALESCE(SUM(standing <> 'member'), 0) FROM community_replies
              WHERE community = ?1 AND author = ?2 AND day = ?3",
         )?
         .query_row(
-            params![r.community.to_string(), r.author.to_string(), r.day()],
-            |row| row.get(0),
+            params![community.to_string(), author.to_string(), day],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-    Ok(n as usize)
+    Ok(reply::DayHeld {
+        all: all as usize,
+        newcomers: newcomers as usize,
+    })
 }
 
 /// Whether this node may take the reply `r`, with `beside` the text that
@@ -520,7 +530,10 @@ pub(super) fn check(
         }
         (false, None) => bail!("a reply came without its text"),
     };
-    if held_that_day(tx, r)? >= standing.a_day() {
+    // The day's two counts (6.0e): by what this reply stands on, never
+    // by what its author stands on now or stood on in the replies that
+    // came first.
+    if !held_that_day(tx, community, &r.author, r.day())?.has_place(standing) {
         return Ok(Checked::NotHeld(DAY_FULL));
     }
     Ok(Checked::Take { standing, text })
@@ -747,16 +760,18 @@ impl Db {
     /// voucher would name it if they're a recognized member, founding
     /// standing or their counted vouchers; otherwise the latest valid
     /// voucher for them; otherwise nothing, and the reply is emoji (6.2).
+    /// With it, what a reply naming it stands on: a member's, a vouched
+    /// newcomer's or a newcomer's, as every node will read it.
     pub(crate) fn reply_basis(
         &self,
         community: &CommunityId,
         owner: &iroh::PublicKey,
         now: i64,
-    ) -> Result<Option<osp_proto::standing::IssuerBasis>> {
+    ) -> Result<(Option<osp_proto::standing::IssuerBasis>, Standing)> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         if let Some(basis) = super::community_vouching::owner_basis(&tx, community, owner, now)? {
-            return Ok(Some(basis));
+            return Ok((Some(basis), Standing::Member));
         }
         let one: Option<String> = tx
             .prepare_cached(
@@ -776,11 +791,29 @@ impl Db {
             )
             .optional()?;
         Ok(match one {
-            Some(id) => Some(osp_proto::standing::IssuerBasis::Vouchers {
-                vouchers: vec![id.parse()?],
-            }),
-            None => None,
+            Some(id) => (
+                Some(osp_proto::standing::IssuerBasis::Vouchers {
+                    vouchers: vec![id.parse()?],
+                }),
+                Standing::Vouched,
+            ),
+            None => (None, Standing::Newcomer),
         })
+    }
+
+    /// Whether `author`'s day of `published_ms` in `community` has a place
+    /// here for one more reply standing on `standing` (6.0e): what the
+    /// owner's node asks before it signs, with the answer the checking
+    /// path gives every node.
+    pub(crate) fn reply_day_has_place(
+        &self,
+        community: &CommunityId,
+        author: &iroh::PublicKey,
+        published_ms: i64,
+        standing: Standing,
+    ) -> Result<bool> {
+        let day = published_ms.div_euclid(osp_proto::standing::DAY_MS);
+        Ok(held_that_day(&self.conn(), community, author, day)?.has_place(standing))
     }
 
     /// Whether this node holds `id` as a reply.
@@ -840,7 +873,7 @@ pub(in crate::db) mod tests {
         SignedObject,
         community::{CommunityBody, CommunityDelete, Participation, Scope, ThreadId, thread_id},
         reply::Reply,
-        standing::IssuerBasis,
+        standing::{IssuerBasis, MembershipVoucher, POLICY, Status},
     };
     use tempfile::TempDir;
 
@@ -1028,6 +1061,53 @@ pub(in crate::db) mod tests {
 
     fn retry(db: &Db, c: &CommunityId, now: i64) -> usize {
         db.retry_replies(c, now, |o| o.verify()).unwrap()
+    }
+
+    /// A voucher for `subject` on its issuer's founding standing, dated
+    /// `at`: one that starts or runs out in the middle of a day.
+    fn voucher_at(by: &SecretKey, c: CommunityId, subject: &SecretKey, at: i64) -> SignedObject {
+        let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+            subject: subject.public(),
+            renews: None,
+            issuer_basis: IssuerBasis::Founding,
+            policy: POLICY,
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    /// A node that shows the thread, holds `vouchers` and has walked
+    /// them, with everyone's standing read at `now`.
+    fn listening_with(t: &Talk, vouchers: &[&SignedObject], now: i64) -> (TempDir, Db) {
+        let (dir, db) = listening(t);
+        for voucher in vouchers {
+            take(&db, voucher, now).unwrap();
+        }
+        db.walk_vouchers(&t.w.c, WALK, now).unwrap();
+        db.refresh_standing(&t.w.c, now).unwrap();
+        (dir, db)
+    }
+
+    /// A peer's list has the reply. As a pull does (6.0f), the node asks
+    /// for it unless its author's day is full here, and puts what comes
+    /// through the checking path. None if it wasn't asked for.
+    fn listed(db: &Db, said: &Said, declaration: &SignedObject, now: i64) -> Option<Received> {
+        let record = parsed(&serde_json::to_string(&said.0).unwrap()).unwrap();
+        let r = ReplyFacts::of(said.0.id(), &record).unwrap();
+        if db
+            .discussion_day_full(&r.community, &r.author, r.published_ms)
+            .unwrap()
+        {
+            return None;
+        }
+        Some(hear_with(db, said, declaration, now).unwrap())
+    }
+
+    /// The discussion a node lists, in an order that doesn't depend on
+    /// when each reply came.
+    fn sorted(db: &Db, c: &CommunityId) -> Vec<ObjectId> {
+        let mut ids = discussion(db, c);
+        ids.sort();
+        ids
     }
 
     /// Kim, a founding member, answers Bob's post. Her reply names her
@@ -1623,6 +1703,354 @@ pub(in crate::db) mod tests {
             [(third.0.id(), CameAs::Waiting, later + MINUTE, over)]
         );
         assert!(db.community_pending(&third.0.id()).unwrap());
+    }
+
+    /// 6.0e as decided on 2026-12-29, after the exploratory round found
+    /// two nodes that joined late without four replies every other node
+    /// held. A day has two counts: a hundred replies in all, and of them
+    /// ten that don't stand on a member's basis. Each reply is counted by
+    /// its own basis at its own date, so a day signed within both is
+    /// held whole whatever order it comes in.
+    ///
+    /// Jimmy has Alice's voucher from day 2. On day 3 he writes ten
+    /// replies in the morning as a vouched newcomer; Bob's node vouches
+    /// for him at noon, and he writes twelve more as a member. Kim
+    /// answers the last of the morning's, and he answers her. Four nodes
+    /// are listed the day in four orders, and asked as a pull asks: the
+    /// order it was signed in; the afternoon first, then the answers,
+    /// which wait for what they're under, then the morning backwards;
+    /// the deepest first; and all of it mixed. Each holds all 24 replies,
+    /// judged the same, with nothing left waiting.
+    #[test]
+    fn a_day_in_which_its_author_becomes_a_member_is_held_whole_in_any_order() {
+        let t = talk();
+        let (c, jimmy, kim) = (t.w.c, &t.w.jimmy, &t.w.kim);
+        let (jimmy_s, kim_s) = (declare(jimmy, &t, at(1)), declare(kim, &t, at(1)));
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        let noon = at(3) + 12 * HOUR;
+        let by_bob = voucher_at(&t.w.bob, c, jimmy, noon);
+        let morning: Vec<Said> = (1..=10)
+            .map(|n| {
+                let (text, at) = (format!("Morning {n}"), at(3) + n * MINUTE);
+                say(jimmy, &t, None, &jimmy_s, on(&[&by_alice]), &text, at)
+            })
+            .collect();
+        let member = on(&[&by_alice, &by_bob]);
+        let afternoon: Vec<Said> = (1..=12)
+            .map(|n| {
+                let (text, at) = (format!("Afternoon {n}"), noon + n * MINUTE);
+                say(jimmy, &t, None, &jimmy_s, member.clone(), &text, at)
+            })
+            .collect();
+        let hers = say(
+            kim,
+            &t,
+            Some(&morning[9]),
+            &kim_s,
+            founding(),
+            "Mine too",
+            noon + HOUR,
+        );
+        let back = say(
+            jimmy,
+            &t,
+            Some(&hers),
+            &jimmy_s,
+            member.clone(),
+            "Good",
+            noon + 2 * HOUR,
+        );
+        let now = at(4);
+
+        /// Replies as a list offers them, each with its author's
+        /// declaration.
+        type Offer<'a> = (&'a Said, &'a SignedObject);
+        fn offers<'a>(said: &'a [Said], declaration: &'a SignedObject) -> Vec<Offer<'a>> {
+            said.iter().map(|s| (s, declaration)).collect()
+        }
+        fn backwards<'a>(said: &'a [Said], declaration: &'a SignedObject) -> Vec<Offer<'a>> {
+            said.iter().rev().map(|s| (s, declaration)).collect()
+        }
+        let (hers_, back_): (Offer, Offer) = ((&hers, &kim_s), (&back, &jimmy_s));
+        let as_signed = [
+            offers(&morning, &jimmy_s),
+            offers(&afternoon, &jimmy_s),
+            vec![hers_, back_],
+        ]
+        .concat();
+        let members_first = [
+            offers(&afternoon, &jimmy_s),
+            vec![back_, hers_],
+            backwards(&morning, &jimmy_s),
+        ]
+        .concat();
+        let deepest_first = [
+            vec![back_, hers_],
+            backwards(&morning, &jimmy_s),
+            backwards(&afternoon, &jimmy_s),
+        ]
+        .concat();
+        let mixed = [
+            offers(&afternoon[..6], &jimmy_s),
+            offers(&morning[..5], &jimmy_s),
+            vec![back_],
+            backwards(&afternoon[6..], &jimmy_s),
+            vec![hers_],
+            backwards(&morning[5..], &jimmy_s),
+        ]
+        .concat();
+
+        let mut nodes = Vec::new();
+        for order in [as_signed, members_first, deepest_first, mixed] {
+            assert_eq!(order.len(), 24);
+            let (dir, db) = listening_with(&t, &[&by_alice, &by_bob], now);
+            for (said, declaration) in order {
+                let got = listed(&db, said, declaration, now);
+                assert!(got.is_some(), "passed by in a list: {:?}", said.1.text);
+            }
+            for said in &morning {
+                assert_eq!(stands(&db, said).as_deref(), Some("vouched"));
+            }
+            for said in afternoon.iter().chain([&hers, &back]) {
+                assert_eq!(stands(&db, said).as_deref(), Some("member"));
+            }
+            assert_eq!(text_of(&db, &back).as_deref(), Some("Good"));
+            assert_eq!(waiting(&db), 0);
+            assert!(!db.discussion_day_full(&c, &jimmy.public(), noon).unwrap());
+            nodes.push((dir, db));
+        }
+        let whole = sorted(&nodes[0].1, &c);
+        assert_eq!(whole.len(), 24);
+        for (_, db) in &nodes[1..] {
+            assert_eq!(sorted(db, &c), whole);
+        }
+    }
+
+    /// Becoming a member starts neither of the day's counts over (6.0e).
+    /// Jimmy writes ten replies as a vouched newcomer in the morning and
+    /// ninety as a member from noon: a hundred, held by a node that's
+    /// given the morning first and by one that's given the afternoon
+    /// first. On both, an eleventh of the morning's has no place, nor an
+    /// emoji with no basis, nor a ninety-first of the afternoon's; each
+    /// is not held and not refused, offered again it's looked at again,
+    /// and nothing waits.
+    ///
+    /// A node that holds the morning's ten and fifty of the afternoon's
+    /// still has no place for an eleventh that isn't a member's, with
+    /// forty places free, and takes the fifty-first. The next day both
+    /// counts start again.
+    #[test]
+    fn becoming_a_member_starts_neither_of_a_days_counts_over() {
+        let t = talk();
+        let (c, jimmy) = (t.w.c, &t.w.jimmy);
+        let jimmy_s = declare(jimmy, &t, at(1));
+        let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
+        let noon = at(3) + 12 * HOUR;
+        let by_bob = voucher_at(&t.w.bob, c, jimmy, noon);
+        let vouched =
+            |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_alice]), text, at);
+        let member = |text: &str, at: i64| {
+            let basis = on(&[&by_alice, &by_bob]);
+            say(jimmy, &t, None, &jimmy_s, basis, text, at)
+        };
+        let morning: Vec<Said> = (1..=10)
+            .map(|n| vouched(&format!("Morning {n}"), at(3) + n * MINUTE))
+            .collect();
+        let afternoon: Vec<Said> = (1..=90)
+            .map(|n| member(&format!("Afternoon {n}"), noon + n * MINUTE))
+            .collect();
+        let eleventh = vouched("Morning 11", at(3) + 11 * MINUTE);
+        let emoji = say(jimmy, &t, None, &jimmy_s, None, "🌱", noon + 3 * HOUR);
+        let ninety_first = member("Afternoon 91", noon + 91 * MINUTE);
+        let now = at(4) - HOUR;
+        let not_held = |db: &Db, said: &Said| {
+            for _ in 0..2 {
+                assert_eq!(
+                    hear(db, said, now).unwrap(),
+                    Received::NotHeld { why: DAY_FULL },
+                    "{:?}",
+                    said.1.text
+                );
+            }
+        };
+
+        let (_d1, first) = listening_with(&t, &[&by_alice, &by_bob], now);
+        for said in morning.iter().chain(&afternoon) {
+            assert_eq!(hear_with(&first, said, &jimmy_s, now).unwrap(), stored());
+        }
+        let (_d2, second) = listening_with(&t, &[&by_alice, &by_bob], now);
+        for said in afternoon.iter().chain(&morning) {
+            assert_eq!(hear_with(&second, said, &jimmy_s, now).unwrap(), stored());
+        }
+        for db in [&first, &second] {
+            for over in [&eleventh, &emoji, &ninety_first] {
+                not_held(db, over);
+                assert_eq!(listed(db, over, &jimmy_s, now), None);
+            }
+            assert!(db.discussion_day_full(&c, &jimmy.public(), noon).unwrap());
+            assert_eq!(discussion(db, &c).len(), 100);
+            assert_eq!(waiting(db), 0);
+        }
+        assert_eq!(sorted(&first, &c), sorted(&second, &c));
+
+        let (_d3, part) = listening_with(&t, &[&by_alice, &by_bob], now);
+        for said in morning.iter().chain(&afternoon[..50]) {
+            assert_eq!(hear_with(&part, said, &jimmy_s, now).unwrap(), stored());
+        }
+        not_held(&part, &eleventh);
+        not_held(&part, &emoji);
+        // A list's entry doesn't say what a reply stands on, and a
+        // member's still has a place: it's asked for.
+        assert!(!part.discussion_day_full(&c, &jimmy.public(), noon).unwrap());
+        assert_eq!(listed(&part, &afternoon[50], &jimmy_s, now), Some(stored()));
+        assert_eq!(discussion(&part, &c).len(), 61);
+
+        let tomorrow = at(4) + HOUR;
+        for db in [&first, &part] {
+            let said = vouched("Tomorrow", at(4) + MINUTE);
+            assert_eq!(listed(db, &said, &jimmy_s, tomorrow), Some(stored()));
+            assert_eq!(waiting(db), 0);
+        }
+    }
+
+    /// A member who lapses during a day has one day, not two (6.0e).
+    /// Alice's voucher for Jimmy runs out at noon of day 32 and Bob's
+    /// runs on: Jimmy writes ninety replies that morning as a member and
+    /// ten in the afternoon on Bob's voucher alone. A node that's given
+    /// them as signed and one given the afternoon first hold the same
+    /// hundred. An eleventh of the afternoon's has no place on either,
+    /// and nor has a ninety-first of the morning's.
+    ///
+    /// A node that subscribes on day 45, after Bob's voucher ran out as
+    /// well, reads Jimmy as lapsed since that noon. It's listed the
+    /// afternoon's ten first. The morning's ninety are still asked for,
+    /// since he was a member until after their date, and held; what a
+    /// list says he wrote after that noon is passed by without a
+    /// request.
+    #[test]
+    fn a_member_who_lapses_during_a_day_has_one_day_and_not_two() {
+        let t = talk();
+        let (c, jimmy) = (t.w.c, &t.w.jimmy);
+        let jimmy_s = declare(jimmy, &t, at(1));
+        let noon = at(32) + 12 * HOUR;
+        let by_alice = voucher_at(&t.w.alice, c, jimmy, at(2) + 12 * HOUR);
+        let by_bob = voucher(&t.w.bob, c, jimmy, &[], 10);
+        let member = |text: &str, at: i64| {
+            let basis = on(&[&by_alice, &by_bob]);
+            say(jimmy, &t, None, &jimmy_s, basis, text, at)
+        };
+        let vouched =
+            |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_bob]), text, at);
+        let morning: Vec<Said> = (1..=90)
+            .map(|n| member(&format!("Morning {n}"), at(32) + n * MINUTE))
+            .collect();
+        let afternoon: Vec<Said> = (1..=10)
+            .map(|n| vouched(&format!("Afternoon {n}"), noon + n * MINUTE))
+            .collect();
+        let eleventh = vouched("Afternoon 11", noon + 11 * MINUTE);
+        let ninety_first = member("Morning 91", at(32) + 91 * MINUTE);
+        let now = at(33);
+
+        let (_d1, first) = listening_with(&t, &[&by_alice, &by_bob], now);
+        for said in morning.iter().chain(&afternoon) {
+            assert_eq!(listed(&first, said, &jimmy_s, now), Some(stored()));
+        }
+        let (_d2, second) = listening_with(&t, &[&by_alice, &by_bob], now);
+        for said in afternoon.iter().chain(&morning) {
+            assert_eq!(listed(&second, said, &jimmy_s, now), Some(stored()));
+        }
+        for db in [&first, &second] {
+            for said in &morning {
+                assert_eq!(stands(db, said).as_deref(), Some("member"));
+            }
+            for said in &afternoon {
+                assert_eq!(stands(db, said).as_deref(), Some("vouched"));
+            }
+            for over in [&eleventh, &ninety_first] {
+                assert_eq!(
+                    hear(db, over, now).unwrap(),
+                    Received::NotHeld { why: DAY_FULL }
+                );
+                assert_eq!(listed(db, over, &jimmy_s, now), None);
+            }
+            assert_eq!(waiting(db), 0);
+        }
+        assert_eq!(sorted(&first, &c), sorted(&second, &c));
+
+        let later = at(45);
+        let (_d3, late) = listening_with(&t, &[&by_alice, &by_bob], later);
+        let status = late.community_standing(&c, &jimmy.public()).unwrap().status;
+        assert_eq!(status, Status::Lapsed { at: noon });
+        for said in &afternoon {
+            assert_eq!(listed(&late, said, &jimmy_s, later), Some(stored()));
+        }
+        // Ten that aren't a member's are here, and nothing of a
+        // member's: what he signed after that noon has no place, and a
+        // list that says so costs no request. The morning's is asked for.
+        assert!(
+            late.discussion_day_full(&c, &jimmy.public(), noon + HOUR)
+                .unwrap()
+        );
+        assert_eq!(listed(&late, &eleventh, &jimmy_s, later), None);
+        assert!(
+            !late
+                .discussion_day_full(&c, &jimmy.public(), noon - HOUR)
+                .unwrap()
+        );
+        for said in morning.iter().rev() {
+            assert_eq!(listed(&late, said, &jimmy_s, later), Some(stored()));
+        }
+        assert_eq!(sorted(&late, &c), sorted(&first, &c));
+        assert_eq!(waiting(&late), 0);
+    }
+
+    /// The limits still stop a flood, and before it costs a request
+    /// (6.0e, 6.0f). Mallory, who is nobody in Gardeners, signs forty
+    /// emoji replies in a day. A node holds ten. The rest are passed by
+    /// in a list without being asked for, and one sent all the same is
+    /// not held. A member's day stops at a hundred the same way. Neither
+    /// takes a place from the other, or from the next day.
+    #[test]
+    fn a_flood_is_held_to_the_days_counts_and_passed_by_in_lists() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, mallory, kim) = (t.w.c, &t.w.mallory, &t.w.kim);
+        let (mallory_s, kim_s) = (declare(mallory, &t, at(1)), declare(kim, &t, at(1)));
+        let now = at(3) + 12 * HOUR;
+        db.refresh_standing(&c, now).unwrap();
+        let flood: Vec<Said> = (1..=40)
+            .map(|n| {
+                let text = "🌱".repeat(1 + n % 7);
+                say(mallory, &t, None, &mallory_s, None, &text, at(3) + n as i64)
+            })
+            .collect();
+        for said in &flood[..10] {
+            assert_eq!(listed(&db, said, &mallory_s, now), Some(stored()));
+        }
+        for said in &flood[10..] {
+            assert_eq!(listed(&db, said, &mallory_s, now), None);
+            assert_eq!(
+                hear(&db, said, now).unwrap(),
+                Received::NotHeld { why: DAY_FULL }
+            );
+        }
+        let word = |n: i64| {
+            let (text, at) = (format!("Row {n}"), at(3) + n);
+            say(kim, &t, None, &kim_s, founding(), &text, at)
+        };
+        for n in 1..=100 {
+            assert_eq!(listed(&db, &word(n), &kim_s, now), Some(stored()));
+        }
+        assert_eq!(listed(&db, &word(101), &kim_s, now), None);
+        assert_eq!(
+            hear(&db, &word(101), now).unwrap(),
+            Received::NotHeld { why: DAY_FULL }
+        );
+        assert_eq!(discussion(&db, &c).len(), 110);
+        assert_eq!(waiting(&db), 0);
+        // The day before is its own.
+        let before = say(mallory, &t, None, &mallory_s, None, "🌱", at(2) + HOUR);
+        assert_eq!(listed(&db, &before, &mallory_s, now), Some(stored()));
     }
 
     /// A reply is held under the reply it answers (6.0c): it waits for
