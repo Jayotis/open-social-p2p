@@ -86,6 +86,19 @@ enum Command {
         #[arg(long)]
         control: PathBuf,
     },
+    /// What a round costs one node by its phases, on a copy of the home a
+    /// run left: a measurement beside a run. The node is started alone,
+    /// with the clock at `--at-ms`, and runs `--rounds` rounds.
+    Phases {
+        /// A copy of the node's home: the node writes to it.
+        #[arg(long)]
+        home: PathBuf,
+        /// The test time the home was left at, in Unix milliseconds.
+        #[arg(long)]
+        at_ms: i64,
+        #[arg(long, default_value_t = 20)]
+        rounds: usize,
+    },
     /// The report again, from the files a run under `--dir` wrote: printed,
     /// and written there as `report.md` and `marks.json`.
     Report {
@@ -175,6 +188,11 @@ async fn main() -> Result<()> {
             std::fs::write(run.join("compared.md"), &compared)?;
             compared
         }
+        Command::Phases {
+            home,
+            at_ms,
+            rounds,
+        } => world::round_phases(&home, at_ms, rounds).await?,
         Command::Report { dir, search_homes } => {
             marks::report_with(&dir, Options { search_homes })?
         }

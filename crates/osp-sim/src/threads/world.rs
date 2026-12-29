@@ -2410,6 +2410,126 @@ pub async fn run_copy(
     Ok(report)
 }
 
+/// What a round costs one node, by its phases, on the home a run left:
+/// a measurement beside a run, not a part of one. `home` is a **copy** of
+/// the node's home, since a node started there writes to it. The clock is
+/// put at `at_ms`, the test time the home was left at, and moves a round
+/// on for each round. No other node is on the network, so the node's
+/// pulls find nobody: what is told is the work a round does on what the
+/// node itself holds, which is the part that grew with the talk held in
+/// the exploratory round. The first round after the start isn't counted.
+pub async fn round_phases(home: &Path, at_ms: i64, rounds: usize) -> Result<String> {
+    use std::fmt::Write as _;
+    osp_proto::clock::reset();
+    osp_node::community::set_network_wait(NETWORK_WAIT);
+    clock_to(at_ms);
+    let net = SimNet::new(1);
+    let sim = SimSettings {
+        community_disk_floor: 0,
+        own_community_rounds: false,
+        ..SimSettings::default()
+    };
+    let name = home
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let peer = Peer::open(home.to_path_buf(), &net, &name, sim)
+        .await
+        .with_context(|| format!("starting a node at {}", home.display()))?;
+    let _ = peer.node.pull_communities().await;
+    let before = peer.node.community_diag().phases;
+    let began = Instant::now();
+    for round in 1..=rounds {
+        clock_to(at_ms + round as i64 * ROUND_MS);
+        let _ = peer.node.pull_communities().await;
+    }
+    let wall = began.elapsed();
+    let after = peer.node.community_diag().phases;
+    // The same rounds again with SQLite counting each statement: apart
+    // from the timed ones, since the counting itself costs time.
+    peer.node.count_statements(true)?;
+    for round in 1..=rounds {
+        clock_to(at_ms + (rounds + round) as i64 * ROUND_MS);
+        let _ = peer.node.pull_communities().await;
+    }
+    let mut statements: Vec<_> = peer.node.take_statements().into_iter().collect();
+    peer.node.count_statements(false)?;
+    statements.sort_by_key(|(_, cost)| std::cmp::Reverse(cost.micros));
+    peer.shutdown().await?;
+    osp_proto::clock::reset();
+    let mut out = format!(
+        "{name}: {rounds} rounds alone, {:.1} s\n\n| Phase | Times | Mean, ms | Longest, ms |\n| --- | --- | --- | --- |\n",
+        wall.as_secs_f64()
+    );
+    let phases = [
+        (
+            "Expire: waiting records and files let go",
+            before.expire,
+            after.expire,
+        ),
+        ("Fit the room", before.fit_room, after.fit_room),
+        (
+            "Forget quiet peers, authors with no post",
+            before.forget_quiet,
+            after.forget_quiet,
+        ),
+        (
+            "Pull from peers (nobody answers here)",
+            before.pull_places,
+            after.pull_places,
+        ),
+        (
+            "Survey of copies",
+            before.survey_copies,
+            after.survey_copies,
+        ),
+        (
+            "Standing: walks, standing, rejoining",
+            before.standing,
+            after.standing,
+        ),
+        (
+            "Owner: vouches, withdrawals, the budget",
+            before.owner,
+            after.owner,
+        ),
+        ("Fetch files", before.fetch_files, after.fetch_files),
+        ("Releases", before.releases, after.releases),
+        ("The whole round", before.round, after.round),
+    ];
+    for (what, before, after) in phases {
+        let times = after.count - before.count;
+        let mean = (after.micros - before.micros) as f64 / times.max(1) as f64 / 1000.0;
+        writeln!(
+            out,
+            "| {what} | {times} | {mean:.1} | {:.1} |",
+            after.max_micros as f64 / 1000.0
+        )?;
+    }
+    let all: u64 = statements.iter().map(|(_, cost)| cost.micros).sum();
+    write!(
+        out,
+        "\nThe statements that took the most of SQLite's time, over {rounds} more rounds ({:.1} ms a round in all {} statements):\n\n| Statement | Runs a round | Mean, ms a round | Engine steps a round | Rows read without an index, a round |\n| --- | --- | --- | --- | --- |\n",
+        all as f64 / rounds.max(1) as f64 / 1000.0,
+        statements.len()
+    )?;
+    let per = rounds.max(1) as f64;
+    for (sql, cost) in statements.iter().take(8) {
+        let text: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text: String = text.chars().take(150).collect();
+        writeln!(
+            out,
+            "| `{}` | {:.1} | {:.2} | {:.0} | {:.0} |",
+            text.replace('|', "\\|"),
+            cost.runs as f64 / per,
+            cost.micros as f64 / per / 1000.0,
+            cost.steps as f64 / per,
+            cost.scanned as f64 / per
+        )?;
+    }
+    Ok(out)
+}
+
 impl World {
     /// What a copy changes, as it starts.
     async fn change(&mut self, rng: &mut Rng, change: Change) -> Result<()> {
