@@ -14,7 +14,8 @@ in Markdown. Asked for by the maintainer for stage 6.5's exploratory round
 6. asks for records the harness's register doesn't hold;
 7. what a node's round costs as the days go by;
 8. the replies a node's log leaves waiting, looked up in its database;
-9. the posts the judge says stopped being shown, with their receipts.
+9. the posts the judge says stopped being shown, with their receipts;
+10. who holds the files of placed posts at the run's end.
 
 Nothing here is a mark: `osp-threads report` judges. Two sources are kept
 apart throughout. "Pulls" is a node's own event log: what it asked a peer
@@ -1159,11 +1160,85 @@ def stopped_showing(run):
     )
 
 
+def files_at_the_end(run, kept_from):
+    """Who holds the files of placed posts when the run ends, by when they were posted."""
+    import sqlite3
+
+    print("## 10. Copies of placed posts' files at the run's end")
+    print()
+    print(
+        "From the harness's log of what was written, placed, withdrawn and deleted, and each node's own table of the "
+        "files it holds, read from its database at the run's end. A file of a post that was never placed, or was "
+        "deleted or withdrawn, is left out: nodes aren't to keep those."
+    )
+    print()
+    files, placed, gone = {}, set(), set()
+    sources = [os.path.join(run.d, "harness.jsonl")]
+    if kept_from:
+        sources.insert(0, os.path.join(kept_from, "harness.jsonl"))
+    for i, path in enumerate(sources):
+        for line in lines(path):
+            kind, v = next(iter(line.items()))
+            if not isinstance(v, dict):
+                continue
+            # The world copied goes on after the copy's day: only what came before it counts.
+            if kept_from and i == 0 and v.get("at_ms", 0) >= run.from_ms:
+                continue
+            if kind == "wrote" and v.get("file_bytes", 0) > 0:
+                for b in v.get("blobs", ()):
+                    files[b] = (v["at_ms"], v["post"], run.by_name.get(v["node"], {}).get("community"))
+            elif kind == "signed":
+                placed.add(v["post"])
+            elif kind in ("deleted_post", "withdrew"):
+                gone.add(v["post"])
+    rows = []
+    for community in run.communities:
+        names = [n["name"] for n in run.subscribers if n["community"] == community and n["name"] not in run.left]
+        holders = collections.Counter()
+        there = 0
+        for name in names:
+            home = os.path.join(run.d, "homes", name.lower(), "osp.db")
+            if not os.path.exists(home):
+                continue
+            there += 1
+            db = sqlite3.connect(f"file:{home}?mode=ro&immutable=1", uri=True)
+            for (blob,) in db.execute("SELECT blob FROM community_use WHERE fetched_ms IS NOT NULL"):
+                holders[blob] += 1
+        spans = collections.defaultdict(list)
+        for blob, (at, post, c) in files.items():
+            if c == community and post in placed and post not in gone:
+                spans[(at - run.t0) // DAY // 5 * 5].append(holders[blob])
+        for day in sorted(spans):
+            h = spans[day]
+            rows.append(
+                [
+                    community,
+                    f"{day} to {day + 4}",
+                    there,
+                    len(h),
+                    sum(1 for x in h if x == 0),
+                    sum(1 for x in h if 0 < x < 3),
+                    sum(1 for x in h if x >= 3),
+                    mid(h),
+                    min(h),
+                ]
+            )
+    if not rows:
+        print("No placed post had a file.")
+        print()
+        return
+    table(
+        ["Community", "Posted, days", "Nodes there at the end", "Files", "Held by no node", "By 1 or 2", "By 3 or more", "Holders: median", "Least"],
+        rows,
+    )
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)
     run = Run(sys.argv[1])
+    kept_from = sys.argv[sys.argv.index("--kept-from") + 1] if "--kept-from" in sys.argv else None
     subs = collections.Counter(n["community"] for n in run.subscribers)
     print(f"# Beyond the report: {os.path.basename(os.path.normpath(sys.argv[1]))}")
     print()
@@ -1181,6 +1256,7 @@ def main():
     round_cost(run)
     left_waiting(run)
     stopped_showing(run)
+    files_at_the_end(run, kept_from)
 
 
 if __name__ == "__main__":
