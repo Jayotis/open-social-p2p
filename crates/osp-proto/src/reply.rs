@@ -303,8 +303,7 @@ impl DayHeld {
     /// depend on the order the held replies came in, so an author who
     /// signs within both has every reply taken by every node.
     pub fn has_place(self, standing: Standing) -> bool {
-        self.all < REPLIES_A_DAY
-            && (standing.member() || self.newcomers < NEWCOMER_REPLIES_A_DAY)
+        self.all < REPLIES_A_DAY && (standing.member() || self.newcomers < NEWCOMER_REPLIES_A_DAY)
     }
 
     /// Whether the day has no place left for a reply, whatever it stands
