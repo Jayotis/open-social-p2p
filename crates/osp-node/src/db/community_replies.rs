@@ -1501,6 +1501,130 @@ pub(in crate::db) mod tests {
         assert_eq!(discussion(&db, &c).len(), 10 + 1 + 1 + 2 + 100);
     }
 
+    /// What becomes of a reply a round looks at again is in the node's
+    /// log, as what becomes of one a new record wakes is (found by the
+    /// exploratory round of stage 6.5: the judge of "a reply offered is a
+    /// reply taken" reads the log, and a joining node's said "waiting"
+    /// of 1,787 replies and nothing after).
+    ///
+    /// The node shows the thread and holds Alice's voucher for Jimmy,
+    /// not walked yet. Two replies of his come and wait for its verdict,
+    /// and nine emoji of his day are stored as they come. The round has
+    /// nothing to look at until the walk decides; then it stores one
+    /// reply, and the other is the day's eleventh, not held.
+    ///
+    /// Two days on a third reply of his comes, naming Bob's voucher too,
+    /// which isn't walked yet. The placement was never confirmed here and
+    /// its 72 hours run out. The walk decides, the round looks, and the
+    /// reply waits on, for its thread: logged as still waiting, with when
+    /// it first came.
+    #[test]
+    fn a_round_logs_what_becomes_of_each_reply_it_looks_at_again() {
+        use crate::standing_events::{CameAs, StandingEvent};
+        use osp_proto::standing::{MembershipVoucher, POLICY};
+        let t = talk();
+        let (_dir, db) = node(&t.w);
+        db.standing_log().set(true);
+        let (c, jimmy) = (t.w.c, &t.w.jimmy);
+        let declared = declare(jimmy, &t, at(1));
+        let vouch = |by: &SecretKey, at: i64| {
+            let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+                subject: jimmy.public(),
+                renews: None,
+                issuer_basis: IssuerBasis::Founding,
+                policy: POLICY,
+            });
+            sign_at(by, Some(c), body, at)
+        };
+        let by_alice = vouch(&t.w.alice, at(1));
+        let day = at(1) + 2 * HOUR;
+        let first = say(jimmy, &t, None, &declared, on(&[&by_alice]), "One", day);
+        let second = say(jimmy, &t, None, &declared, on(&[&by_alice]), "Two", day + 1);
+        let retried = |db: &Db| -> Vec<(ObjectId, CameAs, i64, i64)> {
+            db.standing_log()
+                .take()
+                .into_iter()
+                .filter_map(|l| match l.event {
+                    StandingEvent::Retried {
+                        id,
+                        from,
+                        arrived_ms,
+                        came_as,
+                        at_ms,
+                        ..
+                    } => {
+                        assert_eq!(from, peer());
+                        Some((id, came_as, arrived_ms, at_ms))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // The thread is shown and the voucher is here, not walked: both
+        // replies wait for its verdict, and his emoji are stored.
+        let came = day + MINUTE;
+        take_placed(&db, &t.placed, &t.post, came).unwrap();
+        take(&db, &by_alice, came).unwrap();
+        hear_with(&db, &first, &declared, came).unwrap();
+        hear(&db, &second, came + 1).unwrap();
+        for said in [&first, &second] {
+            assert!(db.community_pending(&said.0.id()).unwrap());
+        }
+        for n in 1..=9 {
+            let emoji = say(jimmy, &t, None, &declared, None, &"🌱".repeat(n), day + 2);
+            assert_eq!(hear(&db, &emoji, came).unwrap(), stored());
+        }
+        assert_eq!(retry(&db, &c, came), 0);
+        assert_eq!(retried(&db), [], "nothing to look at yet");
+
+        // The walk decides. The round looks at both: one is stored, the
+        // day's tenth; the other is its eleventh.
+        db.walk_vouchers(&c, WALK, came).unwrap();
+        let looked = came + 3 * MINUTE;
+        assert_eq!(retry(&db, &c, looked), 1);
+        let mut lines = retried(&db);
+        lines.sort_by_key(|(_, came_as, ..)| !matches!(came_as, CameAs::Stored { .. }));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (kept, not_held) = (&lines[0], &lines[1]);
+        assert_eq!((&kept.1, kept.3), (&CameAs::Stored { woke: 0 }, looked));
+        assert_eq!((&not_held.1, not_held.3), (&CameAs::NotHeld, looked));
+        let whose = |id: &ObjectId| {
+            [(&first, came), (&second, came + 1)]
+                .into_iter()
+                .find(|(said, _)| said.0.id() == *id)
+                .map(|(_, arrived)| arrived)
+        };
+        assert_eq!(whose(&kept.0), Some(kept.2));
+        assert_eq!(whose(&not_held.0), Some(not_held.2));
+        assert_ne!(kept.0, not_held.0);
+        assert_eq!(waiting(&db), 0);
+
+        // Two days on: a third names Bob's voucher too, here and not
+        // walked. It waits for that verdict.
+        let by_bob = vouch(&t.w.bob, at(3));
+        let later = at(3) + 2 * HOUR;
+        let both = on(&[&by_alice, &by_bob]);
+        let third = say(jimmy, &t, None, &declared, both, "Three", later);
+        take(&db, &by_bob, later).unwrap();
+        hear(&db, &third, later + MINUTE).unwrap();
+        assert!(db.community_pending(&third.0.id()).unwrap());
+        assert_eq!(retried(&db), []);
+
+        // The placement's 72 hours run out, unconfirmed: the thread isn't
+        // shown. The walk decides, the round looks, and the reply waits
+        // on: a line that says so, and it is still in the table.
+        let over = at(4) + MINUTE;
+        assert_eq!(db.placements_round(&c, over).unwrap().unshown, 1);
+        db.walk_vouchers(&c, WALK, over).unwrap();
+        assert_eq!(retry(&db, &c, over), 0);
+        assert_eq!(
+            retried(&db),
+            [(third.0.id(), CameAs::Waiting, later + MINUTE, over)]
+        );
+        assert!(db.community_pending(&third.0.id()).unwrap());
+    }
+
     /// A reply is held under the reply it answers (6.0c): it waits for
     /// one that isn't here, and is refused under one dated after it, one
     /// of another thread, or a record that isn't a reply. A reply to a

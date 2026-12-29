@@ -72,6 +72,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("delivery_confirmed", Verdict::Met),
     ("says_confirmed", Verdict::Met),
     ("stays_shown", Verdict::Met),
+    ("unconfirmed_ends", Verdict::NotJudged),
     ("resigned_writer", Verdict::Met),
     ("offered_is_taken", Verdict::Met),
     ("visitors_hold_nothing", Verdict::Met),
@@ -643,6 +644,87 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             })
         })
     };
+    // A post Kim's node showed before its last day and has a line for on
+    // it: on every line the node never held a receipt for it and shows it
+    // by a placement dated `hours` before the last line, which says
+    // `state` of it.
+    let unconfirmed = |dir: &Path, state: &'static str, hours: i64| {
+        change_lines(dir, KIM, |days| {
+            let last = days.len() - 1;
+            let at_ms = days[last]["at_ms"].as_i64().unwrap();
+            let mut early: Vec<Value> = Vec::new();
+            let mut post = None;
+            for (d, t) in threads(days) {
+                if d < last {
+                    if t["state"] == "shown" {
+                        early.push(t["post"].clone());
+                    }
+                } else if t["state"] == "shown" && early.contains(&t["post"]) {
+                    post = Some(t["post"].clone());
+                    break;
+                }
+            }
+            let Some(post) = post else {
+                return false;
+            };
+            for (d, t) in threads(days).filter(|(_, t)| t["post"] == post) {
+                t["receipts"] = json!([]);
+                let ended = d == last && state != "shown";
+                for p in t["placements"].as_array_mut().unwrap() {
+                    p["confirmed"] = json!(false);
+                    p["shown"] = json!(!ended);
+                    p["receipts"] = json!(0);
+                    p["published_ms"] = json!(at_ms - hours * 3_600_000);
+                }
+                if d == last {
+                    t["state"] = json!(state);
+                }
+            }
+            true
+        })
+    };
+    // A member's reply that Bob's node stored as it came, early enough
+    // to be judged: it comes and waits instead, and the next line of a
+    // round's own becomes a round's second look at it, three minutes
+    // later, with `came_as` as what became of it.
+    let retried = |dir: &Path, came_as: Value| {
+        let records = lines(&dir.join("records.jsonl"));
+        let founding: Vec<Value> = nodes(dir)
+            .into_iter()
+            .filter(|n| n["role"] != "newcomer" && n["role"] != "visitor")
+            .map(|n| n["identity"].clone())
+            .collect();
+        change_lines(dir, "nodes/film-bob/events.jsonl", |events| {
+            let end = events.last().unwrap()["event"]["Stopped"]["at_ms"]
+                .as_i64()
+                .unwrap();
+            let Some(at) = events.iter().position(|e| {
+                let came = &e["event"]["Came"];
+                came["kind"] == "reply"
+                    && came["came_as"].get("Stored").is_some()
+                    && founding.contains(&came["author"])
+                    && came["at_ms"].as_i64().unwrap() < end - 6 * 3_600_000
+                    && records.iter().any(|r| r["id"] == came["id"])
+            }) else {
+                return false;
+            };
+            let Some(round) = events[at..]
+                .iter()
+                .position(|e| e["event"].get("Walked").is_some())
+            else {
+                return false;
+            };
+            events[at]["event"]["Came"]["came_as"] = json!("Waiting");
+            let came = events[at]["event"]["Came"].clone();
+            let came_at = came["at_ms"].as_i64().unwrap();
+            events[at + round]["event"] = json!({ "Retried": {
+                "id": came["id"], "community": came["community"], "kind": came["kind"],
+                "author": came["author"], "from": came["peer"], "arrived_ms": came_at,
+                "came_as": came_as, "at_ms": came_at + 180_000,
+            }});
+            true
+        })
+    };
     vec![
         (
             "a deleted reply's words shown",
@@ -718,8 +800,10 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             }),
         ),
         (
+            // It goes on showing the post past its 72 hours, which a node
+            // that never held two receipts for it may not.
             "one node doesn't call a placement confirmed that others with its receipts do",
-            &["agreement_placements", "says_confirmed"],
+            &["agreement_placements", "says_confirmed", "unconfirmed_ends"],
             Box::new(|dir| {
                 change_lines(dir, KIM, |days| {
                     // The first thread it ever called confirmed, on every
@@ -929,7 +1013,14 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
                     let mut early: Vec<Value> = Vec::new();
                     for (d, t) in threads(days) {
                         if d < last {
-                            if t["state"] == "shown" {
+                            // Confirmed there: one never confirmed may
+                            // stop being shown, at its 72 hours.
+                            let confirmed = t["placements"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|p| p["confirmed"] == true);
+                            if t["state"] == "shown" && confirmed {
                                 early.push(t["post"].clone());
                             }
                         } else if t["state"] == "shown" && early.contains(&t["post"]) {
@@ -940,6 +1031,24 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
                     false
                 })
             }),
+        ),
+        (
+            // The node's log has its two receipts all the same, so it also
+            // never says what it should: in each of these three.
+            "a post never confirmed on a node stops being shown a day after its placement",
+            &["unconfirmed_ends", "says_confirmed"],
+            Box::new(move |dir| unconfirmed(dir, "not_shown", 24)),
+        ),
+        (
+            // The rule (ADR 0049, 6.1): judged, and it holds.
+            "a post never confirmed on a node stops being shown after its 72 hours",
+            &["+unconfirmed_ends", "says_confirmed"],
+            Box::new(move |dir| unconfirmed(dir, "not_shown", 73)),
+        ),
+        (
+            "a post never confirmed on a node is still shown 80 hours after its placement",
+            &["unconfirmed_ends", "says_confirmed"],
+            Box::new(move |dir| unconfirmed(dir, "shown", 80)),
         ),
         (
             "a reply in words with no basis",
@@ -975,6 +1084,19 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
                     })
                 })
             }),
+        ),
+        (
+            // A retry that waits on is a reply that waits: what became
+            // of it is still owed, and nothing says.
+            "a reply a round looked at again and left waiting, to the run's end",
+            &["offered_is_taken", "delivery_member_reply"],
+            Box::new(move |dir| retried(dir, json!("Waiting"))),
+        ),
+        (
+            // No mark misses: the round's line says what became of it.
+            "a reply that waited and a round stored",
+            &[],
+            Box::new(move |dir| retried(dir, json!({ "Stored": { "woke": 0 } }))),
         ),
         (
             "a reply asked for that never came",
