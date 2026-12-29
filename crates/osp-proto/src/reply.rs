@@ -48,10 +48,10 @@ pub const MAX_TEXT_BYTES: usize = MAX_REPLY_BYTES;
 /// The salt hashed with a reply's text, in bytes.
 pub const SALT_BYTES: usize = 16;
 /// Replies a node holds from one author in one community for one UTC day
-/// of their signed dates, when the reply's basis shows a recognized
-/// member (provisional).
-pub const MEMBER_REPLIES_A_DAY: usize = 100;
-/// The same for anyone else, emoji and text together (provisional).
+/// of their signed dates, whatever they stand on (provisional).
+pub const REPLIES_A_DAY: usize = 100;
+/// Of those, the most that stand on less than a recognized member's
+/// basis, emoji and text together (provisional).
 pub const NEWCOMER_REPLIES_A_DAY: usize = 10;
 /// A node doesn't take a reply dated further ahead of its clock than
 /// this, so nobody spends tomorrow's allowance today.
@@ -258,15 +258,6 @@ pub enum Standing {
 }
 
 impl Standing {
-    /// Most replies a node holds from one author for one day, by what the
-    /// reply stands on.
-    pub fn a_day(self) -> usize {
-        match self {
-            Standing::Member => MEMBER_REPLIES_A_DAY,
-            Standing::Newcomer | Standing::Vouched => NEWCOMER_REPLIES_A_DAY,
-        }
-    }
-
     /// Whether the reply is a member's: counted in the members' part of
     /// discussion's room, and work to carry (6.0d, 6.0i).
     pub fn member(self) -> bool {
@@ -289,6 +280,43 @@ impl Standing {
             "member" => Some(Standing::Member),
             _ => None,
         }
+    }
+}
+
+/// What a node holds of one author's replies in one community for one UTC
+/// day of their signed dates, deleted ones among them (6.0e, as decided
+/// on 2026-12-29). Two counters, and neither starts over when the author
+/// becomes a recognized member during the day: each reply is counted by
+/// what it stands on itself, its own basis at its own signed date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DayHeld {
+    /// All of them.
+    pub all: usize,
+    /// Those that don't stand on a recognized member's basis.
+    pub newcomers: usize,
+}
+
+impl DayHeld {
+    /// Whether the day has a place for one more reply standing on
+    /// `standing`: [`REPLIES_A_DAY`] in all, and of them
+    /// [`NEWCOMER_REPLIES_A_DAY`] that aren't a member's. It doesn't
+    /// depend on the order the held replies came in, so an author who
+    /// signs within both has every reply taken by every node.
+    pub fn has_place(self, standing: Standing) -> bool {
+        self.all < REPLIES_A_DAY
+            && (standing.member() || self.newcomers < NEWCOMER_REPLIES_A_DAY)
+    }
+
+    /// Whether the day has no place left for a reply, whatever it stands
+    /// on.
+    pub fn full(self) -> bool {
+        self.all >= REPLIES_A_DAY
+    }
+
+    /// Whether the day has a place left for a member's reply and for no
+    /// other.
+    pub fn members_only(self) -> bool {
+        !self.full() && self.newcomers >= NEWCOMER_REPLIES_A_DAY
     }
 }
 
@@ -604,5 +632,117 @@ mod tests {
         let mut another = r.clone();
         another.id = id(3);
         assert!(!under.sits_under(&another));
+    }
+
+    /// 6.0e as decided on 2026-12-29: a hundred replies a day in all, at
+    /// most ten of them not a member's, each counted by what it stands on
+    /// itself. A day signed within both is taken whole in every order,
+    /// becoming a member starts neither count over, and a day signed past
+    /// either is never held past it.
+    #[test]
+    fn a_days_two_counts_dont_depend_on_the_order_of_arrival() {
+        use Standing::{Member, Newcomer, Vouched};
+
+        /// What a node holds of `replies` offered in that order.
+        fn taken(replies: &[Standing]) -> (DayHeld, usize) {
+            let (mut held, mut not_held) = (DayHeld::default(), 0);
+            for standing in replies {
+                if held.has_place(*standing) {
+                    held.all += 1;
+                    held.newcomers += usize::from(!standing.member());
+                } else {
+                    not_held += 1;
+                }
+            }
+            (held, not_held)
+        }
+        /// The same replies in a few other orders: reversed, members
+        /// first, members last, and dealt alternately from both ends.
+        fn orders(day: &[Standing]) -> Vec<Vec<Standing>> {
+            let reversed: Vec<Standing> = day.iter().rev().copied().collect();
+            let mut members_first = day.to_vec();
+            members_first.sort_by_key(|s| !s.member());
+            let mut members_last = day.to_vec();
+            members_last.sort_by_key(|s| s.member());
+            let mut dealt = Vec::new();
+            let (mut front, mut back) = (0, day.len());
+            while front < back {
+                dealt.push(day[front]);
+                front += 1;
+                if front < back {
+                    back -= 1;
+                    dealt.push(day[back]);
+                }
+            }
+            vec![day.to_vec(), reversed, members_first, members_last, dealt]
+        }
+        let day = |parts: &[(Standing, usize)]| -> Vec<Standing> {
+            parts
+                .iter()
+                .flat_map(|(standing, n)| std::iter::repeat_n(*standing, *n))
+                .collect()
+        };
+
+        // Pam's day 3 of the exploratory round: five as a vouched
+        // newcomer, then a member, and nine more.
+        // Vouched in the morning, a member from noon: ten and ninety.
+        // A member who lapses during the day: ninety-five, then five.
+        // Emoji, then a voucher, then two: three, seven, ninety.
+        let within = [
+            day(&[(Vouched, 5), (Member, 9)]),
+            day(&[(Vouched, 10), (Member, 90)]),
+            day(&[(Member, 95), (Vouched, 5)]),
+            day(&[(Newcomer, 3), (Vouched, 7), (Member, 90)]),
+            day(&[(Member, 100)]),
+            day(&[(Newcomer, 10)]),
+        ];
+        for signed in &within {
+            for order in orders(signed) {
+                let (held, not_held) = taken(&order);
+                assert_eq!((held.all, not_held), (signed.len(), 0), "{order:?}");
+            }
+        }
+
+        // Becoming a member starts neither count over: the eleventh that
+        // isn't a member's has no place whenever it comes, and neither
+        // has the hundred-and-first of any kind.
+        let ten = DayHeld {
+            all: 10,
+            newcomers: 10,
+        };
+        assert!(!ten.has_place(Vouched) && !ten.has_place(Newcomer));
+        assert!(ten.has_place(Member) && ten.members_only() && !ten.full());
+        let with_members = DayHeld {
+            all: 60,
+            newcomers: 10,
+        };
+        assert!(!with_members.has_place(Vouched) && with_members.has_place(Member));
+        let hundred = DayHeld {
+            all: 100,
+            newcomers: 4,
+        };
+        assert!(!hundred.has_place(Member) && !hundred.has_place(Newcomer));
+        assert!(hundred.full() && !hundred.members_only());
+        let members = DayHeld {
+            all: 99,
+            newcomers: 0,
+        };
+        assert!(members.has_place(Vouched) && members.has_place(Member));
+        assert!(!members.members_only());
+
+        // A day signed past the limits is never held past them, in any
+        // order: Mallory's thousand, and a member's surplus of both kinds.
+        let past = [
+            day(&[(Newcomer, 1000)]),
+            day(&[(Vouched, 12), (Member, 95)]),
+            day(&[(Member, 150), (Newcomer, 30)]),
+        ];
+        for signed in &past {
+            for order in orders(signed) {
+                let (held, _) = taken(&order);
+                assert!(held.all <= REPLIES_A_DAY, "{held:?}");
+                assert!(held.newcomers <= NEWCOMER_REPLIES_A_DAY, "{held:?}");
+            }
+        }
     }
 }

@@ -181,9 +181,9 @@ Signing limits don't stop Mallory: her node isn't honest. So **every receiving n
 
 - **An emoji reply is at most 128 bytes** (provisional) of emoji and ordinary spacing, and nothing else ([6.2](#62-replies) says how that's checked). Anyone with a declaration may send one.
 - **A text reply is at most 4,000 bytes,** as an ordinary reply's (ADR 0028). Text only (Doc 42). Its basis must show that a recognized member's node has vouched for its author's (6.2).
-- **Per author, per community, per UTC day by the reply's signed date:** 100 replies from a recognized member, 10 from anyone else, emoji and text together (provisional). The first to arrive are taken. An honest node signs within the same limits, so for an honest author every node holds the same replies. Only a dishonest author's surplus differs from node to node, and replies to the surplus live only where it does.
+- **Per author, per community, per UTC day by the reply's signed date:** 100 replies in all, and of them at most 10 that don't stand on a recognized member's basis, emoji and text together (provisional). Each reply is counted by what it stands on itself, and becoming a member during the day starts neither count over ([decided on 2026-12-29](#a-days-two-counts-2026-12-29); as first written this was "100 from a recognized member, 10 from anyone else", which made what a node held depend on the order of arrival). Within the counts the first to arrive are taken. An honest node signs within the same limits, so for an honest author every node holds the same replies. Only a dishonest author's surplus differs from node to node, and replies to the surplus live only where it does.
 - **A reply dated more than 10 minutes ahead of the node's clock isn't taken,** so nobody spends tomorrow's allowance today. A reply dated at or before the horizon isn't taken unless it's context or its thread was opened.
-- **Which limit applies is read from the reply itself:** its basis, checked at its signed date. It's the same on every node that holds the same records.
+- **Which count a reply is in is read from the reply itself:** its basis, checked at its signed date. It's the same on every node that holds the same records.
 - **Deletes aren't counted.** A delete is taken only with the record it deletes (6.0g), so there's never more of them than replies.
 
 **The work discussion asks of a node is bounded on the whole node and in each community.** These are limits the code has today, applied to discussion's requests. All are provisional.
@@ -926,8 +926,8 @@ Found while writing the test above, reproduced before the code changed, and corr
 - **A reply to a thread the node doesn't show waits,** as for evidence, and is passed after 20 minutes. A placement that arrives meanwhile lets it in at the next round.
 - **A reply with no text beside it, and no delete of it known, is refused** before it can wait: nothing would ever complete it.
 - **Deleted replies still count toward their author's day.** A reply and its delete took one of the day's places; otherwise ten a day is as many as someone cares to delete.
-- **The owner's node holds her to the limits it enforces on others:** ten or a hundred a day by what it holds, dated no earlier than the reply she answers, in a thread the node shows.
-- **A list's entry passes a reply by when its author's day is full here,** by the replies the node holds, never by what lists say: a hundred if the author is a recognized member here now or a held reply of that day stood on a member's basis, ten otherwise. A lying entry gets what leaving the reply out would.
+- **The owner's node holds her to the limits it enforces on others:** the day's two counts by what it holds ([amended 2026-12-29](#a-days-two-counts-2026-12-29)), dated no earlier than the reply she answers, in a thread the node shows.
+- **A list's entry passes a reply by when its author's day is full here,** by the replies the node holds, never by what lists say: a hundred if the author is a recognized member here now or a held reply of that day stood on a member's basis, ten otherwise. A lying entry gets what leaving the reply out would. ([Amended 2026-12-29](#a-days-two-counts-2026-12-29): by the day's two counts.)
 - **A reply let in from waiting is nobody's work,** as any record is that had to wait: only a record stored as it comes is credited to the node that served it. That rule is ADR 0048's and isn't changed. So the first reply a node takes from a member, which waits a moment for her declaration, credits nobody, and her next one does. Read from the code and seen in the node test.
 - **Declarations.** A peer's declaration is stored only when a waiting reply names it, is served by its ID only while a held reply names it, and goes 20 minutes after it came if none does. The owner's own stays as it was.
 - **What isn't essential** (change 2's half for replies): a delete of a reply, by scope. A delete of a placement is 6.3's.
@@ -1326,6 +1326,43 @@ These are the developer's. The maintainer accepted them for the prototype after 
 - **A record passed over waits for a tenth more room,** as a community that's behind waits for a tenth of its room before its lists start over ([ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget)). If 5 KB comes free and the record needed 4, it isn't fetched until a tenth more than at the last try could be made. After the review of 2026-12-28 this stays as built for the prototype, recorded as a known limitation: recovery can be delayed when there is room enough for the record itself and less than that tenth.
 - **A record that waits for what it names never makes talk give way.** A placement that isn't proved yet, on a node with no free room for it, is passed over though members' replies could go: it isn't checked, and what isn't checked displaces nothing. The node is behind until there's free room or the placement's receipts come.
 - **The order in which a file gets its room** is [as built](#found-by-stage-65s-tests-a-wanted-file-never-got-talks-room-2026-12-27), kept for the prototype.
+
+### A day's two counts (2026-12-29)
+
+**What was found.** The exploratory round of stage 6.5 ran a community for 45 days. At its end two nodes that had joined late lacked four replies every other node held. Pam was vouched on day 2, wrote five replies on day 3 as a vouched newcomer, became a recognized member that day and wrote nine more. The nodes that were there took all fourteen as they were written. Xan's node joined on day 32 and was listed them in another order: it held ten of Pam's day when two of her vouched replies came, and didn't hold them. A reply by Kim under one of the two could then never be stored there.
+
+**Why.** 6.0e gave one limit for each kind of author, "100 replies from a recognized member, 10 from anyone else", and the code counted every reply held for the day against the limit of the reply that was coming in. A day in which its author's standing changed had two limits and one count. Which replies fit depended on which came first, so the claim beside the rule, that every node holds the same replies of an honest author, didn't hold on such a day.
+
+**Decided by the maintainer on 2026-12-29:** "maximum 100 total replies per identity, community and UTC day, of which no more than 10 may have newcomer standing. Each reply's standing is determined by its verified basis at its signed date. Becoming a member does not reset either counter."
+
+**As built.**
+
+- **Two counts for a day** (`DayHeld` in `osp-proto`): all the replies a node holds from the author for that UTC day, and those among them that don't stand on a member's basis. A reply has a place if fewer than 100 are held and, unless it's a member's, fewer than 10 that aren't. "Newcomer standing" is read as everything short of a recognized member's: a newcomer's emoji and a vouched newcomer's words together, as the ten were before.
+- **Each reply is counted as it was judged when it was taken,** which is by its own basis at its own signed date (6.2). What its author stands on now, or stood on in the replies that came first, isn't read.
+- **Receiving** (the checking path): the reply's own standing against the two counts. Not held and not refused, as before.
+- **Signing:** the owner's node reads what her reply will stand on before it signs, and asks the same question. After ten replies as a newcomer she's told the day is full; once she's a member that day she writes on, to a hundred in all. A member who lapses during a day may still send ten that aren't a member's.
+- **Before fetching** (a list's entry): an entry doesn't say what a reply stands on. With a hundred held the reply is passed by. With fewer than ten held that aren't a member's it's fetched. In between only a member's reply has a place, so it's fetched if its author could have signed one that day by what the node holds: a reply of that day held here stood on a member's basis, or they're a recognized member now, or their membership lapsed or was withdrawn after the reply's date. Anyone else's is passed by without a request.
+- **Flood protection is as it was.** Mallory's free identities hold ten places a day each and her eleventh costs no request. Nobody holds more than a hundred. A member can't have more than ten replies held that aren't a member's by signing them with a lesser basis.
+- **No migration.** Both counts are read from what the node already keeps of each reply: its day and what it stood on.
+
+**For an author who signs within the counts, every order of arrival ends with the same replies held.** Neither count depends on order: a member's reply needs only that fewer than a hundred are held, and the author signed at most a hundred; one that isn't a member's needs also that fewer than ten such are held, and the author signed at most ten.
+
+**Tests.** In `osp-proto`: `a_days_two_counts_dont_depend_on_the_order_of_arrival`. In the store (`db/community_replies.rs`), each asking as a pull asks, the list's check first and then the checking path:
+
+| What | Test |
+| --- | --- |
+| Ten as a vouched newcomer, a member from noon, twelve more; an answer to one of the ten and an answer to that. Four orders of arrival, one of them with the answers first: the same 24 replies on each node | `a_day_in_which_its_author_becomes_a_member_is_held_whole_in_any_order` |
+| Ten and ninety make a hundred in either order; an eleventh that isn't a member's has no place with forty free; nor a hundred-and-first; the next day both start again | `becoming_a_member_starts_neither_of_a_days_counts_over` |
+| A member whose voucher runs out at noon: ninety and ten in either order; a node that subscribes after both vouchers ran out, listed the ten first, still asks for the ninety and holds them, and passes by what's dated after the lapse | `a_member_who_lapses_during_a_day_has_one_day_and_not_two` |
+| Mallory's forty in a day: ten held, thirty passed by in the list, and not held if sent; a member's hundred-and-first the same | `a_flood_is_held_to_the_days_counts_and_passed_by_in_lists` |
+
+On the simulated network (`community_reply_day.rs`): Jo sends three emoji and seven replies in words and her node signs no eleventh; Kim's node vouches for hers as well and she writes five more that day as a member; a node that subscribes afterwards holds the same sixteen. Thirty days on she writes twelve as a member, the vouchers run out, and her node signs ten emoji and no eleventh.
+
+**Limits it leaves.**
+
+- **A dishonest author's surplus still differs from node to node,** as 6.0e says: the first to arrive within the counts are taken.
+- **A node that joins before it has read an author's standing** may pass by her member's replies of a day of which it already holds ten that aren't a member's. It takes them when its lists start over. It needs a day with ten replies before membership and more after, read by a node in its first rounds: not seen, and not built for.
+- **A restricted identity** is read as never a member by the list's check, as before.
 
 ## Stated limits
 
