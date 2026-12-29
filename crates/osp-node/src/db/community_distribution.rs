@@ -138,17 +138,48 @@ pub(super) fn opened_in_place(
     Ok(kept)
 }
 
-/// A community's new posts with their files, from its records published
-/// since `?2` (`NEW_SINCE`) by their index on that time, to their live
-/// rows and those rows' files: the work is in proportion to the new posts.
-/// Read from the files, it visited every file the community ever posted
-/// to find, in most rounds, that none was new (ADR 0052). The same rows: a
-/// live row is its record's, with its community and time
-/// (`live_rows_astray`), and a test reads both ways and compares.
-pub(super) const NEW_FILES: &str = "community_records r INDEXED BY community_records_by_age
+/// A community's new posts with their files, from the files of its
+/// records published since `?2` (`NEW_SINCE`), by the files' index on that
+/// date, to their live rows and records: the work is in proportion to the
+/// new posts' files.
+///
+/// It was read two other ways before, and both gave these rows. From every
+/// file the community ever posted, to find in most rounds that none was
+/// new (`NEW_FILES_WHOLE`, before ADR 0052). Then from every record
+/// published since `?2`, by the records' index on their date
+/// (`NEW_FILES_BY_RECORDS`): in proportion to the new posts while a week's
+/// records were a few posts, and to a week's talk once replies and
+/// reactions were records too (stage 6.5's exploratory round: 40,000
+/// engine steps a run at a node holding 2,400 of the last week, 235,000
+/// after a flood, five runs a round).
+///
+/// The same rows: a file's row carries its record's date, written from the
+/// record (`community::add_media`), as a live row is its record's
+/// (`files_astray`, `live_rows_astray`), and a test reads all three ways
+/// and compares.
+pub(super) const NEW_FILES: &str = "community_media m INDEXED BY community_media_by_age
+     CROSS JOIN community_live l ON l.id = m.record
+     CROSS JOIN community_records r ON r.id = m.record";
+pub(super) const NEW_SINCE: &str = "m.community = ?1 AND m.published_ms >= ?2
+     AND l.published_ms >= ?2";
+
+/// The views are made again with a date on each file's row and the index
+/// on it (`COMMUNITY_VIEWS_SCHEMA`): `Db::open` builds them from the
+/// records, once, as a database is migrated (ADR 0052, rule 5).
+pub(super) const NEW_FILES_STEP: &str = "
+    DROP TABLE IF EXISTS community_live; DROP TABLE IF EXISTS community_founding;
+    DROP TABLE IF EXISTS community_members; DROP TABLE IF EXISTS community_media;";
+
+/// The same rows read from the community's records published since `?2`,
+/// as they were from ADR 0052 until stage 6.5: what the tests hold
+/// `NEW_FILES` to.
+#[cfg(test)]
+pub(super) const NEW_FILES_BY_RECORDS: &str =
+    "community_records r INDEXED BY community_records_by_age
      CROSS JOIN community_live l ON l.id = r.id
      CROSS JOIN community_media m ON m.record = l.id";
-pub(super) const NEW_SINCE: &str = "r.community = ?1 AND r.published_ms >= ?2
+#[cfg(test)]
+pub(super) const NEW_SINCE_BY_RECORDS: &str = "r.community = ?1 AND r.published_ms >= ?2
      AND m.community = ?1 AND l.published_ms >= ?2";
 
 /// The same rows read from the community's files, as they were before
@@ -552,13 +583,14 @@ mod tests {
             crate::db::community::record_of_live_row(&db.conn(), &record);
             db.conn()
                 .execute(
-                    "INSERT INTO community_media (record, community, blob, size)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO community_media (record, community, blob, size, published_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         record,
                         c.to_string(),
                         blob(n).to_string(),
-                        i64::from(n) * 1000
+                        i64::from(n) * 1000,
+                        now - age * DAY
                     ],
                 )
                 .unwrap();
@@ -566,11 +598,13 @@ mod tests {
         c
     }
 
-    /// New posts' files read from the records published since then
-    /// (`NEW_FILES`) are those read from every file the community posted
-    /// (`NEW_FILES_WHOLE`, how it was before ADR 0052): the same rows in
-    /// the same order, for the files never tried, those tried and failed,
-    /// and those recovery may ask about. Over 20 sets of rows made at
+    /// New posts' files read from the files of the records published since
+    /// then (`NEW_FILES`) are those read from every file the community
+    /// posted (`NEW_FILES_WHOLE`, how it was before ADR 0052) and those
+    /// read from every record published since then
+    /// (`NEW_FILES_BY_RECORDS`, how it was until stage 6.5): the same rows
+    /// in the same order, for the files never tried, those tried and
+    /// failed, and those recovery may ask about. Over 20 sets of rows made at
     /// random: two communities' posts and vouchers of the last 20 days,
     /// some deleted, sharing files with each other and across the two,
     /// with files held, opened, failed and asked about among them.
@@ -619,13 +653,15 @@ mod tests {
                 .unwrap();
                 for _ in 0..draw.below(4) {
                     conn.execute(
-                        "INSERT OR IGNORE INTO community_media (record, community, blob, size)
-                         VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT OR IGNORE INTO community_media
+                             (record, community, blob, size, published_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![
                             id,
                             c,
                             format!("b{}", draw.below(60)),
-                            draw.below(5000) as i64
+                            draw.below(5000) as i64,
+                            published
                         ],
                     )
                     .unwrap();
@@ -670,36 +706,50 @@ mod tests {
                 }
             }
             let (untried, tried) = wanted_sql(NEW_FILES, NEW_SINCE);
-            let (untried_whole, tried_whole) = wanted_sql(NEW_FILES_WHOLE, NEW_SINCE_WHOLE);
             let recovery = recovery_sql(NEW_FILES, NEW_SINCE);
-            let recovery_whole = recovery_sql(NEW_FILES_WHOLE, NEW_SINCE_WHOLE);
+            // The two ways they were read before.
+            let before = [
+                (NEW_FILES_WHOLE, NEW_SINCE_WHOLE),
+                (NEW_FILES_BY_RECORDS, NEW_SINCE_BY_RECORDS),
+            ]
+            .map(|(files, since)| (wanted_sql(files, since), recovery_sql(files, since)));
             let mut found = 0;
             for c in communities {
                 for since in [now - 30 * DAY, now - 7 * DAY, now - 2 * DAY, now + 1] {
                     for limit in [4, 1000] {
                         for after in ["", "a2"] {
                             let rows = all_rows(&conn, &untried, params![c, since, limit, after]);
-                            assert_eq!(
-                                rows,
-                                all_rows(&conn, &untried_whole, params![c, since, limit, after]),
-                                "untried, seed {seed}, {c}, since {since}, {limit}, {after:?}"
-                            );
+                            for (way, ((untried_before, _), _)) in before.iter().enumerate() {
+                                assert_eq!(
+                                    rows,
+                                    all_rows(
+                                        &conn,
+                                        untried_before,
+                                        params![c, since, limit, after]
+                                    ),
+                                    "untried, way {way}, seed {seed}, {c}, since {since}, {limit}, {after:?}"
+                                );
+                            }
                             found += rows.len();
                         }
                         let rows = all_rows(&conn, &tried, params![c, since, limit]);
-                        assert_eq!(
-                            rows,
-                            all_rows(&conn, &tried_whole, params![c, since, limit]),
-                            "tried, seed {seed}, {c}, since {since}, {limit}"
-                        );
+                        for (way, ((_, tried_before), _)) in before.iter().enumerate() {
+                            assert_eq!(
+                                rows,
+                                all_rows(&conn, tried_before, params![c, since, limit]),
+                                "tried, way {way}, seed {seed}, {c}, since {since}, {limit}"
+                            );
+                        }
                         found += rows.len();
                         for by in [now - 19 * DAY, now - 5 * DAY, now + 3 * DAY] {
                             let rows = all_rows(&conn, &recovery, params![c, since, by, limit]);
-                            assert_eq!(
-                                rows,
-                                all_rows(&conn, &recovery_whole, params![c, since, by, limit]),
-                                "recovery, seed {seed}, {c}, since {since}, by {by}, {limit}"
-                            );
+                            for (way, (_, recovery_before)) in before.iter().enumerate() {
+                                assert_eq!(
+                                    rows,
+                                    all_rows(&conn, recovery_before, params![c, since, by, limit]),
+                                    "recovery, way {way}, seed {seed}, {c}, since {since}, by {by}, {limit}"
+                                );
+                            }
                             found += rows.len();
                         }
                     }
@@ -707,6 +757,131 @@ mod tests {
             }
             // The comparison is of something: hundreds of rows a seed.
             assert!(found > 300, "seed {seed} gave {found} rows");
+        }
+    }
+
+    /// A week's talk costs the statements for new posts' files nothing
+    /// (ADR 0052, rule 2). A community's 40 posts of the last week with a
+    /// file each, some held and some tried and failed, beside 200 replies
+    /// of that week and beside 20,000: the statements give the same rows
+    /// and take the same engine steps. The way they were read until stage
+    /// 6.5, from the week's records, gives those rows too and takes over
+    /// twenty times the steps on the larger (some 12 a reply): the count
+    /// does measure what the exploratory round found.
+    #[test]
+    fn a_weeks_talk_costs_the_new_files_statements_nothing() {
+        use crate::db::{community::all_rows, community_announce::recovery_sql};
+        let now = 400 * DAY;
+        let since = now - 7 * DAY;
+        let c = "c1";
+        // The statements as the node runs them, and as it ran them before.
+        let ways = [
+            (NEW_FILES, NEW_SINCE),
+            (NEW_FILES_BY_RECORDS, NEW_SINCE_BY_RECORDS),
+        ]
+        .map(|(files, since)| {
+            let (untried, tried) = wanted_sql(files, since);
+            [untried, tried, recovery_sql(files, since)]
+        });
+        // What each statement gave and the steps it took, with `replies`
+        // of the last week held.
+        type Rows = Vec<Vec<rusqlite::types::Value>>;
+        let measured = |replies: i64| -> Vec<(Rows, u64)> {
+            let (_dir, db) = temp_db();
+            {
+                let conn = db.conn();
+                let mut draw = crate::db::community::Draw(7);
+                let record = |n: i64, kind: &str, scope: &str, actor: &str, at: i64| {
+                    let id = format!("r{n}");
+                    conn.execute(
+                        "INSERT INTO community_records
+                             (id, seq, community, kind, scope, actor, published_ms, received_ms,
+                              signed, bytes)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, '', 300)",
+                        params![id, n, c, kind, scope, actor, at],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "INSERT INTO community_live
+                             (id, community, kind, scope, actor, published_ms, seq)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![id, c, kind, scope, actor, at, n],
+                    )
+                    .unwrap();
+                    id
+                };
+                conn.execute_batch("BEGIN").unwrap();
+                for n in 0..40 {
+                    let at = since + draw.below(7 * DAY as u64) as i64;
+                    let actor = format!("a{}", n % 5);
+                    let id = record(n, "fixture_note", "content", &actor, at);
+                    let blob = format!("b{n}");
+                    conn.execute(
+                        "INSERT INTO community_media (record, community, blob, size, published_ms)
+                         VALUES (?1, ?2, ?3, 1000, ?4)",
+                        params![id, c, blob, at],
+                    )
+                    .unwrap();
+                    if n % 4 == 0 {
+                        conn.execute(
+                            "INSERT INTO holds (hash, kind, post, added_ms)
+                             VALUES (?1, 'community', ?2, 0)",
+                            params![blob, c],
+                        )
+                        .unwrap();
+                    } else if n % 4 == 1 {
+                        conn.execute(
+                            "INSERT INTO community_failed (community, blob, first_ms, last_ms, fails)
+                             VALUES (?1, ?2, ?3, ?3, 1)",
+                            params![c, blob, at],
+                        )
+                        .unwrap();
+                    }
+                }
+                for n in 0..replies {
+                    let at = since + draw.below(7 * DAY as u64) as i64;
+                    let actor = format!("a{}", draw.below(50));
+                    record(40 + n, "fixture_reply", "discussion", &actor, at);
+                }
+                conn.execute_batch("COMMIT").unwrap();
+            }
+            db.count_statements(true).unwrap();
+            let mut out = Vec::new();
+            for way in &ways {
+                for (sql, args) in [
+                    (&way[0], params![c, since, 64, ""]),
+                    (&way[1], params![c, since, 64]),
+                    (&way[2], params![c, since, now, 64]),
+                ] {
+                    let rows = all_rows(&db.conn(), sql, args);
+                    // The one statement run since the last was taken.
+                    let cost = db.take_statements();
+                    assert_eq!(cost.len(), 1, "{cost:?}");
+                    out.push((rows, cost.values().map(|c| c.steps).sum()));
+                }
+            }
+            db.count_statements(false).unwrap();
+            out
+        };
+        let (few, many) = (measured(200), measured(20_000));
+        for (n, name) in ["untried", "tried", "recovery"].iter().enumerate() {
+            let (rows, steps) = &few[n];
+            assert!(!rows.is_empty(), "{name} gave nothing to compare");
+            // The same rows whatever the talk, and either way of reading.
+            for other in [&many[n], &few[n + 3], &many[n + 3]] {
+                assert_eq!(rows, &other.0, "{name}");
+            }
+            assert_eq!(
+                *steps, many[n].1,
+                "{name} took more steps beside 20,000 replies than beside 200"
+            );
+            // The earlier way reads each of the week's records.
+            assert!(
+                many[n + 3].1 > 20 * steps,
+                "{name}, read from the week's records, took {} steps beside 20,000 replies, \
+                 against {steps} from the files",
+                many[n + 3].1
+            );
         }
     }
 
@@ -806,9 +981,9 @@ mod tests {
         crate::db::community::record_of_live_row(&db.conn(), &record);
         db.conn()
             .execute(
-                "INSERT INTO community_media (record, community, blob, size)
-                 VALUES (?1, ?2, ?3, 1000)",
-                params![record, c.to_string(), blob(n).to_string()],
+                "INSERT INTO community_media (record, community, blob, size, published_ms)
+                 VALUES (?1, ?2, ?3, 1000, ?4)",
+                params![record, c.to_string(), blob(n).to_string(), published_ms],
             )
             .unwrap();
         blob(n)
