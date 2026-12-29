@@ -185,6 +185,23 @@ pub enum StandingEvent {
         came_as: CameAs,
         at_ms: i64,
     },
+    /// A record that waited and that a round looked at again with nothing
+    /// new come for it (ADR 0049, 6.1 and 6.2): a reply whose voucher
+    /// was walked since or whose thread is shown now, a placement whose
+    /// receipts may count now. With the endpoint that sent it (None: the
+    /// owner's own) and when, and what became of it: stored, not held
+    /// with its reason, or `Waiting` again, its 20 minutes still counted
+    /// from when it first came.
+    Retried {
+        id: ObjectId,
+        community: Option<CommunityId>,
+        kind: Option<String>,
+        author: PublicKey,
+        from: Option<EndpointId>,
+        arrived_ms: i64,
+        came_as: CameAs,
+        at_ms: i64,
+    },
     /// A record that waited 20 minutes for others and went.
     WaitedOut {
         id: ObjectId,
