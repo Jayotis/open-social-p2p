@@ -1723,7 +1723,8 @@ pub(in crate::db) mod tests {
         let by_alice = voucher(&t.w.alice, c, jimmy, &[], 2);
         let noon = at(3) + 12 * HOUR;
         let by_bob = voucher_at(&t.w.bob, c, jimmy, noon);
-        let vouched = |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_alice]), text, at);
+        let vouched =
+            |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_alice]), text, at);
         let member = |text: &str, at: i64| {
             let basis = on(&[&by_alice, &by_bob]);
             say(jimmy, &t, None, &jimmy_s, basis, text, at)
@@ -1777,10 +1778,7 @@ pub(in crate::db) mod tests {
         // A list's entry doesn't say what a reply stands on, and a
         // member's still has a place: it's asked for.
         assert!(!part.discussion_day_full(&c, &jimmy.public(), noon).unwrap());
-        assert_eq!(
-            listed(&part, &afternoon[50], &jimmy_s, now),
-            Some(stored())
-        );
+        assert_eq!(listed(&part, &afternoon[50], &jimmy_s, now), Some(stored()));
         assert_eq!(discussion(&part, &c).len(), 61);
 
         let tomorrow = at(4) + HOUR;
@@ -1817,7 +1815,8 @@ pub(in crate::db) mod tests {
             let basis = on(&[&by_alice, &by_bob]);
             say(jimmy, &t, None, &jimmy_s, basis, text, at)
         };
-        let vouched = |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_bob]), text, at);
+        let vouched =
+            |text: &str, at: i64| say(jimmy, &t, None, &jimmy_s, on(&[&by_bob]), text, at);
         let morning: Vec<Said> = (1..=90)
             .map(|n| member(&format!("Morning {n}"), at(32) + n * MINUTE))
             .collect();
@@ -1864,9 +1863,16 @@ pub(in crate::db) mod tests {
         // Ten that aren't a member's are here, and nothing of a
         // member's: what he signed after that noon has no place, and a
         // list that says so costs no request. The morning's is asked for.
-        assert!(late.discussion_day_full(&c, &jimmy.public(), noon + HOUR).unwrap());
+        assert!(
+            late.discussion_day_full(&c, &jimmy.public(), noon + HOUR)
+                .unwrap()
+        );
         assert_eq!(listed(&late, &eleventh, &jimmy_s, later), None);
-        assert!(!late.discussion_day_full(&c, &jimmy.public(), noon - HOUR).unwrap());
+        assert!(
+            !late
+                .discussion_day_full(&c, &jimmy.public(), noon - HOUR)
+                .unwrap()
+        );
         for said in morning.iter().rev() {
             assert_eq!(listed(&late, said, &jimmy_s, later), Some(stored()));
         }

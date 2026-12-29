@@ -78,10 +78,16 @@ async fn a_days_two_counts_hold_when_its_author_becomes_a_member_and_when_she_la
     for _ in 0..3 {
         first_day.push(reply(&jo, community, tomatoes, None, "🌱").await);
     }
+    // A voucher waits on its signer's node for its subject's declaration,
+    // which comes with her first reply: Alice's node hears Jo's first, and
+    // walks the voucher in its round before Jo's node asks for it.
+    hears(&alice, community, &[&jo]).await;
+    pass(1000);
     let vouched_at = discussion::now();
     alice
         .sign_voucher_anyway(&community, jo.identity(), None, IssuerBasis::Founding)
         .unwrap();
+    pulls(&[&alice]).await;
     hears(&jo, community, &[&alice]).await;
     pulls(&[&jo]).await;
     pass(1000);
@@ -95,8 +101,11 @@ async fn a_days_two_counts_hold_when_its_author_becomes_a_member_and_when_she_la
     // A member the same day: Kim's node vouches for hers too, and her
     // node goes on signing. Neither count started over: these are a
     // member's, and the ten before them stay ten.
+    hears(&kim, community, &[&jo]).await;
+    pass(1000);
     kim.sign_voucher_anyway(&community, jo.identity(), None, IssuerBasis::Founding)
         .unwrap();
+    pulls(&[&kim]).await;
     hears(&jo, community, &[&kim]).await;
     pulls(&[&jo]).await;
     pass(1000);
