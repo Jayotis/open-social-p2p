@@ -273,7 +273,43 @@ pub async fn open(
             stored,
             not_kept,
             reading,
+            ..
         } => (stored, not_kept, reading),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What looking for more brought, as the owner is told it.
+#[derive(Debug)]
+pub struct Looked {
+    /// Replies the node took in.
+    pub replies: u32,
+    /// Those of them it had let go for room and holds again.
+    pub recovered: u32,
+    /// Records the page named that weren't kept.
+    pub not_kept: u32,
+    /// What the node says of the thread afterwards.
+    pub reading: osp_proto::rpc::ThreadReading,
+}
+
+/// As `open`, with everything the owner is told.
+pub async fn look(node: &Node, community: CommunityId, post: ObjectId) -> Looked {
+    match node
+        .handle(ClientRequest::CommunityThreadOpen { community, post })
+        .await
+    {
+        ClientResponse::CommunityThreadOpened {
+            not_kept,
+            replies,
+            recovered,
+            reading,
+            ..
+        } => Looked {
+            replies,
+            recovered,
+            not_kept,
+            reading,
+        },
         other => panic!("{other:?}"),
     }
 }

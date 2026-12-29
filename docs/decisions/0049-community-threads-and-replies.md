@@ -282,7 +282,7 @@ The catch-up states of ADR 0047 §4.5 keep their meanings. Discussion adds its o
 
 A node can't know of replies no peer listed to it, so it never says a thread is complete. It says what it holds and since when.
 
-*Amended 2026-12-29: the second and third rows were one, "It let part of a thread go, or never listed its older part", told as "Earlier replies aren't kept on this node". What a node let go itself is now told apart from earlier history it never held, and reading one peer's list ends neither. [The amendment](#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29) is accepted and not built yet.*
+*Amended 2026-12-29: the second and third rows were one, "It let part of a thread go, or never listed its older part", told as "Earlier replies aren't kept on this node". What a node let go itself is now told apart from earlier history it never held, and reading one peer's list ends neither. [The amendment](#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29) is accepted, and [built](#as-built-2026-12-29).*
 
 #### 6.0i Work and standing
 
@@ -1161,7 +1161,7 @@ Both corrections are in `db/visits.rs` and `community_visit.rs`. The requests ar
 - **Their half is half of discussion's half.** While room is free they may hold more, as every part may. When any other record wants room, what's past their half goes first: the thread opened least lately, its oldest tips, never the owner's own replies.
 - **One more opened reply that doesn't fit inside their half takes only the place of another opened thread's reply.** It never lets go of talk since the horizon, or of a copy of a file. If no other opened thread has a tip to give, it isn't taken, and the owner is told it wasn't kept.
 - **Which tips go first, otherwise:** those in threads the owner neither opened nor wrote in, then the rest. 6.2 built "wrote in"; this adds "opened".
-- **"Earlier replies aren't kept on this node" is said** when the thread's first placement is dated at or before the horizon, or the node let a reply of it go for room. It stops being said when the node has read one peer's list of the thread from its start to its end and holds everything that list named, and starts again if a reply of the thread goes for room. That isn't "complete": it's that the node knows of nothing it lacks. *Stage 6.5's exploratory round showed that it can know: it let those replies go itself. [The amendment of 2026-12-29](#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29) replaces this reading and the next one's choice of peers. It is accepted and not built yet.*
+- **"Earlier replies aren't kept on this node" is said** when the thread's first placement is dated at or before the horizon, or the node let a reply of it go for room. It stops being said when the node has read one peer's list of the thread from its start to its end and holds everything that list named, and starts again if a reply of the thread goes for room. That isn't "complete": it's that the node knows of nothing it lacks. *Stage 6.5's exploratory round showed that it can know: it let those replies go itself. [The amendment of 2026-12-29](#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29) replaces this reading and the next one's choice of peers, and is [built](#as-built-2026-12-29): the line about earlier replies now stays while the horizon is where it is, whatever list was read.*
 - **One request of the owner's is one page.** At most three peers are asked, ten pages of a list are read past records the node holds, and the whole takes at most 60 seconds (provisional). The node fetches nothing of an older thread on its own account.
 - **An opened page skips two of a pull's rules:** the horizon, and not asking again for a record that waited out its time. The day's limits and every check stay.
 - **A thread can be opened only where the node holds a placement of the post,** and only while its subscription is active.
@@ -1206,7 +1206,7 @@ With real nodes on the simulated network, everything asked through the app's req
 
 ### Amendment: what a node says of a thread it holds part of (2026-12-29)
 
-**Accepted by the maintainer on 2026-12-29, after the external review of #648. Not built yet:** [6.4 as built](#64-reading-2026-12-27) describes the node as it is until the implementation merges. It replaces one row of [6.0h](#60h-what-the-owner-is-told)'s table, amended there, and two of [6.4's readings](#readings-where-64-left-the-how-to-the-code): when "Earlier replies aren't kept on this node" stops being said, and whom a node asks for an older thread. The protocol doesn't change: no request and no field is added, and no peer is asked to say anything about its own copy.
+**Accepted by the maintainer on 2026-12-29, after the external review of #648, and built the same day** ([as built](#as-built-2026-12-29), a draft for external review until it merges). It replaces one row of [6.0h](#60h-what-the-owner-is-told)'s table, amended there, and two of [6.4's readings](#readings-where-64-left-the-how-to-the-code): when "Earlier replies aren't kept on this node" stops being said, and whom a node asks for an older thread. The protocol doesn't change: no request and no field is added, and no peer is asked to say anything about its own copy.
 
 #### Why
 
@@ -1261,7 +1261,7 @@ The rule as built treats two things alike that a node knows very differently.
 
 #### What a node does
 
-Not built yet. Each point is written as the node will do it.
+Built as written here; where the code had to choose, [as built](#as-built-2026-12-29) says how.
 
 **1. It remembers each reply it lets go for room.** In the transaction that lets the reply go, it keeps an entry: the reply's ID, its author, its thread, its signed date, and whether it was counted as a member's or a newcomer's (6.0d). The node held and checked that reply, so every part of the entry is something it verified, not something a peer said.
 
@@ -1410,7 +1410,7 @@ The new order already reaches each peer once before any twice. The formal round 
 
 #### Tests
 
-To be written with the implementation. In the store (`db/community_reading.rs`, `db/community_discussion.rs`). The first replaces `part_of_a_thread_is_unkept_until_a_peers_list_of_it_is_read_whole`, which holds today's rule.
+Written with the implementation; [as built](#as-built-2026-12-29) names each. In the store (`db/community_reading.rs`, `db/migration_tests.rs`). The first replaces `part_of_a_thread_is_unkept_until_a_peers_list_of_it_is_read_whole`, which held the rule that went.
 
 | Test | Holds |
 | --- | --- |
@@ -1440,6 +1440,45 @@ With real nodes on the simulated network, everything asked through the app's req
 | `community_thread_opened.rs`, amended | Jo reads both pages of Alice's 120. The line about earlier replies stays, and says 120 were found |
 
 In the harness (`osp-sim`): the little-room small world asserts the judge's mark as amended, and that at least one thread there fell back.
+
+#### As built (2026-12-29)
+
+Built in one change, with one migration. The protocol (`osp/community/0`) is as it was. What the app is sent changes: the node's answer about a thread (`ThreadReading`) and its answer to a look (`CommunityThreadOpened`).
+
+**Readings, where the amendment left the how to the code.**
+
+- **The entry is written by `let_go_for_room`,** the one function every reply that goes for room passes through: the round's fit, room for another reply, room for the owner's own, and an older opened reply's place. A reply that goes with a closure passes through another, and leaves none.
+- **An entry ends by a trigger on the table it's about.** A reply stored again ends its entry in the statement that stores it, whatever path stored it. A tombstone made under the entry's author's identity ends it; one made under any other identity matches nothing.
+- **A thread's row is made the first time a reply of it goes,** not only when its owner opens it. It carries the two marks, when a reply of each part last went, and a count of each part's entries.
+- **What a closure hides is worked out when the thread is asked about,** from the entries' dates and the chain as held, with one read of the chain. Nothing is written when a closure arrives.
+- **"Found so far" counts the earlier replies the node holds because its owner looked,** as far as it still holds them. It isn't a number kept apart: if such a reply later goes for room the count falls, and the reply is then one the node knows is missing.
+- **After a look the node says how many replies came and how many of them it had known were missing.** The second is counted from entries that ended while the look ran. "Found 9 of the 12" is those two numbers and what's still missing.
+- **"Found and not kept" still gives both reasons:** "this community's room is full, or they didn't pass your node's checks". The node counts records a page named that it didn't keep, and doesn't keep why for each.
+- **The peers' bound is kept twice:** when a list is read to its end, against discussion's half as the round last gave it, and by every round. The entries' bound is kept in the transaction that writes each entry, and by every round, which matters when the owner lowers the community's room.
+- **The room a reply makes by going is its bytes less its entry's 160.** The entry is counted in the room the reply left, so the store reports that much less as freed, and as much more when a thread falls back and its entries go with it. What it says went is what discussion's total fell by, to the byte. The first build reported the reply's whole bytes: a node with 200,000 bytes for a community then stood 7,991 over after two pulls, 160 for each reply it had let go, which the whole suite's `community_reply_room` caught. The consequence is the allocation's cost and not a new rule: while a community's entries are inside their tenth, making room for a reply takes more than one reply of its size, so a node short of room holds up to a tenth less talk than before. Six older tests of the store and two with real nodes had rooms measured to the byte for one reply out for one in, and state the entry's room now. A tombstone made when a reply its author took back goes for room is counted as before, by the round.
+- **The rows of `community_threads_read` themselves aren't counted in discussion's room,** as before. There is at most one for a thread a reply went from or the owner opened, and they go with the community's records.
+- **Choosing the thread that falls back reads the community's threads that hold entries of that part,** once for each thread that falls back. It happens only past an allocation. A round's upkeep reads the kept totals and nothing else: the same steps with no entry and with both allocations full.
+
+**What the app is sent.**
+
+| Field | What it carries |
+| --- | --- |
+| `missing` | Replies the node let go for room and doesn't hold again, those a closure hides left out |
+| `earlier` | The thread began at or before the date the node keeps replies since |
+| `found` | Earlier replies here because the owner looked |
+| `members_uncertain`, `newcomers_uncertain` | That part of the thread fell back |
+| `replies`, `recovered` (answer to a look) | Replies the look brought, and how many of them had been counted as missing |
+
+`part_unkept` is gone. Every field is a count, a date or a yes or no about replies: none names or counts a node.
+
+**Found by the harness's small world, and corrected in the judge.** A reply its author had taken back, let go for room, leaves a tombstone and no entry, as point 1 has it. In a node with little room the tombstone can go for room too, and then the node knows nothing of the reply and says nothing, which is right: there's nothing to get back. The judge counted such a reply as one the node should have said was missing. It was seen once, in one of six runs of the little-room small world, on a thread that hadn't fallen back; the same pattern was then found in every kept run, three to ten times in each, hidden where the thread had fallen back. The node's log (simulator only) now says when a reply went with its author's delete held, and the judge takes that only where the world's records hold a delete of that reply signed by its author by then. The run that missed wasn't kept, so that this was its cause is likely and not shown.
+
+**Limits it adds to [the amendment's](#limits-it-leaves-1).**
+
+- **An older app reads the new answer without its counts.** It shows the date the node keeps replies since and nothing about missing replies until 6.6 builds the screen.
+- **A node's first rounds after the migration warn more than before,** for every thread a reply had gone from. That's the conservative carrying-over the maintainer asked for.
+
+**Tests, by name.** In the store: `replies_a_node_let_go_stay_known_missing_whatever_a_peers_list_held` (Jan's 48, 31 and 17), `a_reply_let_go_for_room_leaves_an_entry_and_one_taken_back_or_closed_out_leaves_none`, `a_missing_reply_held_again_is_missing_no_more_however_it_came`, `only_its_authors_signed_delete_ends_what_a_node_knows_is_missing`, `earlier_replies_found_are_counted_and_no_list_read_whole_settles_a_thread`, `a_closure_hides_a_missing_reply_without_ending_what_the_node_knows`, `past_their_allocation_threads_fall_back_in_order_and_stay_fallen_back` (with 8,000 going at once), `a_flood_of_newcomers_entries_erases_nothing_known_of_members_replies` (both ways round), `the_peers_a_thread_remembers_are_counted_and_the_oldest_opened_forgets_first`, `a_pause_forgets_what_was_let_go_with_everything_else`, `a_reply_that_goes_makes_its_room_less_its_entrys`, `a_rounds_upkeep_costs_the_same_with_no_entries_and_with_both_allocations_full`, and the migration's `a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts`. The order of asking: `a_look_reads_on_first_then_asks_peers_not_yet_read_then_the_one_read_longest_ago`, with 17 peers. With real nodes: `tests/community_thread_missing.rs` (Alice, Bob and Jo; Jan's node with little room; three peers that mislead; what the owner is shown) and `tests/community_thread_opened.rs`, amended. The words an owner reads: `a_threads_lines_tell_known_missing_from_uncertain_and_never_say_complete` (`osp-cli`). In the harness: the little-room small world holds the mark as amended and has threads that fell back, and two planted changes hold the judge to the taken-back rule both ways.
 
 ### Found by stage 6.5's tests: a wanted file never got talk's room (2026-12-27)
 

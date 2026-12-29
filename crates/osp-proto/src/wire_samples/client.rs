@@ -1051,12 +1051,16 @@ fn answers() -> Vec<Sample> {
             }),
         ),
         sent(
-            "App answer CommunityThread, earlier replies not kept",
+            "App answer CommunityThread, earlier replies may not be here",
             &A::CommunityThread {
                 replies: Vec::new(),
                 reading: crate::rpc::ThreadReading {
                     since_ms: Some(1_764_633_600_000),
-                    part_unkept: true,
+                    missing: 12,
+                    earlier: true,
+                    found: 0,
+                    members_uncertain: false,
+                    newcomers_uncertain: true,
                     opened_ms: None,
                     more: false,
                 },
@@ -1108,9 +1112,15 @@ fn answers() -> Vec<Sample> {
             &A::CommunityThreadOpened {
                 stored: 100,
                 not_kept: 0,
+                replies: 96,
+                recovered: 9,
                 reading: crate::rpc::ThreadReading {
                     since_ms: Some(1_764_633_600_000),
-                    part_unkept: true,
+                    missing: 3,
+                    earlier: true,
+                    found: 96,
+                    members_uncertain: false,
+                    newcomers_uncertain: false,
                     opened_ms: Some(1_767_225_600_000),
                     more: true,
                 },

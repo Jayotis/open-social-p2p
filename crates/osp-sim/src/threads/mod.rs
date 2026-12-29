@@ -468,7 +468,23 @@ pub enum Did {
         post: String,
         stored: u32,
         not_kept: u32,
+        /// In a run written before the amendment of 2026-12-29 was
+        /// built: the node said earlier replies aren't kept.
+        #[serde(default)]
         part_unkept: bool,
+        /// Replies the look brought, and of them those the node knew
+        /// were missing.
+        #[serde(default)]
+        replies: u32,
+        #[serde(default)]
+        recovered: u32,
+        /// Replies the node knows are missing after it.
+        #[serde(default)]
+        missing: u32,
+        /// It says replies of the thread may be missing: the thread began
+        /// before the date it keeps replies since, or a part fell back.
+        #[serde(default)]
+        uncertain: bool,
         more: bool,
         at_ms: i64,
     },

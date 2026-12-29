@@ -359,6 +359,14 @@ pub(crate) struct DiscussionBytes {
     /// they stay as long as hers does. Counted in `members` or
     /// `newcomers` too.
     pub kept: u64,
+    /// The entries for members' replies let go for room that aren't
+    /// back, by count (6.0h, amended 2026-12-29).
+    pub gone_members: u64,
+    /// The same for newcomers' replies.
+    pub gone_newcomers: u64,
+    /// The peers the community's threads remember being read from, in
+    /// bytes.
+    pub peers_read: u64,
 }
 
 impl DiscussionBytes {
@@ -369,6 +377,7 @@ impl DiscussionBytes {
             + self.deletes
             + self.evidence
             + self.tombstone_bytes()
+            + self.known_bytes()
             + self.waiting
     }
 
@@ -406,11 +415,19 @@ impl DiscussionBytes {
         (self.tombstones + self.tombstones_newcomers) * TOMBSTONE_BYTES
     }
 
-    /// What it holds that isn't a stored record's bytes: texts and
-    /// tombstones. The rest is counted among the community's records,
-    /// stored or waiting.
+    /// What it keeps about replies it doesn't hold, beside the
+    /// tombstones: the entries for replies let go, at
+    /// [`community_reading::GONE_BYTES`] each, and the peers its threads
+    /// remember. They go to no record: `stays` counts them.
+    pub(crate) fn known_bytes(&self) -> u64 {
+        (self.gone_members + self.gone_newcomers) * community_reading::GONE_BYTES + self.peers_read
+    }
+
+    /// What it holds that isn't a stored record's bytes: texts,
+    /// tombstones, and what it keeps about replies it doesn't hold. The
+    /// rest is counted among the community's records, stored or waiting.
     pub(crate) fn beside_records(&self) -> u64 {
-        self.texts + self.tombstone_bytes()
+        self.texts + self.tombstone_bytes() + self.known_bytes()
     }
 }
 
@@ -419,7 +436,8 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
     let row = conn
         .prepare_cached(
             "SELECT members, newcomers, texts, deletes, evidence, tombstones,
-                    tombstones_newcomers, opened, waiting, own, kept
+                    tombstones_newcomers, opened, waiting, own, kept,
+                    gone_members, gone_newcomers, peers_read
              FROM community_discussion WHERE community = ?1",
         )?
         .query_row(params![community], |r| {
@@ -436,6 +454,9 @@ pub(super) fn held(conn: &Connection, community: &str) -> Result<DiscussionBytes
                 waiting: n(8)?,
                 own: n(9)?,
                 kept: n(10)?,
+                gone_members: n(11)?,
+                gone_newcomers: n(12)?,
+                peers_read: n(13)?,
             })
         })
         .optional()?;
@@ -491,6 +512,16 @@ pub(super) fn summed(conn: &Connection, community: &str) -> Result<DiscussionByt
         kept: n(
             "/* check */ SELECT COALESCE(SUM(bytes + text_bytes), 0) FROM community_replies
              WHERE community = ?1 AND kept AND NOT own",
+        )?,
+        gone_members: n("/* check */ SELECT COUNT(*) FROM community_replies_gone g
+             JOIN community_threads_read t ON t.n = g.thread
+             WHERE t.community = ?1 AND NOT g.newcomer")?,
+        gone_newcomers: n("/* check */ SELECT COUNT(*) FROM community_replies_gone g
+             JOIN community_threads_read t ON t.n = g.thread
+             WHERE t.community = ?1 AND g.newcomer")?,
+        peers_read: n(
+            "/* check */ SELECT COALESCE(SUM(length(peers)), 0) FROM community_threads_read
+             WHERE community = ?1",
         )?,
     })
 }
@@ -603,7 +634,7 @@ pub(super) fn make_room(
     if let Some(thread) = older.filter(|_| !own)
         && d.opened + size > theirs
     {
-        let gave = give_opened(tx, &c, owner, Some(thread), under, need, now)?;
+        let gave = give_opened(tx, &c, owner, Some(thread), under, need, room.half, now)?;
         if gave < need {
             return Ok(None);
         }
@@ -619,7 +650,16 @@ pub(super) fn make_room(
     let _past =
         level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
-        gave += give_opened(tx, &c, owner, None, under, need.min(d.opened - theirs), now)?;
+        gave += give_opened(
+            tx,
+            &c,
+            owner,
+            None,
+            under,
+            need.min(d.opened - theirs),
+            room.half,
+            now,
+        )?;
     }
     let copies = |need: &mut u64, freed: &mut Freed| -> Result<()> {
         if *need > 0 {
@@ -645,6 +685,7 @@ pub(super) fn make_room(
         only: Some(Part::Members),
         moves_horizon: true,
         under,
+        half: room.half,
     };
     if own {
         // The owner's own comes before copies and before others' talk:
@@ -666,7 +707,7 @@ pub(super) fn make_room(
         }
         gave += tips.give(tx, &c, need.saturating_sub(gave))?;
     } else {
-        gave += level_cut(tx, &c, author, size, need, owner, under, now)?;
+        gave += level_cut(tx, &c, author, size, need, owner, under, room.half, now)?;
     }
     if gave < need {
         return Ok(None);
@@ -875,6 +916,7 @@ fn level_cut(
     need: u64,
     owner: Option<&str>,
     under: Option<&str>,
+    half: u64,
     now: i64,
 ) -> Result<u64> {
     let mut gave = 0u64;
@@ -940,7 +982,7 @@ fn level_cut(
                 drop_waiting(tx, &id)?;
                 bytes
             }
-            Some((tip, None)) => let_go_for_room(tx, community, &tip, now)?.bytes,
+            Some((tip, None)) => let_go_for_room(tx, community, &tip, half, now)?.bytes,
             None => break,
         };
     }
@@ -958,6 +1000,7 @@ pub(crate) fn opened_room(half: u64) -> u64 {
 /// oldest tips first, never `owner`'s own, none of `except`'s, and not
 /// `under`. The horizon stays: they're dated before it. Returns the
 /// bytes.
+#[allow(clippy::too_many_arguments)]
 fn give_opened(
     tx: &Transaction,
     community: &str,
@@ -965,6 +1008,7 @@ fn give_opened(
     except: Option<&str>,
     under: Option<&str>,
     need: u64,
+    half: u64,
     now: i64,
 ) -> Result<u64> {
     let owner = owner.unwrap_or_default();
@@ -976,7 +1020,7 @@ fn give_opened(
             else {
                 break;
             };
-            gave += let_go_for_room(tx, community, &tip, now)?.bytes;
+            gave += let_go_for_room(tx, community, &tip, half, now)?.bytes;
         }
         if gave >= need {
             break;
@@ -991,13 +1035,48 @@ struct Gone {
     parent: Option<String>,
     published_ms: i64,
     thread: String,
+    author: String,
+    part: Part,
+    /// Its author had taken it back: it left a tombstone.
+    taken_back: bool,
 }
 
-/// `let_go`, for room: the reply's thread is noted as not kept whole
-/// here (6.0h).
-fn let_go_for_room(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone> {
-    let gone = let_go(tx, community, id, now)?;
-    community_reading::note_let_go(tx, community, &gone.thread, now)?;
+/// `let_go`, for room: the node remembers the reply as one it held and
+/// let go, inside the entries' allocation of `half`, discussion's half
+/// (6.0h, amended 2026-12-29). Not one its author had taken back: the
+/// tombstone says so, and there's nothing to get back.
+///
+/// The bytes it gives are the room made: the reply's, less its entry's,
+/// which is counted in the same room, and more by the entries of a
+/// thread that fell back for it. A caller that lets replies go until a
+/// record fits is then never short by the entries it made.
+fn let_go_for_room(
+    tx: &Transaction,
+    community: &str,
+    id: &str,
+    half: u64,
+    now: i64,
+) -> Result<Gone> {
+    let mut gone = let_go(tx, community, id, now)?;
+    if !gone.taken_back {
+        let before = community_reading::entries(tx, community)?;
+        community_reading::note_let_go(
+            tx,
+            community,
+            &community_reading::WentForRoom {
+                id,
+                thread: &gone.thread,
+                author: &gone.author,
+                published_ms: gone.published_ms,
+                part: gone.part,
+            },
+            half,
+            now,
+        )?;
+        let after = community_reading::entries(tx, community)?;
+        gone.bytes = (gone.bytes + before * community_reading::GONE_BYTES)
+            .saturating_sub(after * community_reading::GONE_BYTES);
+    }
     Ok(gone)
 }
 
@@ -1031,16 +1110,18 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut bytes = bytes.max(0) as u64;
+    let mut taken_back = false;
     for (delete, size, actor) in deletes {
         if actor == author {
             entomb(tx, community, id, &actor, part != "members", now)?;
+            taken_back = true;
         }
         remove_record(tx, community, &delete)?;
         bytes += size.max(0) as u64;
     }
     remove_record(tx, community, id)?;
     #[cfg(feature = "sim")]
-    super::discussion_gone::reply(tx, community, id, &part, &author, bytes, now)?;
+    super::discussion_gone::reply(tx, community, id, &part, &author, bytes, taken_back, now)?;
     // One of the owner's kept the replies above it.
     if own && let Some(parent) = &parent {
         keep_no_more(tx, parent)?;
@@ -1050,6 +1131,12 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
         parent,
         published_ms,
         thread,
+        author,
+        part: match part.as_str() {
+            "members" => Part::Members,
+            _ => Part::Newcomers,
+        },
+        taken_back,
     })
 }
 
@@ -1112,6 +1199,9 @@ struct Tips<'a> {
     /// The reply the one room is made for is under: it doesn't go for
     /// its own answer.
     under: Option<&'a str>,
+    /// Discussion's half: what the entries for the replies that go are
+    /// bounded by (`community_reading::note_let_go`).
+    half: u64,
 }
 
 impl Tips<'_> {
@@ -1160,7 +1250,7 @@ impl Tips<'_> {
                         if !self.may_go(tx, &id, owner)? {
                             break;
                         }
-                        let gone = let_go_for_room(tx, community, &id, self.now)?;
+                        let gone = let_go_for_room(tx, community, &id, self.half, self.now)?;
                         freed += gone.bytes;
                         newest = newest.max(Some(gone.published_ms));
                         next = gone.parent;
@@ -1230,6 +1320,7 @@ impl GivesRoom for Discussion<'_> {
             only: None,
             moves_horizon: true,
             under: None,
+            half: self.half,
         };
         let mut removed = 0;
         // Older replies the owner opened, past their half of discussion's
@@ -1243,6 +1334,7 @@ impl GivesRoom for Discussion<'_> {
                 None,
                 None,
                 need.min(d.opened - theirs),
+                self.half,
                 self.now,
             )?;
         }
@@ -1576,11 +1668,24 @@ impl Db {
     }
 
     /// A round's upkeep of `community`'s discussion: its tombstones kept
-    /// inside their tenth of `half`. Returns how many went.
+    /// inside their tenth of `half`, and what it keeps about replies it
+    /// doesn't hold inside theirs, for a `half` that got smaller since
+    /// they were written: the entries for replies let go, each part by
+    /// itself, and the peers its threads remember. Returns how many
+    /// tombstones went.
+    ///
+    /// With nothing over its room each is one read of the community's
+    /// row.
     pub(crate) fn discussion_round(&self, community: &CommunityId, half: u64) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let gone = bound_tombstones(&tx, &community.to_string(), half)?;
+        let c = community.to_string();
+        let gone = bound_tombstones(&tx, &c, half)?;
+        let now = crate::db::now_ms();
+        for part in [Part::Members, Part::Newcomers] {
+            community_reading::bound_gone(&tx, &c, part, half, now)?;
+        }
+        community_reading::bound_peers(&tx, &c, half)?;
         tx.commit()?;
         Ok(gone)
     }
@@ -1775,6 +1880,15 @@ pub(in crate::db) mod tests {
             .unwrap()
     }
 
+    /// What a node keeps for a reply it let go for room, counted in the
+    /// same room (6.0h, amended 2026-12-29).
+    const ENTRY: u64 = community_reading::GONE_BYTES;
+
+    /// The room letting a reply go makes: its bytes, less its entry's.
+    fn frees(said: &Said) -> u64 {
+        size(said) - ENTRY
+    }
+
     fn give(db: &Db, t: &Talk, owner: Option<&SecretKey>, need: u64, now: i64) -> u64 {
         let owner = owner.map(|k| k.public().to_string());
         let talk = Discussion {
@@ -1844,20 +1958,26 @@ pub(in crate::db) mod tests {
                 .map(|s| s.1.bytes() as u64)
                 .sum::<u64>()
         });
-        assert_eq!(give(&db, &t, None, 1, now), size(&beside));
+        // What a reply that goes for room makes is its bytes less its
+        // entry's: the node remembers that it let it go.
+        assert_eq!(give(&db, &t, None, 1, now), frees(&beside));
         assert_eq!(since(&db, &t), Some(at(2)));
         // The only tips now are Kim's of day 5 and day 6: the chain goes
         // from its last reply up, and then the newest.
-        assert_eq!(give(&db, &t, None, size(&d) + 1, now), size(&d) + size(&b));
+        assert_eq!(
+            give(&db, &t, None, frees(&d) + 1, now),
+            frees(&d) + frees(&b)
+        );
         assert!(held(&db, &a.0) && !held(&db, &b.0) && held(&db, &e.0));
         assert_eq!(
             give(&db, &t, None, u64::MAX, now),
-            size(&a) + size(&e),
+            frees(&a) + frees(&e),
             "all of it can go"
         );
         assert_eq!(db.discussion_bytes(&c).unwrap().all(), {
-            // The declarations stay for their 20 minutes.
-            db.discussion_bytes(&c).unwrap().evidence
+            // The declarations stay for their 20 minutes, and an entry
+            // for each of the five that went.
+            db.discussion_bytes(&c).unwrap().evidence + 5 * ENTRY
         });
         assert_eq!(essential_bytes(&db, &c), before);
         assert_eq!(since(&db, &t), Some(at(6)));
@@ -1868,8 +1988,8 @@ pub(in crate::db) mod tests {
         // the newest.
         let (_d2, his) = listening(&t);
         fill(&his);
-        assert_eq!(give(&his, &t, Some(jo), 1, now), size(&e));
-        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), size(&d));
+        assert_eq!(give(&his, &t, Some(jo), 1, now), frees(&e));
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), frees(&d));
         for kept in [&beside, &a, &b] {
             assert!(held(&his, &kept.0));
         }
@@ -1933,8 +2053,8 @@ pub(in crate::db) mod tests {
         assert_eq!(bytes().could_go(), size(&d));
         assert_eq!(bytes(), summed(&his.conn(), &c.to_string()).unwrap());
 
-        // What could go is what goes.
-        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), size(&d));
+        // What could go is what goes, less the entry it leaves.
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), frees(&d));
         assert_eq!(bytes().could_go(), 0);
         assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), 0);
         for kept in [&a, &b, &e, &f] {
@@ -1952,7 +2072,7 @@ pub(in crate::db) mod tests {
         assert_eq!((bytes().own, bytes().kept), (size(&f), size(&e)));
         assert_eq!(bytes().could_go(), size(&a));
         assert_eq!(bytes(), summed(&his.conn(), &c.to_string()).unwrap());
-        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), size(&a));
+        assert_eq!(give(&his, &t, Some(jo), u64::MAX, now), frees(&a));
     }
 
     /// 6.0d: a reply that doesn't fit lets copies go while discussion
@@ -1991,10 +2111,11 @@ pub(in crate::db) mod tests {
         let one = size(&said[0]);
         hear_with(&db, &said[0], &kim_s, now).unwrap();
         // Half holds three replies and Kim's declaration, and not a
-        // fourth; nothing is free.
+        // fourth; nothing is free but the room of an entry, which a
+        // reply that goes leaves.
         let full = DiscussionRoom {
             half: 4 * one,
-            free: 0,
+            free: ENTRY,
             media_room: 10_000,
             woken: false,
         };
@@ -2015,7 +2136,7 @@ pub(in crate::db) mod tests {
         let admitted = admit(&db, &said[3], full, now);
         assert!(matches!(admitted.received, Received::Stored { .. }));
         assert!(admitted.copies.is_empty());
-        assert_eq!(admitted.freed, vec![(c, one)]);
+        assert_eq!(admitted.freed, vec![(c, one - ENTRY)]);
         assert!(!held(&db, &said[0].0) && held(&db, &said[3].0));
         assert_eq!(db.community_held_bytes(&c).unwrap(), 1000);
 
@@ -2085,10 +2206,11 @@ pub(in crate::db) mod tests {
             emoji(mallory, &mallory_s, 3, None),
         );
         let (m1, m2, m3, m4) = (word(1), word(2), word(3), word(4));
-        // The tenth holds four emoji replies, and nothing is free.
+        // The tenth holds four emoji replies, and nothing is free but
+        // the room of the entry a reply that goes leaves.
         let sure = size(&j1) + size(&j2) + size(&x1) + size(&x2) + 8;
         let empty = room(10 * sure, u64::MAX);
-        let full = room(10 * sure, 16);
+        let full = room(10 * sure, 16 + ENTRY);
 
         hear_with(&db, &m1, &kim_s, now).unwrap();
         hear(&db, &m2, now).unwrap();
@@ -2177,9 +2299,10 @@ pub(in crate::db) mod tests {
         let word = |n: i64, text: &str| say(kim, &t, None, &kim_s, founding(), text, at(2) + n);
         let (x1, x2, x3) = (emoji(1), emoji(2), emoji(3));
         let (m1, m2, m3) = (word(1, "Row 1"), word(2, "Row 2"), word(3, "Row 3"));
-        // The tenth holds two emoji replies, and nothing is free.
+        // The tenth holds two emoji replies, and nothing is free but the
+        // room of the entry a reply that goes leaves.
         let sure = size(&x1) + size(&x2) + 8;
-        let full = room(10 * sure, 16);
+        let full = room(10 * sure, 16 + ENTRY);
         hear_with(&db, &m1, &kim_s, now).unwrap();
         hear(&db, &m2, now).unwrap();
         hear_with(&db, &x1, &mallory_s, now).unwrap();
@@ -2631,10 +2754,11 @@ pub(in crate::db) mod tests {
         let now = at(9);
         let a = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
         let b = say(bob, &t, Some(&a), &bob_s, founding(), "Aren't they", at(3));
-        // Longer than his answer, so that it makes the answer's room.
-        let long = "And the beans did well, and the peas, and the squash. ".repeat(4);
+        // Longer than his answer by more than the entry it leaves, so
+        // that it makes the answer's room.
+        let long = "And the beans did well, and the peas, and the squash. ".repeat(8);
         let beside = say(bob, &t, None, &bob_s, founding(), &long, at(4));
-        assert!(size(&beside) >= size(&b));
+        assert!(frees(&beside) >= size(&b));
         let full = room(u64::MAX / 2, 0);
 
         // Kim's, and Bob's later remark beside it: the remark goes.

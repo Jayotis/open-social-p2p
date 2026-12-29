@@ -1088,6 +1088,10 @@ struct Gone {
     /// For each node, the receipts that left it, by number, and when
     /// each first did.
     receipts: Vec<HashMap<u32, i64>>,
+    /// For each node, the replies it let go with their author's delete
+    /// held, where the world's records bear that out: the author had
+    /// signed a delete of the reply by then.
+    taken_back: Vec<HashSet<u32>>,
     rows: Vec<(usize, DiscussionGone)>,
 }
 
@@ -1097,8 +1101,21 @@ fn read_gone(run: &Run) -> Result<Gone> {
         times: vec![HashMap::new(); run.nodes.len()],
         waited: vec![HashMap::new(); run.nodes.len()],
         receipts: vec![HashMap::new(); run.nodes.len()],
+        taken_back: vec![HashSet::new(); run.nodes.len()],
         rows: Vec::new(),
     };
+    // Each reply its author signed a delete of, and when the first was
+    // signed: from the world's records, not from what a node says.
+    let mut deleted_by_author: HashMap<u32, i64> = HashMap::new();
+    for r in run.recs.iter().filter(|r| r.kind == "delete") {
+        let Some(target) = r.names.as_ref().and_then(|id| run.rec_by_id(id)) else {
+            continue;
+        };
+        if target.kind == "reply" && target.author == r.author {
+            let at = deleted_by_author.entry(target.n).or_insert(r.published_ms);
+            *at = (*at).min(r.published_ms);
+        }
+    }
     for x in 0..run.nodes.len() {
         let path = run.node_dir(x).join("gone.jsonl");
         if !path.exists() {
@@ -1110,6 +1127,13 @@ fn read_gone(run: &Run) -> Result<Gone> {
             {
                 gone.reply[x].insert(n, (row.why, row.at_ms));
                 gone.times[x].entry(n).or_default().push(row.at_ms);
+                if row.taken_back
+                    && deleted_by_author
+                        .get(&n)
+                        .is_some_and(|signed| *signed <= row.at_ms)
+                {
+                    gone.taken_back[x].insert(n);
+                }
             }
             if row.kind == "waiting"
                 && let Some(id) = &row.id
@@ -1130,6 +1154,16 @@ fn read_gone(run: &Run) -> Result<Gone> {
         }
     }
     Ok(gone)
+}
+
+/// Whether reply `n`, which went for room, is settled on the node whose
+/// view of its thread is `t`: the node holds it again, or knows its
+/// author took it back.
+fn settled(t: &ThreadSeen, n: u32) -> bool {
+    t.deleted.contains(&n)
+        || t.replies
+            .iter()
+            .any(|r| r.0 == n && r.1 & (LIVE | DELETED) != 0)
 }
 
 fn why_word(why: GoneWhy) -> &'static str {
@@ -1207,7 +1241,7 @@ struct DayCost {
     held_by_none: u64,
     held_by_three: u64,
     held_share: f64,
-    /// Node-threads that say earlier replies aren't kept.
+    /// Node-threads that say replies are missing, or may be.
     part_unkept: u64,
     not_active: u64,
 }
@@ -1265,6 +1299,11 @@ struct Days {
     /// Rounds after which a node's horizon stood later, and earlier.
     horizon_on: u64,
     horizon_back: u64,
+    /// At the last day's end, over every node: the threads of which it
+    /// counts a reply as missing, and those of which it says replies of
+    /// a part may be (6.0h, amended 2026-12-29).
+    threads_say_missing: u64,
+    threads_say_uncertain: u64,
     moved: u64,
     /// Replies whose author two nodes with the same evidence described
     /// differently.
@@ -1322,6 +1361,9 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
     };
     // What each node holds now, by post; and who holds each reply live.
     let mut now: Vec<HashMap<String, ThreadSeen>> = vec![HashMap::new(); run.nodes.len()];
+    // For each node and thread, the replies that ever went for room
+    // there, by number: members' and newcomers'.
+    let mut went: Vec<HashMap<String, [HashSet<u32>; 2]>> = vec![HashMap::new(); run.nodes.len()];
     // A tenth of discussion's half on each node, as its last line had it.
     let mut tenth: Vec<u64> = vec![0; run.nodes.len()];
     let mut holders: HashMap<u32, u32> = HashMap::new();
@@ -1464,21 +1506,60 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                 }
             }
         }
-        // A reply that went for room: the node says part of its thread
-        // isn't kept.
+        // A reply that went for room (6.0h, amended 2026-12-29). Unless
+        // the node holds it again or knows its author took it back, the
+        // node counts it as missing, or says that replies of its part may
+        // be. In a run written before the amendment was built, the node
+        // says part of the thread isn't kept.
+        let mut touched: HashSet<(usize, String)> = HashSet::new();
         for (x, row) in &gone.rows {
             let for_room = !matches!(row.why, GoneWhy::Closed | GoneWhy::Tombstones);
             if row.kind != "reply" || !for_room || run.day_of(row.at_ms) != day {
                 continue;
             }
+            let n = row.id.as_ref().and_then(|id| run.rec_n.get(id)).copied();
             let post = row
                 .id
                 .as_ref()
                 .and_then(|id| run.rec_by_id(id))
                 .and_then(|r| r.thread.as_ref())
                 .and_then(|t| run.post_of_thread.get(t));
+            let newcomer = row.part.as_deref() != Some("members");
+            // One that went with its author's delete held leaves a
+            // tombstone and nothing to get back: the node owes no word of
+            // it, then or once the tombstone itself has gone for room.
+            // The node's log says so, and the author's signed delete in
+            // the world's records must bear it out.
+            if row.taken_back {
+                let signed = n.is_some_and(|n| gone.taken_back[*x].contains(&n));
+                d.says_unkept.check(signed, || {
+                    format!(
+                        "{} let reply {} go at {} as one its author had taken back, and its author had signed no delete of it by then",
+                        run.name(*x),
+                        Run::short(row.id.as_deref().unwrap_or("")),
+                        run.when(row.at_ms)
+                    )
+                });
+                continue;
+            }
+            if let (Some(n), Some(post)) = (n, post) {
+                let parts = went[*x].entry(post.clone()).or_default();
+                parts[usize::from(newcomer)].insert(n);
+                touched.insert((*x, post.clone()));
+            }
             if let Some(t) = post.and_then(|p| now[*x].get(p)) {
-                d.says_unkept.check(t.part_unkept, || {
+                let said = match t.says {
+                    Some(s) => {
+                        n.is_some_and(|n| settled(t, n))
+                            || s.missing > 0
+                            || match newcomer {
+                                true => s.newcomers_uncertain,
+                                false => s.members_uncertain,
+                            }
+                    }
+                    None => t.part_unkept == Some(true),
+                };
+                d.says_unkept.check(said, || {
                     format!(
                         "{} let reply {} go at {} ({}) and says nothing of thread {}",
                         run.name(*x),
@@ -1490,6 +1571,48 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                 });
             }
         }
+        // And it counts every one of them: in each thread a reply went
+        // from today, the replies that ever went for room and aren't
+        // settled are no more than the node says are missing, a part it
+        // says is uncertain left out. Not judged in a thread with a
+        // closure or a reopening: one dated where the thread is closed
+        // isn't counted while it is, and the day's line doesn't say
+        // which dates those are.
+        for (x, post) in touched {
+            let Some(t) = now[x].get(&post) else { continue };
+            let (Some(s), true) = (t.says, t.closings.is_empty()) else {
+                continue;
+            };
+            let open = |newcomer: bool| -> usize {
+                went[x][&post][usize::from(newcomer)]
+                    .iter()
+                    .filter(|n| !settled(t, **n))
+                    .count()
+            };
+            let owed = match s.members_uncertain {
+                true => 0,
+                false => open(false),
+            } + match s.newcomers_uncertain {
+                true => 0,
+                false => open(true),
+            };
+            d.says_unkept.check(s.missing as usize >= owed, || {
+                format!(
+                    "{} at day {day}'s end: {owed} replies of thread {} went for room and aren't back, and it says {} are missing",
+                    run.name(x),
+                    Run::short(&post),
+                    s.missing
+                )
+            });
+        }
+        let says = |what: fn(&super::seen::Says) -> bool| -> u64 {
+            now.iter()
+                .flat_map(|threads| threads.values())
+                .filter(|t| t.says.as_ref().is_some_and(what))
+                .count() as u64
+        };
+        d.threads_say_missing = says(|s| s.missing > 0);
+        d.threads_say_uncertain = says(|s| s.members_uncertain || s.newcomers_uncertain);
         for post in &changed {
             agree(run, &mut d, day, post, &now);
         }
@@ -1570,7 +1693,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         cost.part_unkept = now
             .iter()
             .flat_map(|threads| threads.values())
-            .filter(|t| t.part_unkept)
+            .filter(|t| t.says_something())
             .count() as u64;
         d.costs.push(cost);
     }
@@ -2838,6 +2961,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         placements_unheld,
         horizon_on,
         horizon_back,
+        threads_say_missing,
+        threads_say_uncertain,
         moved,
         standing_differs,
         ..
@@ -3013,7 +3138,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             5,
             Sort::Integrity,
             "A node that let a reply go for room says earlier replies of that thread aren't kept.",
-            "",
+            "As amended on 2026-12-29 (ADR 0049, 6.0h): for every reply a node let go for room, doesn't hold again, and whose author hasn't taken it back, the node's answer for that thread counts it as missing, or says replies of that part may be missing. Judged twice: on each reply as it goes, and on each thread a reply went from that day, where the replies that ever went and aren't back are no more than the node counts. A reply the node's log says went with its author's delete held is owed no word, then or after its tombstone has gone for room, and is judged on that claim: its author had signed a delete of it by then, by the world's records. The count isn't judged in a thread with a closure or a reopening. A run written before the amendment was built is judged by what its nodes said then: that part of the thread isn't kept.",
         ),
         confirmed_two.mark(
             "confirmed_needs_two",
@@ -3287,6 +3412,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         count(format!("received_{name}"), n);
     }
     count("horizon_on".into(), days_horizon.0);
+    count("threads_say_missing".into(), threads_say_missing);
+    count("threads_say_uncertain".into(), threads_say_uncertain);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
     count("standing_differs".into(), standing_differs);

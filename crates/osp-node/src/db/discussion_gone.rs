@@ -107,6 +107,11 @@ pub struct Gone {
     pub count: u64,
     pub bytes: u64,
     pub at_ms: i64,
+    /// A reply that went with its author's delete held: the node keeps a
+    /// tombstone for it and no entry among the replies it knows are
+    /// missing (ADR 0049, 6.0h, amended 2026-12-29).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken_back: bool,
 }
 
 /// Whether any node of this process keeps the rows.
@@ -131,7 +136,8 @@ impl Drop for Because {
     }
 }
 
-/// Notes that a reply went.
+/// Notes that a reply went, and whether its author had taken it back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn reply(
     tx: &Transaction,
     community: &str,
@@ -139,6 +145,7 @@ pub(super) fn reply(
     part: &str,
     author: &str,
     bytes: u64,
+    taken_back: bool,
     now: i64,
 ) -> Result<()> {
     note(
@@ -151,7 +158,17 @@ pub(super) fn reply(
         1,
         bytes,
         now,
-    )
+    )?;
+    if taken_back && ON.load(Ordering::Relaxed) {
+        // The row just written, if this node keeps them.
+        if let Ok(mut mark) = tx.prepare_cached(
+            "UPDATE temp.discussion_gone SET taken_back = 1
+             WHERE n = (SELECT MAX(n) FROM temp.discussion_gone) AND id = ?1",
+        ) {
+            mark.execute(params![id])?;
+        }
+    }
+    Ok(())
 }
 
 /// Notes that the record of discussion `id`, which waits in the pending
@@ -286,7 +303,8 @@ impl Db {
                  why       TEXT NOT NULL,
                  count     INTEGER NOT NULL,
                  bytes     INTEGER NOT NULL,
-                 at_ms     INTEGER NOT NULL
+                 at_ms     INTEGER NOT NULL,
+                 taken_back INTEGER NOT NULL DEFAULT 0
              );",
         )?;
         ON.store(true, Ordering::Relaxed);
@@ -388,7 +406,7 @@ impl Db {
     pub(crate) fn take_gone(&self) -> Result<Vec<Gone>> {
         let conn = self.conn();
         let Ok(mut rows) = conn.prepare_cached(
-            "SELECT community, kind, id, part, author, why, count, bytes, at_ms
+            "SELECT community, kind, id, part, author, why, count, bytes, at_ms, taken_back
              FROM temp.discussion_gone ORDER BY n",
         ) else {
             return Ok(Vec::new());
@@ -405,6 +423,7 @@ impl Db {
                     count: r.get::<_, i64>(6)?.max(0) as u64,
                     bytes: r.get::<_, i64>(7)?.max(0) as u64,
                     at_ms: r.get(8)?,
+                    taken_back: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

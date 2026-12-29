@@ -963,3 +963,247 @@ fn a_subscription_paused_before_pause_times_resumes_as_it_would_have() {
     assert_eq!(db.reachable_peers(&birds).unwrap(), [dave]);
     assert_eq!(db.forget_quiet_peers(back + 100 * day).unwrap(), 0);
 }
+
+/// A database from before a node knew which replies it had let go (ADR
+/// 0049, amended 2026-12-29, point 6) is carried over conservatively.
+/// Such a node kept, for a thread, when a reply of it last went for room
+/// and when a peer's list of it was last read whole: never which replies
+/// went, or whose.
+///
+/// - **The tomatoes:** a reply went for room, and a list was read whole
+///   since, so the old rule had gone quiet. It warns again, for members'
+///   and newcomers' replies both, and takes no entry when another reply
+///   goes.
+/// - **The carrots:** a reply went, and the owner never opened it. The
+///   same.
+/// - **The beans:** opened, with a peer's list left partway at 100. The
+///   place is kept, and the next look reads on from it. Nothing fell
+///   back.
+/// - **The dill:** opened, and a list read whole. That date isn't
+///   carried over and clears nothing: what's said of its earlier replies
+///   is the horizon's to say (`thread_began`), as before.
+///
+/// Nothing is made up: no entry and no remembered peer exists after the
+/// migration, and the budget's count of discussion matches the rows.
+#[test]
+fn a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts() {
+    use iroh::{EndpointId, SecretKey};
+    use osp_proto::{
+        CommunityId, ObjectId,
+        community::{ThreadId, thread_id},
+    };
+
+    use super::community_discussion::Part;
+    use super::community_reading::{
+        GONE_BYTES, MISSING_STEP, ThreadRead, WentForRoom, note_let_go,
+    };
+
+    let before_missing = MIGRATIONS
+        .iter()
+        .position(|step| *step == MISSING_STEP)
+        .expect("the step is one of the migrations");
+    let hour = 60 * 60 * 1000;
+    let now: i64 = 1_800_000_000_000;
+    let gardeners = CommunityId::from_bytes([7; 32]);
+    let thread = |n: u8| thread_id(&gardeners, &ObjectId::from_bytes([n; 32]));
+    let (tomatoes, carrots, beans, dill, endive) =
+        (thread(1), thread(2), thread(3), thread(4), thread(5));
+    let lee: EndpointId = SecretKey::from_bytes(&[9; 32]).public();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute_batch(SCHEMA).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..before_missing], migration_step).unwrap();
+        assert_eq!(version(&conn), before_missing as i64);
+        conn.execute(
+            "INSERT INTO community_subscriptions (community, state, since_ms)
+             VALUES (?1, 'active', ?2)",
+            rusqlite::params![gardeners.to_string(), now - 100 * hour],
+        )
+        .unwrap();
+        // opened, let go, read whole, peer, after, more, clean
+        type Row = (
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            i64,
+            bool,
+            bool,
+        );
+        let rows: [(ThreadId, Row); 4] = [
+            (
+                tomatoes,
+                (
+                    Some(now - 9 * hour),
+                    Some(now - 8 * hour),
+                    Some(now - 2 * hour),
+                    Some(lee.to_string()),
+                    40,
+                    false,
+                    true,
+                ),
+            ),
+            (
+                carrots,
+                (None, Some(now - 7 * hour), None, None, 0, false, false),
+            ),
+            (
+                beans,
+                (
+                    Some(now - 6 * hour),
+                    None,
+                    None,
+                    Some(lee.to_string()),
+                    100,
+                    true,
+                    false,
+                ),
+            ),
+            (
+                dill,
+                (
+                    Some(now - 5 * hour),
+                    None,
+                    Some(now - 4 * hour),
+                    Some(lee.to_string()),
+                    17,
+                    false,
+                    true,
+                ),
+            ),
+        ];
+        for (thread, (opened, let_go, whole, peer, after, more, clean)) in rows {
+            conn.execute(
+                "INSERT INTO community_threads_read
+                     (community, thread, opened_ms, let_go_ms, whole_ms, peer, after, more, clean)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    gardeners.to_string(),
+                    thread.to_string(),
+                    opened,
+                    let_go,
+                    whole,
+                    peer,
+                    after,
+                    more,
+                    clean
+                ],
+            )
+            .unwrap();
+        }
+        let mut before = contents_but(&conn, COLUMNS_ADDED_SINCE);
+        // The table this step makes again, and the one it adds.
+        before.remove("community_threads_read");
+        before
+    };
+
+    let db = Db::open(&path).unwrap();
+    let read = |thread: &ThreadId| db.thread_read(&gardeners, thread).unwrap();
+    // The tomatoes and the carrots warn, for both parts, from when the
+    // reply went.
+    let went = Some(now - 8 * hour);
+    assert_eq!(
+        read(&tomatoes),
+        ThreadRead {
+            opened_ms: Some(now - 9 * hour),
+            members_fell_ms: went,
+            newcomers_fell_ms: went,
+            ..Default::default()
+        },
+        "the list read whole since clears nothing, and isn't remembered"
+    );
+    let went = Some(now - 7 * hour);
+    assert_eq!(
+        read(&carrots),
+        ThreadRead {
+            members_fell_ms: went,
+            newcomers_fell_ms: went,
+            ..Default::default()
+        }
+    );
+    // The beans read on from their place.
+    assert_eq!(
+        read(&beans),
+        ThreadRead {
+            opened_ms: Some(now - 6 * hour),
+            peer: Some(lee),
+            after: 100,
+            more: true,
+            ..Default::default()
+        }
+    );
+    // The dill: opened, and nothing else.
+    assert_eq!(
+        read(&dill),
+        ThreadRead {
+            opened_ms: Some(now - 5 * hour),
+            ..Default::default()
+        }
+    );
+    // Nothing made up, and the budget's count matches the rows (the test
+    // build adds them up).
+    let count = |table: &str| -> i64 {
+        db.conn()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count("community_replies_gone"), 0);
+    assert_eq!(count("community_threads_read"), 4);
+    assert_eq!(db.discussion_bytes(&gardeners).unwrap().known_bytes(), 0);
+    for thread in [&tomatoes, &carrots, &beans, &dill] {
+        assert_eq!(db.thread_missing(&gardeners, thread).unwrap(), 0);
+        assert_eq!(db.thread_found(&gardeners, thread).unwrap(), 0);
+    }
+
+    // Another reply goes. The tomatoes take no entry, for either part;
+    // the beans and a thread with no row before do.
+    let half = 100 * 10 * GONE_BYTES;
+    let goes = |thread: &ThreadId, n: u8, part: Part| -> bool {
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        let kept = note_let_go(
+            &tx,
+            &gardeners.to_string(),
+            &WentForRoom {
+                id: &ObjectId::from_bytes([n; 32]).to_string(),
+                thread: &thread.to_string(),
+                author: &SecretKey::from_bytes(&[n; 32]).public().to_string(),
+                published_ms: now - 50 * hour,
+                part,
+            },
+            half,
+            now,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        kept
+    };
+    assert!(!goes(&tomatoes, 21, Part::Members));
+    assert!(!goes(&tomatoes, 22, Part::Newcomers));
+    assert!(!goes(&carrots, 23, Part::Members));
+    assert!(goes(&beans, 24, Part::Members));
+    assert!(goes(&endive, 25, Part::Newcomers));
+    assert_eq!(count("community_replies_gone"), 2);
+    assert_eq!(read(&tomatoes).gone_members, 0);
+    assert_eq!(read(&beans).gone_members, 1);
+    assert_eq!(read(&endive).gone_newcomers, 1);
+    let kept = db.discussion_bytes(&gardeners).unwrap();
+    assert_eq!((kept.gone_members, kept.gone_newcomers), (1, 1));
+    drop(db);
+
+    // Everything else is as it was.
+    let conn = open_raw(&path);
+    let mut after = contents_but(&conn, COLUMNS_ADDED_SINCE);
+    for made in ["community_threads_read", "community_replies_gone"] {
+        after.remove(made);
+    }
+    // The community's discussion row is made with its first entry, and
+    // what the store derives from its records is built when it opens.
+    after.remove("community_discussion");
+    let mut before = before;
+    before.remove("community_discussion");
+    after.retain(|table, _| before.contains_key(table));
+    assert_eq!(before, after);
+}

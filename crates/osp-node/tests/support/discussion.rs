@@ -237,6 +237,13 @@ pub enum Lie {
     /// No lie: it lists a community's content this many records to a
     /// page, as a node may, and says the list goes on.
     Pages(usize),
+    /// Its list of any thread is empty, and it says the list ends there.
+    NoThreads,
+    /// It lists what the node behind it lists, and once it has been
+    /// asked for a thread it sends no record it's asked for. (Before
+    /// that it answers as the node behind it does, or no node would
+    /// take it for a peer of the community.)
+    Withholds,
 }
 
 /// A peer that lies in its lists, in front of a real node (module docs).
@@ -298,6 +305,18 @@ impl ProtocolHandler for Liar {
                 CommunityRequest::Get { ids, .. } => {
                     self.fetched.lock().unwrap().extend(ids.iter().copied());
                     let mut answer = self.pass_on(&req).await;
+                    let listed = self
+                        .asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(_, k)| *k == "thread");
+                    if let (Lie::Withholds, true, CommunityResponse::Records { records, beside }) =
+                        (self.lie, listed, &mut answer)
+                    {
+                        records.clear();
+                        beside.clear();
+                    }
                     if let CommunityResponse::Records { records, beside } = &mut answer {
                         for (obj, text) in self.added.lock().unwrap().iter() {
                             if ids.contains(&obj.id()) {
@@ -311,6 +330,14 @@ impl ProtocolHandler for Liar {
                                 });
                             }
                         }
+                    }
+                    answer
+                }
+                CommunityRequest::Thread { .. } if matches!(self.lie, Lie::NoThreads) => {
+                    let mut answer = self.pass_on(&req).await;
+                    if let CommunityResponse::Ids { records, more, .. } = &mut answer {
+                        records.clear();
+                        *more = false;
                     }
                     answer
                 }
@@ -363,6 +390,8 @@ impl ProtocolHandler for Liar {
                                 | Lie::Deletes(_)
                                 | Lie::LosesPaths
                                 | Lie::Pages(_)
+                                | Lie::NoThreads
+                                | Lie::Withholds
                                 | Lie::Watches => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {

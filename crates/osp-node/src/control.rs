@@ -253,6 +253,8 @@ impl Core {
                 ClientResponse::CommunityThreadOpened {
                     stored: page.stored as u32,
                     not_kept: page.not_kept as u32,
+                    replies: page.replies as u32,
+                    recovered: page.recovered as u32,
                     reading: page.reading,
                 }
             }
