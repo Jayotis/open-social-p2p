@@ -12,7 +12,9 @@ in Markdown. Asked for by the maintainer for stage 6.5's exploratory round
    storage pressure, and what went for files;
 5. how long a node waited for a tenth of its room, and what it lacked;
 6. asks for records the harness's register doesn't hold;
-7. what a node's round costs as the days go by.
+7. what a node's round costs as the days go by;
+8. the replies a node's log leaves waiting, looked up in its database;
+9. the posts the judge says stopped being shown, with their receipts.
 
 Nothing here is a mark: `osp-threads report` judges. Two sources are kept
 apart throughout. "Pulls" is a node's own event log: what it asked a peer
@@ -673,12 +675,14 @@ def budget(run):
         for g in rows_:
             key = (g["kind"], g["why"], g.get("part") or "")
             kinds[key] += 1
-            if g["kind"] == "receipt":
+            # A receipt past a placement's four, and a reply let go with
+            # what it waited for, go by their own rules whatever the room.
+            if g["kind"] in ("receipt", "waiting"):
                 continue
             if name not in first or g["at_ms"] < first[name]:
                 first[name] = g["at_ms"]
                 first_kind[name] = key
-    print("**What left a node, by the node's own rows** (kind, why, whose part). A receipt past a placement's four goes at the round's fit: that is the rule for receipts, not pressure.")
+    print("**What left a node, by the node's own rows** (kind, why, whose part). A receipt past a placement's four goes at the round's fit: that is the rule for receipts, not pressure. A reply that waited goes when what it waited for isn't taken: not pressure either.")
     print()
     table(["Kind", "Why", "Part", "Times"], [[k, w, p or "–", n] for (k, w, p), n in sorted(kinds.items(), key=lambda kv: -kv[1])])
     behind_first = {}
@@ -882,7 +886,7 @@ def unknown_asks(run):
     gone_at = collections.defaultdict(dict)
     for name, rows_ in run.gone.items():
         for g in rows_:
-            if g["id"] in never:
+            if g.get("id") in never:  # a copy of a file that went has no ID
                 gone_at[g["id"]][name] = (g["at_ms"], g["why"], g["kind"])
     same_round = other = 0
     rows = []
@@ -961,6 +965,200 @@ def round_cost(run):
         )
 
 
+def left_waiting(run):
+    """Replies a node's log says came and waited, and names no more."""
+    import bisect
+    import sqlite3
+
+    print("## 8. Replies a node logged as waiting, and never again")
+    print()
+    print(
+        "The judge's mark \"a reply offered is a reply taken\" reads a node's log alone. A reply that waits (for a voucher "
+        "the node hasn't walked yet, or for its thread to be shown) is looked at again by the node's round, and that "
+        "path writes no line: stored, or not held for a reason, the log says neither. So each such reply is looked "
+        "up here in the node's own database at the run's end, and its storing is bounded by the next record the "
+        "log does say was stored (the database numbers records in the order it stored them)."
+    )
+    print()
+    rows, total = [], collections.Counter()
+    unheld = []
+    again = collections.Counter()
+    for n in run.subscribers:
+        name = n["name"]
+        waiting, stored_at, walks = {}, {}, []
+        for line in lines(os.path.join(run.dir_of(name), "events.jsonl")):
+            e = line.get("event")
+            if not isinstance(e, dict):
+                continue
+            kind, v = next(iter(e.items()))
+            if kind == "Came":
+                as_ = v["came_as"]
+                if as_ == "Waiting":
+                    if v.get("kind") == "reply":
+                        waiting[v["id"]] = v["at_ms"]
+                else:
+                    # Came again and was decided: the log has its answer,
+                    # late, and the judge doesn't read it as one.
+                    if waiting.pop(v["id"], None) is not None and v.get("kind") == "reply":
+                        again[as_ if isinstance(as_, str) else next(iter(as_))] += 1
+                    if isinstance(as_, dict) and "Stored" in as_:
+                        stored_at.setdefault(v["id"], v["at_ms"])
+            elif kind in ("Woke", "WaitedOut"):
+                waiting.pop(v["id"], None)
+                if kind == "Woke" and isinstance(v["came_as"], dict) and "Stored" in v["came_as"]:
+                    stored_at.setdefault(v["id"], v["at_ms"])
+            elif kind == "Walked":
+                walks.append((v["at_ms"], v["more"]))
+        if not waiting:
+            continue
+        went = collections.defaultdict(list)
+        for g in run.gone.get(name, ()):
+            if g.get("kind") == "waiting":
+                went[g["id"]].append(g["at_ms"])
+        home = os.path.join(run.d, "homes", name.lower(), "osp.db")
+        if not os.path.exists(home):
+            rows.append([name, len(waiting), "no home kept", "–", "–", "–", "–"])
+            continue
+        db = sqlite3.connect(f"file:{home}?mode=ro&immutable=1", uri=True)
+        logged = sorted((seq, stored_at[i]) for i, seq in db.execute("SELECT id, seq FROM community_records") if i in stored_at)
+        seqs = [s for s, _ in logged]
+        held = let_go = late = 0
+        bounds, rounds_walking = [], []
+        for rid, came in waiting.items():
+            row = db.execute("SELECT seq FROM community_records WHERE id = ?1", (rid,)).fetchone()
+            if row is None:
+                if any(t >= came for t in went.get(rid, ())):
+                    let_go += 1
+                else:
+                    unheld.append((name, rid, came))
+                continue
+            held += 1
+            j = bisect.bisect_left(seqs, row[0])
+            if j < len(logged):
+                bounds.append(max(0.0, (logged[j][1] - came) / 60000))
+            # The rounds the node's walk of its vouchers still had more to do, from the reply's coming.
+            more = 0
+            for at, m in walks:
+                if at >= came:
+                    if not m:
+                        break
+                    more += 1
+            rounds_walking.append(more)
+        total.update(waiting=len(waiting), held=held, let_go=let_go)
+        rows.append(
+            [
+                name,
+                len(waiting),
+                held,
+                let_go,
+                len(waiting) - held - let_go,
+                f"{mid(bounds)} / {most(bounds)}" if bounds else "–",
+                most(rounds_walking) if rounds_walking else "–",
+            ]
+        )
+    if not rows:
+        print("None: every reply a node logged as waiting has a later line.")
+        print()
+        return
+    table(
+        [
+            "Node",
+            "Logged waiting, no later line",
+            "In its database at the end",
+            "Let go while waiting (its rows say)",
+            "Neither",
+            "Minutes to the next logged storing after it: median / most",
+            "Rounds its walk had more to do: most",
+        ],
+        rows,
+    )
+    print(
+        f"In all {total['waiting']}: {total['held']} held at the end, {total['let_go']} let go by the node's rows, "
+        f"{len(unheld)} neither. The minutes are an upper bound: nothing else was stored on the node between."
+    )
+    print()
+    if again:
+        print(
+            "Beside those, replies logged as waiting that came again later and were decided then, which the judge "
+            f"also counts as waiting to the end: {', '.join(f'{k} {v}' for k, v in again.most_common())}. "
+            "\"Had\" is a reply the round had stored meanwhile; \"NotHeld\" one the node doesn't hold for a reason of the rules."
+        )
+        print()
+    for name, rid, came in unheld[:20]:
+        r = run.records.get(rid, {})
+        author = run.by_identity.get(r.get("author"), {}).get("name", "?")
+        later = []
+        for line in lines(os.path.join(run.dir_of(name), "events.jsonl")):
+            e = line.get("event")
+            if isinstance(e, dict) and "Came" in e and e["Came"]["id"] == rid and e["Came"]["at_ms"] > came:
+                as_ = e["Came"]["came_as"]
+                later.append(as_ if isinstance(as_, str) else next(iter(as_)))
+        print(
+            f"- {name}, reply {rid[:8]} by {author}, signed {run.when(r['published_ms']) if r else '?'}, came {run.when(came)}: "
+            f"not in the database at the end; later lines for it: {dict(collections.Counter(later)) or 'none'}"
+        )
+    if unheld:
+        print()
+
+
+def stopped_showing(run):
+    """The posts the judge says stopped being shown: what the node holds of each."""
+    import re
+    import sqlite3
+
+    path = os.path.join(run.d, "marks.json")
+    if not os.path.exists(path):
+        return
+    mark = next((m for m in json.load(open(path))["marks"] if m["key"] == "stays_shown"), None)
+    if not mark or not mark.get("examples"):
+        return
+    print("## 9. Posts that stopped being shown")
+    print()
+    print(
+        "ADR 0049: a placement taken on its author's authority is shown for 72 hours from its date, and no longer "
+        "if two receipts haven't come by then. The judge's mark has no such exception. Each of its examples "
+        f"({mark['failed']} failed), from the node's database at the run's end:"
+    )
+    print()
+    rows = []
+    for ex in mark["examples"]:
+        m = re.match(r"(\S+) on day (\d+): thread ([0-9a-f]+)", ex)
+        if not m:
+            rows.append([ex, "–", "–", "–", "–", "–", "–"])
+            continue
+        name, day, post = m.group(1), int(m.group(2)), m.group(3)
+        home = os.path.join(run.d, "homes", name.lower(), "osp.db")
+        if not os.path.exists(home):
+            rows.append([name, post, "no home kept", "–", "–", "–", "–"])
+            continue
+        db = sqlite3.connect(f"file:{home}?mode=ro&immutable=1", uri=True)
+        for pid, author, published, shown, confirmed in db.execute(
+            "SELECT id, author, published_ms, shown, confirmed FROM community_placements WHERE post LIKE ?1", (post + "%",)
+        ):
+            receipts = db.execute("SELECT COUNT(*) FROM community_receipts WHERE placement = ?1", (pid,)).fetchone()[0]
+            elsewhere = 0
+            for other in run.subscribers:
+                o = os.path.join(run.d, "homes", other["name"].lower(), "osp.db")
+                if other["name"] != name and os.path.exists(o):
+                    odb = sqlite3.connect(f"file:{o}?mode=ro&immutable=1", uri=True)
+                    elsewhere += odb.execute("SELECT COUNT(*) FROM community_placements WHERE id = ?1", (pid,)).fetchone()[0]
+            rows.append(
+                [
+                    name,
+                    post,
+                    run.by_identity.get(author, {}).get("name", "?"),
+                    run.when(published),
+                    f"{((run.t0 + (day + 1) * DAY) - published) / HOUR:.0f}",
+                    f"{receipts}; {'confirmed' if confirmed else 'not confirmed'}; {'shown' if shown else 'not shown'}",
+                    elsewhere,
+                ]
+            )
+    table(
+        ["Node", "Post", "Placed by", "Placement dated", "Hours from then to the end of the day it stopped", "Receipts held; at the end", "Other nodes holding the placement"],
+        rows,
+    )
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -981,6 +1179,8 @@ def main():
     retry(run)
     unknown_asks(run)
     round_cost(run)
+    left_waiting(run)
+    stopped_showing(run)
 
 
 if __name__ == "__main__":
