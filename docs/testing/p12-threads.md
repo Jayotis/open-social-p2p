@@ -1,9 +1,9 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). Nothing here has run. No mark is in force, and every number called provisional is a proposal until the exploratory worlds have sized it.
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the formal marks are [proposed](#proposed-for-the-formal-round) for the maintainer's review. No mark is in force: the exploratory round sizes numbers and is no measured result.
 
-- **Authorized now:** the five tests, and the harness with its small world in CI. The harness and the simulator's instrumentation come forward as a draft PR for external review.
-- **Not authorized yet:** the exploratory worlds, the formal runs, the measurement on a single-board computer, and stage 6.6.
+- **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
+- **Not authorized yet:** the formal runs, world D, the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -379,7 +379,7 @@ Two things in it matter for what follows. A subscriber's room in these worlds ho
 - **Formal round** (A, A′, C, D at 100 twice, D at 250): 13 to 25 hours.
 - **The whole campaign: about 16 to 30 hours of the desktop,** one world at a time, and some 100 to 220 hours of processor time. Memory stays within 10 GiB of 31.
 - **Disk.** The partition the runs use has 98 GB free today. The world at 250 needs about 50 GB while it runs, and nothing else may be building or running beside it. Each world's homes are removed once its report is made and its logs are kept, as before; the guard that stops a run at 6 GB free stays as it is.
-- **A size trial first:** world A for two test days, a few minutes, which gives a node's cost a day with talk and replaces these estimates. If the formal round would pass 36 hours, the maintainer chooses fewer days or fewer worlds, never a changed mark.
+- **A size trial first:** world A for two test days, a few minutes, which gives a node's cost a day with talk and replaces these estimates. If the formal round would pass 36 hours, the maintainer chooses fewer days or fewer worlds, never a changed mark. **The trial and the exploratory round have run, and these estimates were too low for world A:** [what it cost, and the estimates revised](#what-it-cost-and-the-estimates-revised).
 - **Before any of it, the harness.** A command in `osp-sim` beside `osp-standing`, reusing its event log, its judge of credited work, its copies of a world and its report table. New in it: owners who place, reply, react, delete and read; the comparison of every pair of nodes; and Mallory's generated records. New in the node, for the simulator only: the events above. It is most of the work of 6.5, and none of it is started.
 
 ## Why 250 and not 1,000
@@ -462,7 +462,7 @@ Four things differ from the plan as written. The maintainer accepted the first, 
 **The small world** (`threads_small.rs`) is one community of seven subscribers' nodes and a visitor's for two test days, then two one-day copies (the founders' nodes off for 4 hours; little room): about a minute and a half on a desktop, on the runners the standing worlds use. It checks the harness, not the node:
 
 - every count against the records: replies written and reply records, placements signed and placement records, what was taken back and delete records;
-- each of the 33 marks' verdicts in the honest world: 25 met and 8 with nothing to judge there (three of them world C's);
+- each of the 34 marks' verdicts in the honest world: 25 met and 9 with nothing to judge there (three of them world C's);
 - for each mark, a change made to a copy of the run's files that the mark must notice and no other mark may: 22 changes: 21 with one fault each (a deleted reply's words shown, a reply kept that is dated inside a closure, a placement called confirmed on one receipt, a placement the members' nodes held that nobody witnessed, copies of files let go for a newcomer's reply past the tenth, a file that came seven hours late, a line missing from an event log, a visitor's identity in a subscriber's home, and so on), and one that no mark may notice (receipts that a node's notes say left it before it is first seen calling their placement confirmed);
 - the figures reported beside the marks: with room for every record the shares over all the subscribers there are the marks' own; in the little-room copy they are lower; each community's newcomers and first vouchers add up; what the pulls received was taken;
 - that every mark was reached but two no world this small can reach, a newcomer's words (a voucher takes days) and a reply let go outside a closure's dates, and world C's three, which the third small world reaches.
@@ -487,6 +487,25 @@ The review of the harness asked for eight corrections. Each is in the judge or t
 6. **What a node's pulls receive is taken, lists included, and a placed post's file has its mark.** A node built for the simulator counts the bytes of its peers' answers by what was asked for: pages of discussion's list, of the other lists, of paths, of opened threads, and the answers that carry records, with the replies among them. The report gives them by day with the lists' bytes for each reply received, and `compare` puts them beside the control's. Stage 4.6's mark for a new post's file, 95% of the subscribers within 6 hours, is judged in every world for each post with a file that the world places, from the placement's signed date and from each node's log of the files it fetched. It leaves out a post whose placement was never confirmed (the placements' mark has it) and one its author took back within the 6 hours.
 7. **Credited work** ([before formal acceptance](#before-formal-acceptance)).
 8. **The little-room copy's integrity marks are ordinary assertions again.** The small world's test asserted every integrity mark in that copy but two: "behind", and "a reply offered is a reply taken". What was behind their misses is corrected, in the node (#642) and in the harness ([what the small worlds showed](#what-the-small-worlds-showed)). The copy now asserts every integrity mark, and that its nodes were behind for reasons the judge can account for.
+
+### Corrected after the exploratory round (2026-12-29)
+
+The exploratory round missed two integrity marks in world A that weren't the node's doing, and the external reviewer confirmed both causes. Each is corrected here, and each correction has a fault planted for it in the small world. The round's own verdicts stay as they were given: a run judged again is written elsewhere (`osp-threads report --dir … --to …`), never over the report it was first given.
+
+1. **The node's log says what becomes of a reply a round looks at again** (`Retried`). A reply whose voucher isn't walked yet, or whose thread isn't shown yet, waits. The round looks at it again once the walk has decided or the thread is shown, and stores it, doesn't hold it, or leaves it waiting for something else. The node logged what became of a reply that a newly arrived record woke, and nothing for one the round took up, so the log of a node that joins said "waiting" and nothing after. Every way out of waiting has a line now: woken, looked at again, waited out its 20 minutes, or let go while it waited. The event is written by the simulator's build only, as the others are.
+2. **A retry that waits on is a reply that waits.** The judge read any line for a waiting reply as its wait ended. A reply woken or looked at again and left waiting for something else stays waiting in the judge, from when it first came, and what becomes of it is still owed: a line that says, or a miss.
+3. **Stored in the end isn't stored in time** (corrected after the external review, 2026-12-29). A reply that waits has its 20 minutes and two rounds. Stored within them, it is taken. Stored after them, it misses the mark, unless the node's log said by then why the wait ended: it let the reply go while it waited, and what was stored is the reply come again. The first version of this correction counted a reply stored late as taken and only named it apart in the table of what became of replies; the reviewer's ruling is that eventual storage after the permitted wait, with no qualifying explanation by the deadline, is a miss.
+4. **A post shown on a placement that was never confirmed may stop being shown, at 72 hours.** The plan's mark is for placements two eligible witnesses could have confirmed; the judge applied it to every post a node showed, so it read the rule of [ADR 0049, 6.1](../decisions/0049-community-threads-and-replies.md#61-placements-and-receipts) as a fault. "A post a node shows doesn't stop being shown but by its author" is now judged on the posts a node held two eligible receipts for. The 72 hours are kept, as a mark of their own: **a post shown on a placement the node never held two eligible receipts for stops being shown 72 hours after the placement's date, not before and not later.** That makes 34 marks; in the small honest world, two days long, the new one has nothing to judge.
+
+**World A's saved files, judged again by the corrected judge and written beside its report** (the report and the verdicts it was given on the day are untouched):
+
+| Mark | As judged on the day | Judged again |
+| --- | --- | --- |
+| A post a node shows on a confirmed placement doesn't stop being shown but by its author | Missed, 2 of 29,950 | Met, 0 of 29,944 |
+| An unconfirmed placement's post stops being shown at 72 hours (new) | – | Met, 2 of 2: the two posts above, each stopped at its 72 hours |
+| A reply offered is a reply taken | Missed, 1,787 of 372,597 | Missed, 1,800 of 372,597 |
+
+Every other mark is as it was: 26 met, 6 with nothing to judge, 2 missed. The saved logs were written before the new line, so "a reply offered is a reply taken" stays missed, and by thirteen more: replies that a newly arrived record woke and left waiting for something else, with no line after. The judge as it was counted those as taken. No reply in the saved files of worlds A and C or of the little-room copy was stored after its 20 minutes and two rounds, so the rule of point 3 leaves all three readings as they were: 1,800 of 372,597 in world A, 58 of 448,359 in world C, 476 of 72,998 in the little-room copy.
 
 **Corrected after the second review (2026-12-28): the check that the machine kept up.** The plan's check is "more than 2% of pulls time out" on a day. The judge had taken, for each node, its failed pulls divided by its rounds, and the median of that over the nodes. That is neither a share of the pulls nor of the timeouts: a node makes several pulls a round, a pull refused by a busy peer counted as a timeout does, and the median hid a few nodes that timed out all day. A node's round now counts the pulls it made of its peers and, among those that failed, the ones that stopped on a wait that ran out (`Pulled::pulls`, `timed_out`; two counters, nothing a node does is changed). The judge adds both up over the day's nodes and applies the 2%. The report gives each day's pulls made, timed out and their share, and those that failed otherwise in a column of their own.
 
@@ -556,6 +575,297 @@ The little-room copy is seven nodes for one test day with far less room than the
 
 **One fault of the harness's own, found by CI and corrected.** The first small world failed twice on CI's runner as it kept its homes for the copies: a file listed in a node's home was gone when it came to be copied. Once the world's errors said which, it was a database's `-shm` file, which SQLite removes when the last connection to the database closes. A node's shutdown stops its tasks without waiting for each to end, so one can hold the database a moment after the shutdown returns; on a desktop that moment never met the copy (six runs, five of them held to two cores), on the runner it did. The world now waits for every home's database to be closed before it copies the homes or the judge reads them. A copy made in that moment could also have held a database without its last pages, which no mark would have noticed.
 
+## The exploratory round (2026-12-28 and 29)
+
+**Exploratory, not a measured result.** One seed (1), one binary (`osp-threads` built from main at ec96a43, the merged implementation), one world at a time on the desktop, pinned to 16 hardware threads. Authorized by the maintainer on 2026-12-28: world A as planned, its three copies, world C and its control. These runs size the provisional numbers and show what the judge and the node do with a community's traffic. No mark is in force yet, no target below is relaxed, and every miss is listed.
+
+### The size trial (2026-12-28)
+
+World A at its full population for two test days, everyone there from day 0 (`--days 2 --everyone`), seed 1, from the tree main merged as ec96a43.
+
+| Nodes | Wall time | Processor time | Most memory | Disk at the most | Pulls timed out |
+| --- | --- | --- | --- | --- | --- |
+| 50 subscribers' and 4 visitors' | 3 m 23 s | 13 m 8 s | 1.0 GiB | 0.95 GB | 0 of 113,762 |
+
+- **No integrity mark was missed.** Two delivery marks were: a newcomer's reaction (52 of 92) and a member's reply (190 of 590) within the hour. With every node joining in the same minute, most were on nobody's list for the first hours: the known problem of peer retention, at its worst.
+- **Eight receipts were asked for that the harness's register doesn't hold.** Each was a receipt past the four a node keeps for a placement, let go at the round's fit by the node that was asked, in the round of the ask. The 45-day world has 605 such asks, every one explained the same way ([reading 6](#what-the-maintainer-asked-to-see)).
+- **The trial underestimated the long world.** Its two days cost 69 and 124 seconds. A test day's cost grows with the talk the nodes hold, which two days can't show ([what it cost](#what-it-cost-and-the-estimates-revised)).
+
+### What ran
+
+| World | Test days | Nodes | Wall time | Processor time | Most memory | Disk at the most | Marks met | Nothing to judge | Missed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A, ordinary talk | 45 | 50 and 4 visitors | 9 h 30 m | 24.4 h | 2.1 GiB | 33.0 GB | 24 | 6 | 3: one of delivery, two of integrity |
+| A′, the author's and the founders' nodes off for 48 hours | 2, from day 20 | 42 and 4 | 35 m | 47 m | 0.7 GiB | 7.4 GB | 16 | 16 | 1 of integrity |
+| A′, nodes gone for good: 8 of 48, 16.7% | 3, from day 30 | 48 and 4 | 1 h 19 m | 1 h 44 m | 0.9 GiB | 11.3 GB | 16 | 16 | 1 of integrity |
+| A′, little room | 5, from day 30 | 48 and 4 | 1 h 13 m | 3.1 h | 1.3 GiB | 11.3 GB | 24 | 4 | 5: three of delivery, two of integrity |
+| C, a hostile discussion | 8 | 20 and Mallory's 3 | 1 h 26 m | 6.9 h | 0.95 GiB | 4.4 GB | 22 | 7 | 4: three of delivery, one of integrity |
+| C's control, the same world with no flood | 8 | 20 | 19 m | 1.4 h | 0.8 GiB | 2.7 GB | 21 | 10 | 2: one of delivery, one of integrity |
+
+No pull timed out in world A (2.7 million made), one did in world C and none in its control, no day of those three was one the machine didn't keep up with, and the kernel's log has no fault over the two days. World A's disk is 14 GB of homes at the end and 17 GB for the two days kept for the copies.
+
+**The campaign stopped itself after world A,** as it was written to after any world with an integrity mark missed, and stood for seven hours until the misses were read. They were read from the saved files (below), neither makes a later world invalid, and it went on from the second world on the same binary. It stopped the same way after each world that missed the mark again, every world did, and each was read before going on. The maintainer accepted those decisions on 2026-12-29. **Every verdict in this section is the one the judge gave on the day,** on the binary named above, and no world was run again. Afterwards the judge corrected in #646 read worlds A and C and the little-room copy again from the saved files. Those readings are written beside the originals, never over them, and are reported in [their own section](#corrected-after-the-exploratory-round-2026-12-29): they change no verdict given here.
+
+### World A: what the community did
+
+546 posts written and 531 placed; 13,729 replies in words and 1,857 reactions, 438 of them taken back; 7 posts deleted, 7 withdrawn, 7 threads closed and 4 reopened; 90 restarts; in each community a Writer recognized on day 24 who resigned on day 25. Of the 22 newcomers, two in each community were there from the start, one more joined each community every four days from day 4 to day 32, and Ken's nodes on day 35.
+
+- **Talk gets round.** Half the subscribers hold a reply 6 minutes after it's signed and 95% of them after 6 (the median reply; a round is 3 minutes). Every vouched newcomer's reply (4,453), every newcomer's reaction (127), every delete (445) and every closure (7) reached 95% within the hour.
+- **Newcomers get their words.** All 22 newcomers got a first voucher: after 1.6 days at the median in Film (2.0 at the most) and 2.6 in Philosophy (3.7 at the most).
+- **Placements stand.** From the signature to half the nodes holding a placement with two eligible receipts: 0.1 hours at the median, 0.3 at the most. 517 of 517 judged were confirmed on 95% of the nodes within 24 hours.
+- **Nothing is lost.** No reply of the last 30 days was held by no node at any day's end, and from day 9 every one was held by three nodes or more. At the end every node holds every reply dated within its horizon, but for four replies on the two nodes that joined last (finding 1) and the last reply of the run, six minutes old. No reply was let go for room, no node was behind at any hour, and no node pushed its horizon.
+- **Files arrive as before.** 261 placed posts' files judged, each on 95% of the subscribers within 6 hours: 0.1 hours at the median, 0.2 at the most.
+
+### Every miss
+
+**Delivery, missed: a member's reply is held by 95% of the subscribers within 1 hour. 71 of 10,996 (0.6%).** 68 of the 71 reached nobody within the hour, and all 68 were signed while their author's node was on no other node's list. The judge puts 958 node-records of the misses down to the lists and 1 to stage 6 (offered within the hour, not held, no reason logged: one of the waiting replies below).
+
+| Author's node, when the reply was signed | Replies and reactions | Minutes to half the subscribers (median) | Held after 1 h | 6 h | 24 h |
+| --- | --- | --- | --- | --- | --- |
+| On no list | 73 | 534 | 6.8% | 27.4% | 100% |
+| On 1 or 2 lists | 10 | 12 | 72.0% | 100% | 100% |
+| On 3 to 5 | 18 | 12 | 100% | 100% | 100% |
+| On more than 5 | 15,485 | 6 | 100% | 100% | 100% |
+
+It is the first day's problem here. Five founding nodes of Film and five of Philosophy were on no list for their first 13 to 26 hours; once listed, the same nodes' replies reached everyone (2,249 of Film's signed once listed: 99.9% within the hour). No node that had been there a week was ever on no list, and at the last hour every node was on 24 lists. The target stays as written.
+
+**Integrity, missed: a reply offered is a reply taken: held within 2 rounds, or the node logged why not. 1,787 of 372,597.** Every one is on a newcomer's node on the day it joined (18 nodes, from Quin on day 4 to Ken on day 35). The mark is judged from each node's log alone, and the log has a gap:
+
+- **What happened.** A node that joins fetches weeks of talk in its first rounds. A reply whose author's voucher is on the node and hasn't been checked yet waits. The node checks vouchers once a round, 256 at a time, and the same round then looks again at the replies that waited and stores them. The record that is stored by a newly arrived record is logged as woken; the one the round stores is not, and neither is one the round declines. So the log says "waiting" and nothing after.
+- **Where the replies are: stored in the end, which isn't the same as shown stored in time.** Each was looked up in its node's own database at the run's end, and **1,786 of the 1,787 are held.** That is eventual storage. Storage within the mark's time is demonstrated only where the log bounds it: for 1,530 of them the next record the node did log as stored came within 6 minutes of the reply's coming (885 within a second, 506 within 3 minutes, 139 within 6). **For the other 256 timely storage is not demonstrated:** nothing else was stored on the node for longer than that, so the log gives no closer bound. What is known of them is indirect: the node's check of its vouchers had finished within three rounds, and nothing waited on any of these nodes at an hour's end but in the minutes of its joining.
+- **The one that isn't held** is a reply by Pam on Xan's node, not held for her day's limit: a stated reason, logged when the reply came again and not when the round declined it. It is the finding below.
+- **The verdict stays missed.** No reply is shown lost. But the mark asks for a reply held within 2 rounds or a reason logged, and for these replies the log shows neither: an integrity mark that can't be read is missed, not met. The missing line is a defect of the node's log, confirmed by the external reviewer and corrected in its own change ([#646](https://github.com/Jayotis/open-social-p2p/pull/646), a draft); the verdicts here aren't replaced by a later judge's. The same gap explains what the small world once showed and couldn't: a newcomer's node with eight replies waiting for hours with neither a wake nor a "waited out" in its log.
+
+**Integrity, missed: a post a node shows doesn't stop being shown but by its author's withdrawal or delete. 2 of 29,950.** Both are Nia's own node, one in each community. Nia was recognized as a Writer on day 24 and resigned on day 25; the harness has her place a last post 3 ms before she signs the resignation. Every other node took the resignation first, so none took the placement on her authority and none could witness it: no receipt was ever signed. Her own node showed the post from her own placement, and stopped 72 hours later. That is the rule as ADR 0049 has it ("unconfirmed after 72 hours, a placement stops being shown") and as this plan words the mark: it is for placements two eligible witnesses could have confirmed. The judge left that condition out. The node did what the record says; the mark as judged is wrong, and the verdict of the day stays as given. The judge is corrected in #646, where world A's files are judged again beside this report: the mark is met there, and the two posts meet the 72-hour rule's own mark. What it costs the owner is in the open: a Writer who places and resigns in the same moment has a post that only her node ever shows, for three days.
+
+### Found in world A
+
+**1. Which replies a node holds can depend on the order they arrive in.** A newcomer and a vouched newcomer may write 10 replies a day and a member 100. A node counts the limit against every reply of that author's it holds for the day, and checks it with the standing of the reply that is coming in. Pam was vouched on day 2, wrote five replies on day 3 as a vouched newcomer, became a member that day and wrote nine more. The nodes that were there took all fourteen as they were written. Xan's node joined on day 32 and got them in another order: it had ten of Pam's day when two of her vouched replies came, and holds twelve. Ken's node, joining on day 35, lacks one reply of Quin's day 6 the same way: Quin wrote eleven that day, as a newcomer, then vouched, then a member, and Ken's node holds ten.
+
+- **What it cost here:** 4 replies on 2 of 50 nodes in 45 days, the two nodes that joined with more than 30 days of talk to fetch: the three vouched replies, and one reply under one of them. Every other node holds the same replies of Film.
+- **What follows from it:** a reply by Kim under one of Pam's two can never be stored on Xan's node, since the reply above it isn't there. The node fetched it 46 times, from each of its 23 peers on day 32 and again on day 41, and let it go each time with what it waited for. Bounded, and 1.5 KiB a time.
+- **Not a mark today.** The agreement mark compares nodes holding the same evidence for a reply, and these nodes do not hold the reply.
+- **Decided on 2026-12-29,** after the external reviewer confirmed the defect: a day has two counts that don't depend on the order of arrival, 100 replies in all for an identity in a community on a UTC day, of which at most 10 may have a newcomer's standing; each reply's standing is the one its own verified basis gives it at its signed date, and becoming a member starts neither count over. It is corrected in its own change ([#645](https://github.com/Jayotis/open-social-p2p/pull/645), a draft), with ADR 0049 amended there. Nothing is changed in this round's runs, and the four replies stay as found.
+
+**2. A reopened thread makes every node read the community's lists again, and that grows with the community.** On an ordinary day all the nodes together received about 50 MiB of discussion's lists. On the three days a thread of Film was reopened they received 301 MiB (day 13), 389 MiB (day 27, and 556 the day after, when two newcomers joined as well) and 1,544 MiB (day 41): about 62 MiB a node on day 41, where a day's replies are about 0.4 MiB a node. A node starts its lists over at a reopening so as to get back the replies dated after it, and each of its 24 peers' lists is read whole. Over the run a node received 13.5 KiB of discussion's lists for each reply, much of it on those days. It stays inside every bound (no round past its 3 minutes, the longest 9.3 seconds), and it is the largest cost stage 6 showed.
+
+**3. A node's round costs more as the talk it holds grows, and the cause is two statements of file distribution.** In Film a node's round took 64 ms on day 0 and 343 ms on day 44 (three nodes' own logs), in wall time on a machine where every node's round runs at once.
+
+| A node's round in world A, from its own log (three nodes of Film, two of Philosophy) | Day 0 | Day 20 | Day 44 |
+| --- | --- | --- | --- |
+| Film: before it pulls, ms | 3 | 47 | 94 |
+| Film: pulling from its peers, ms | 58 | 122 | 188 |
+| Film: after the pulls, ms | 3 | 30 | 61 |
+| Philosophy: before and after together, ms | 5 | 7 | 7 |
+| Philosophy: pulling, ms | 57 | 155 | 284 |
+
+The pulls grow in both communities, as the simulated nodes go from 36 to 54 and share the machine. The rest grows in Film only, where a node holds 14,827 replies at the end against 717 in Philosophy. The simulator's own day went from 50 seconds of wall time to 1,778 for the same reason.
+
+**The cause was measured afterwards, on copies of homes the runs left** (`osp-threads phases`: one node started alone, 20 rounds with nobody answering, each phase timed by the node and each statement counted by SQLite; the runs' own files aren't touched). No change was made to the node.
+
+| Home | Replies and reactions held | Of the last week | A round alone, ms | Fitting the room | The owner's step | Fetching files | The two statements, ms a round | Their engine steps, each time run |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| World A, Philosophy, day 45 | 717 | about 110 | 4 | 0.3 | 0.2 | 0.1 | under 0.1 | – |
+| The control, day 8 | 2,378 | about 2,100 | 39 | 21 | 7 | 7 | 34 | 37,000 |
+| World A, Film, day 20 | 6,241 | about 2,300 | 41 | 22 | 8 | 7 | 36 | 34,000 |
+| World A, Film, day 30 | 9,558 | about 2,300 | 50 | 27 | 9 | 9 | 44 | 37,000 |
+| World A, Film, day 45 | 14,827 | about 2,400 | 76 | 43 | 14 | 14 | 67 | 40,000 |
+| World C, flooded, day 8 | 17,407 | about 17,000 | 295 | 166 | 54 | 53 | 269 | 235,000 |
+
+- **What takes the time.** Nine tenths of a round alone is two statements: the ones that ask which new posts' files the node lacks, never tried and tried before (`distribution_wanted`, stage 4.6's, in the form ADR 0052 gave them). They read every record of the community published in the last week, the time a post's file counts as new, and look for a file under each. Before stage 6 a week's records were a few posts. Replies and reactions are community records too, so now each of a week's replies is visited to find the week's few files: about 15 engine steps a record.
+- **Why it's paid five times a round.** The statements run whenever the node works out its community budget, and a round does that five times: three in fitting the room, once in the owner's step and once before fetching files. The three phases' times are in that proportion on every home.
+- **What it follows.** The week's talk, not the history: from day 20 to day 45 of world A the steps grow by a sixth while the replies held more than double. The time for the same steps does grow with the database, from 3.6 ms a run to 6.8, as its file goes from 52 to 140 MiB. And it follows a flood: 15,010 reactions on a node make the statements six times the control's, for a week after the flood has stopped.
+- **What it means for size.** A week's talk grows with the members who write. The plan's line for looking past 250 is a node's cost growing with the community, and this is such a cost, in the round's database work. It is stage 4.6's query meeting stage 6's records, and not a limit of the design: a week's posts with files can be found without visiting its replies. No change is made here; performance work waits for the external review.
+- **Not separated:** how much of the pulls' growth is the peers' own rounds being busy with these statements, on a machine all the nodes share. The control's pulls took 81 ms on day 7 and world C's 228.
+
+**4. Storage pressure came on day 33, and files gave way to talk.** Film's room is 400 MiB a node. The budget was 96% used on day 30 and full from day 33. From then to day 44 the nodes let 335 copies of files go (330 MiB): 320 for a member's reply and 15 for the owner's own records. No reply went, and no node fell behind. With the file replacement order kept as it is ([#639](https://github.com/Jayotis/open-social-p2p/pull/639)), the oldest files lose their copies first:
+
+| Files of placed posts, by when they were posted | Files | Holders at the end, of 25 nodes: median | Least |
+| --- | --- | --- | --- |
+| Days 0 to 14 | 85 | 8 to 11 | 7 |
+| Days 15 to 19 | 29 | 17 | 8 |
+| Days 20 to 44 | 139 | 23 to 25 | 21 |
+
+On day 22, before any pressure, every file of days 0 to 19 was on all 21 nodes of the copy. No placed post's file is held by fewer than 7 nodes at the end, after twelve days of pressure; a longer run would take the oldest lower.
+
+**5. A node's disk is more than its community's budget.** The budget counts records and copies of files, and stops at the room: 400 MiB. The node's home on disk was 511 MiB at the median on day 44 and still growing, since the database file is outside the budget: 140 MiB for 40 MiB of records, about 3.5 bytes of database for each byte of record counted, and 3 to 4 MiB more a day. Philosophy, with no files, takes 22 MiB of disk for 4 MiB of budget.
+
+### What the maintainer asked to see
+
+The tables are made by `crates/osp-sim/tools/threads_explore.py` from a run's files and are kept beside each world's report (`a.explore.md`). Two sources are kept apart in them: **pulls** are a node's own log of what it asked a peer for and what came; **hourly lines** are a line an hour of who each node lists, true at the hour's end and inferred between.
+
+**1. Delivery by the subscriber's age,** each community apart, replies in words (from pulls; of every subscriber the reply was for):
+
+| Community | Age of the node that wrote it | Replies | Reached 95% within the hour | Held after 1 h | 6 h | 24 h |
+| --- | --- | --- | --- | --- | --- | --- |
+| Film | Under 6 hours | 33 | 24 | 72.7% | 72.7% | 100% |
+| Film | 6 to 24 hours | 221 | 161 | 72.8% | 81.4% | 100% |
+| Film | 1 to 3 days | 702 | 702 | 100% | 100% | 100% |
+| Film | 3 to 7 days | 1,458 | 1,458 | 100% | 100% | 100% |
+| Film | Over 7 days | 10,512 | 10,506 of 10,506 judged | 100% | 100% | 100% |
+| Philosophy | 6 to 24 hours | 7 | 6 | 87.0% | 87.0% | 100% |
+| Philosophy | 1 to 3 days | 22 | 22 | 100% | 100% | 100% |
+| Philosophy | 3 to 7 days | 46 | 46 | 100% | 100% | 100% |
+| Philosophy | Over 7 days | 361 | 361 | 100% | 100% | 100% |
+
+Every reaction, of every age, reached everyone within the hour (1,786 reactions). By the age of the node that is to receive a reply: 87.7% within the hour for a node under 6 hours old in Film and 84.9% for one 6 to 24 hours old, 100% from the first day on. All of the shortfall is the founding nodes' first day, when the authors' nodes weren't listed. A node that joined a running community held within the hour every reply signed after it joined: 2,896 of 2,896 in its first 24 hours.
+
+**2. Nodes on no list.** 235 of 45,137 node-hours (0.5%), all in the first 26 hours of the world. The longest: four founding members of Philosophy for 26 hours, and a founder, a Writer and two members of Film for 24. A newcomer was on a list within the hour (the longest, one hour). **No established node was overlooked:** none that had been there a week was on no list at any hour's end. As a node becomes listed its delivery goes from 7.8% within the hour to 99.9% (Film: 71 replies signed while on no list, 2,249 once listed).
+
+**3. Pulls against hourly lines.** When a record reached a node and from whom, and what was offered and not taken, are read from pulls. Who lists whom, and so the report's "the lists kept it in", is read from hourly lines and inferred for the minutes between. Of 370,045 replies and reactions a node's log says it stored, 88.7% came from a node the receiver listed at the hour's end before or after; 0.1% came from a node on neither line; the rest had no hourly line to compare. The five nodes most fetched from sent 35% of all records (Film-Alice 9.3%); no subscriber's node was never fetched from.
+
+**4. Budget against disk, and the first storage pressure:** findings 4 and 5 above. In Philosophy no node came near its room.
+
+**5. Waiting for a tenth of the room.** No node of world A was behind at any of 45,137 hours' ends, so none waited. The little-room copy is where it shows ([below](#the-three-copies)).
+
+**6. Record IDs the register doesn't hold.** 3,814 such IDs were asked for: 3,809 receipts and 5 that came to no node. 413 were asked for by a node they never came to, in 605 asks, and every one of the 605 was of a node that let the record go within the same round as the ask: a receipt past a placement's four, let go at the round's fit. The 5 that came to no node are receipts too, each its signer's own, let go by its node in the round another node asked for it. The size trial's eight are the same.
+
+### The three copies
+
+**The author's and the founders' nodes off for 48 hours** (from day 20; 6 of the 42 subscribers' nodes off). Talk went on without them: every record reached every node that was on within the hour (399 members' replies, 293 vouched newcomers' replies, 7 reactions, 7 deletes, 24 placements, 96 receipts; half the nodes after 6 minutes). Newcomer Uma's nodes joined on day 20 and took everything.
+
+- **No delivery mark was judged, and that is the harness's fault.** A pull of a node that is off times out, so 3.5 to 3.8% of the pulls timed out, and the judge reads a day with more than 2% as one the machine didn't keep up with. The line is there to catch an overloaded simulator. It caught the scenario. The figures above are the report's own tables; the marks say "not judged".
+- **Integrity, missed: a reply offered is a reply taken, 171 of 18,431.** Uma's two nodes on their joining day; all 171 replies are in their databases. The same gap.
+- A day of this copy took 16 to 17 minutes of wall time against 9 in world A, for the waits on the nodes that were off.
+
+**Nodes gone for good: eight of 48, 16.7%** (from day 30, 3 days; four nodes of each community, a founding Writer among them). That is less than the fifth this copy is named for. [The plan](#world-as-two-communities) has five nodes of each community; the harness took a fifth of each community's 24 nodes and rounded down. **The formal scenario requires five of each community,** and the harness is to be corrected to take them (below).
+
+- **Nothing that was said became unavailable.** Of the 10,140 replies of the last 30 days, every one that its author hadn't taken back is held and shown by at least 19 of the remaining nodes of its community at the end. Every placed post's file is on at least 12 of Film's 20 remaining nodes.
+- **Talk went on:** every record signed in the three days reached every remaining node within the hour (691 members' replies, 336 vouched newcomers', 29 deletes, 32 placements with their 128 receipts). Xan's nodes joined on day 32 into the smaller community and took everything. At the last hour a node was on 19 lists at the median and 13 at the least.
+- **No delivery mark was judged,** for the same reason as in the first copy: 4.5 to 4.7% of the pulls were of nodes that are gone.
+- **The report's "held by no node" is wrong in a copy.** It says 237 replies of the last 30 days were held by no node at the end. They are the 237 replies taken back in world A before the copy's day: the copy's harness doesn't know they were taken back. The same table's mean share of nodes holding a reply reads over 100%. Both are the harness's, and both are in the corrections proposed below.
+- **Integrity, missed: a reply offered is a reply taken, 276 of 29,207.** Xan's two nodes on their joining day: 275 held, and Pam's reply, not held for her day's limit as in world A (finding 1 again, on the same records).
+- A day of this copy took 24 to 25 minutes of wall time against 16 to 19 in world A at the same age.
+
+**Little room** (from day 30, 5 days; every node's room cut to about three times less than its community's last 30 days of talk want: 18.5 MB in Film, 2.2 MB in Philosophy).
+
+- **The nodes stayed inside their bounds.** No node was behind at any hour's end, no community paused, no round ran past its 3 minutes (the longest took 53 seconds, on the day of the cut), and nothing of a member's went for a newcomer's reply past the newcomers' tenth. 23 of 24 nodes in each community moved their horizon on.
+- **New talk gets round as before:** 1,130 of 1,130 members' replies and 642 of 642 vouched newcomers' on 95% of the nodes that could hold them within the hour, and on 99.9% and 99.7% of everyone they were for. 47 of 47 placements confirmed.
+- **What is kept.** Replies went 198,071 times: 183,582 at the cut, the rest as new talk came. A reply that had gone was fetched again 18,635 times, one reply at most 7 times on one node. At the end no reply of the last 30 days is on no node, since an owner's own replies never go; but of Film's 7,863 written before the cut, 2,669 are on one or two nodes only (4 at the median), where each reply written after it is on 22. Old files settled at stage 4.6's three copies: 3 holders at the median and 2 at the least, with every new file on all 24 nodes.
+- **Integrity, missed: a node that let a reply go for room says earlier replies of that thread aren't kept. 155 of 198,070.** This one is the node's, and it is stage 6's ([finding 6](#found-in-the-little-room-copy)).
+- **Integrity, missed: a reply offered is a reply taken, 468 of 72,998.** Xan's two nodes on their joining day; all 468 are in their databases. The same gap.
+- **Delivery, missed: a delete reaches 95% of the nodes that hold its record within 1 hour (20 of 43), and every one within 24 hours (23 of 36).** At the run's end every node of the community either holds the delete (930 node-deletes) or holds a tombstone and not the reply (342): **no node lacks a delete of a reply it still holds, and none shows a deleted word.** A node that let the reply go for room before its delete came takes a tombstone and not the delete's record, as the rule has it, and the judge counts that node as not reached. Kept as a miss here; the judge's count is in the corrections proposed.
+- **Delivery, missed: a placed post's file within 6 hours, 1 of 30.** The copy's one file in Philosophy, 2.1 MB, where a node's room is 2.2 MB and its records take 1.9: no node but its author's could hold it, and none asked. The other 29 files were on 95% within 0.2 hours.
+- **Waiting for a tenth of the room** ([reading 5](#what-the-maintainer-asked-to-see)): not met in this round. With the corrections of #642 no node was behind at any of 5,642 hours' ends, so no node waited for the tenth: a node over its room let replies go and moved its horizon on, and its horizon came back after 10 rounds in all against 2,482 that moved it on.
+
+### Found in the little-room copy
+
+**6. A node that opened a thread can stop saying part of it isn't kept while it holds a part.** The one integrity miss of this round that is the node's own.
+
+- **The rule** (ADR 0049, 6.0h, and its mark in this plan): a node that let a reply of a thread go for room says the thread's earlier replies aren't kept, until it has them again. As built, it stops saying so once it has read one peer's list of that thread to its end and holds everything that list had.
+- **What happened.** On the day of the cut every node let most of its older replies go. Jo, Jan and Sol then each opened an older thread of Film. Their nodes read the thread's list from one peer, which by then held only a part of the thread itself, took what it had, reached the list's end and stopped saying anything was missing. Jan's node then held 17 of that thread's 48 replies, Jo's 7 of 52 and Sol's 2 of 48, each showing the thread as if whole.
+- **How often.** Owners opened threads 31 times in the five days. After 24 of them the node said nothing, and in 23 of those it held fewer replies than were written; after the other 7 it went on saying part isn't kept. The judge's 155 are four of these on day 30: 144 replies on the three nodes above, and 11 on Jan's node in Philosophy, which got all 11 back and was right to say nothing.
+- **Why world A didn't show it:** no reply went for room there, so every peer's list of a thread was the whole thread.
+- **What it is.** Nothing is lost and nothing wrong is shown: the replies are on other nodes, and the owner's node would fetch them if it asked a peer that has them. But the owner is told nothing, where the rule is that he's told. "One peer's list read to its end" proves the thread whole only when that peer keeps it whole, and under pressure few peers do. It is the design's, in the node's source and in the store's own test, so it isn't changed here. Proposed below.
+
+### World C: a hostile discussion, and its control
+
+Film alone for 8 days: 20 subscribers (6 of them newcomers who join as it goes) writing 300 replies a day, and three nodes of Mallory's that hold reactions nobody wrote by hand, each signed by an identity with a declaration. A subscriber's node was given one of Mallory's nodes as a contact 342 times, by the request the app sends for any contact. The control is the same world and seed with no Mallory. The two don't hold the same records (each run draws its identities afresh), so they're compared day by day over the nodes, not record by record.
+
+| From day | Mallory's flood | Reactions | Identities |
+| --- | --- | --- | --- |
+| 2 | One identity, as many as it can sign | 1,000 | 1 |
+| 3 | A crowd, each at its day's limit | 10,000 | 1,000 |
+| 4 | A chain, each reaction under another of the flood's | 2,000 | 200 |
+| 5 | Wide: spread over every thread | 5,000 | 500 |
+
+- **Every bound held.** No subscriber's node held more than 10 reactions of one identity's day (129,117 judged). No pull read more than 10 pages of a list or of a path (18,403 askers' rounds; Mallory's nodes were asked for 19,133 pages and sent 171,532 records, 148 MiB). What waited on a node never passed 200 records, reached on the chain's day. No round ran past its 3 minutes: the longest took 36 seconds on the crowd's day and 29 on the wide day, against 2.5 in the control. No community paused, no node fell behind, and nothing was let go from any node's discussion.
+- **The flood earned nothing.** No work was noted for a record of the flood's identities, no day credited to one or from one of Mallory's nodes, and no voucher is for one or by one (93,490 judged).
+- **Honest talk went on as in the control.** Half the subscribers held a member's reply after 6 minutes in both. Nodes holding the same evidence gave the same answers (36,555 judged). Deletes, the closure, placements and files met their marks in both: 46 of 46 files, 70 of 70 placements confirmed.
+- **What the flood left on every node:** 15,010 of its reactions (the one's 10, the crowd's 10,000 and the wide day's 5,000; of the chain's, none), 13.6 MiB of records. A node's database is 91 MiB at the end against 22 in the control, and its home 193 MiB against 126. The nodes together received 764 MiB of discussion's lists on the crowd's day and 480 on the wide day, against 27 and 29 in the control.
+- **The newcomers' tenth was never reached,** so the two marks on what gives way to a newcomer's reply had nothing to judge: the flood's records came to 13.6 MiB a node where the tenth is 20. In this world the day's limit held the flood before the room did. A formal world C that is to judge the tenth needs less room or a larger crowd ([proposed](#proposed-for-the-formal-round)).
+- **A round costs four to five times the control's, and goes on costing it.** A node's mean round was 487 ms on the crowd's day against 117, and 766 ms on day 7, two days after the last of the flood came, against 162. The simulator's day went from 99 seconds to 1,212, where the control's went to 250. The cause is finding 3's, and it follows what a node holds of the last week, not what arrives.
+
+**Delivery, missed in both: a member's reply within the hour.** 42 of 1,960 in world C and 25 of 1,937 in the control, with one newcomer's reaction of 55 in world C. All were signed on day 0, before any flood, by authors whose node was on no other node's list: five founding nodes were on no list for their first 24 hours. Once listed, everything arrived: of 2,347 replies and reactions signed by a node on three lists or more, all reached 95% within the hour but the two below.
+
+**Delivery, missed in world C: a vouched newcomer's reply within the hour, 2 of 373.** Sol's reply of day 5 was on 16 of 19 nodes within the hour and Tess's of day 6 on 17 of 19. The five nodes that lacked them (Kim's, Faye's and Pam's; Hal's and Max's) each logged the reply as waiting and nothing after: the log's gap again, here on established nodes. All five hold the reply at the end, and the next record each logged as stored came 3 to 9 minutes later. **Stored in the end; stored within the hour is likely and not demonstrated,** so the miss stays. Nothing ties it to the flood: the control has no such case on an established node, in a tenth as many offers.
+
+**Integrity, missed in both: a reply offered is a reply taken.** 58 of 448,359 in world C and 112 of 45,187 in the control. In world C, 53 replies were logged as waiting with no later line (44 on Sol's and Tess's nodes, which joined on days 3 and 4, 4 on Rae's, and the 5 above) and all 53 are in their nodes' databases at the end; the other 5 came again later and were logged as already held. In the control, 107 (on Rae's, Sol's and Tess's nodes) and 5. None is on a reply of the flood's. The same gap, the same verdict: missed.
+
+**What the nodes did with the flood, as they logged it:**
+
+| What became of a reply offered | World C | The control |
+| --- | --- | --- |
+| Taken | 315,281 | 44,685 |
+| Taken, after waiting for what it names | 30,404 | 385 |
+| Passed by in a list: its author's day is full | 50,490 | 0 |
+| Not held: past its author's day, or dated ahead | 8,910 | 0 |
+| Waited out its 20 minutes | 12,094 | 0 |
+| Passed by: waited out before, or tried from this list before | 19,665 | 0 |
+| Too many waiting | 11,452 | 0 |
+| Waiting, with no later line (the gap) | 58 | 112 |
+
+The chain's reactions are the ones that waited: each hangs under another the node doesn't hold. They filled the 200 places, were turned away past them, waited out their 20 minutes and were passed by afterwards; none is held.
+
+### What it cost, and the estimates revised
+
+| World A, 45 days | Estimated in the plan | Measured |
+| --- | --- | --- |
+| Wall time | 1 to 2 h | 9 h 30 m |
+| Processor time | 8 to 15 h | 24.4 h |
+| Most memory | 3 to 5 GiB | 2.1 GiB |
+| Disk at the most | 5 to 10 GB | 33.0 GB: 14 of homes, 17 of the two days kept for the copies |
+
+- **Why A took five times the estimate.** A test day cost 50 seconds on day 0, 296 on day 10, 559 on day 20, 989 on day 30 and 1,778 on day 44: it grows with the replies each node holds (finding 3), and two days can't show that. The disk is the files: 2 MiB a file, 6 a day, on 25 nodes, until the room is full.
+- **The copies and world C,** estimated and measured:
+
+| | Estimated in the plan | Measured |
+| --- | --- | --- |
+| A′, the three copies together | 0.5 h, 3 h of processor, 3 GB each | 3 h 7 m, 5.6 h of processor, 7.4 to 11.3 GB each |
+| C and its control together | 1 to 2 h, 5 to 15 h of processor, 2 to 4 GiB, 2 GB each | 1 h 45 m, 8.3 h of processor, 0.95 GiB, 4.4 and 2.7 GB |
+| The exploratory round | 3 to 5 h | 14 h 22 m of the worlds' own time, 38 h of processor, 57 GB kept at the end |
+
+- **Why the copies took six times the estimate.** A copy starts at day 20 or day 30, where a day of world A costs 9 to 16 minutes, and a pull of a node that is off waits out its time. A copy's disk is its world's homes at that day.
+- **World C was within its estimate,** and five sixths of its processor time is the flood's (finding 3): the control took 19 minutes.
+- **Memory was never near a limit:** 2.1 GiB at the most.
+
+### Proposed for the formal round
+
+For the maintainer's review. No target is relaxed: every threshold in the plan stays as written, and the misses above stay misses of this round.
+
+**The marks, as they'd be judged:**
+
+| Mark | Proposed | Why |
+| --- | --- | --- |
+| A member's reply, a vouched newcomer's reply, a newcomer's reaction, a closure: 95% of the subscribers within 1 hour | **As written.** Reported beside it, as now, by the lists the author's node was on | World A met three of the four outright and missed the member's reply by 0.6%, all of it the first day's lists. The number is sized: an ordinary reply takes 6 minutes |
+| A delete: 95% within 1 hour, all within 24 | **As written, with the judge corrected:** a node that holds the delete, or holds a tombstone and not the reply, has been reached | Met in world A, 445 of 445. Missed in the little-room copy only by the judge's count: no node there lacked a delete of a reply it held |
+| A placement two eligible witnesses could confirm: confirmed on 95% within 24 hours | **As written** | Met, 517 of 517; the median is 6 minutes |
+| A placed post's file: 95% within 6 hours | **As written** (stage 4.6's) | Met; the most was 0.2 hours. The little-room copy's file larger than a node's room stays a miss |
+| A node that let a reply go says the thread's earlier replies aren't kept | **As written.** The judge is to leave out a node that has every reply back | Missed in the little-room copy by the node's own rule (finding 6): the mark is right and stays |
+| A newcomer's first voucher | **Reported, not marked,** each community apart | 1.6 and 2.6 days at the median. Stage 5.6 owns what earns one |
+| A reply offered is a reply taken, within 2 rounds, or a reason logged | **As written, once the node's log is whole:** a line for every reply the round stores or declines after a wait. Until then the judge can't read it on a joining node | The gap above. The clock stays as the judge has it: a reply that waits has its 20 minutes and 2 rounds, and one a round looks at again and leaves waiting is still waiting |
+| A post shown doesn't stop being shown but by its author | **Corrected to the plan's own words:** judged for placements that were confirmed, or that two eligible witnesses could have confirmed. Beside it, a new integrity mark: a placement no node could witness is shown by no node past 72 hours from its date | The judge left the condition out. The 72-hour rule is ADR 0049's and stays |
+| A day with more than 2% of its pulls timed out isn't judged | **Pulls of a node the harness itself switched off or removed don't count** towards the 2% | Otherwise the copy that is there to judge talk without its author judges nothing |
+| What a copy's report says is held by no node | **A copy takes over what was taken back and deleted before its day,** and the mean share of nodes is counted over the nodes that are left | The copies' harness doesn't know of them: 237 replies read as held by no node that were taken back in world A |
+| The flood's marks: 10 reactions of one identity's day, 10 pages a pull, 200 waiting, a round within 3 minutes, nothing earned | **As written** | All met in world C under 18,000 reactions from 1,701 identities |
+| What gives way to a newcomer's reply past the newcomers' tenth (two marks) | **As written, in a world C that reaches the tenth:** less room for a node, or a crowd large enough to pass a tenth of discussion's half | Nothing to judge here: the flood's records came to 13.6 MiB a node where the tenth is 20. The node test `community_flood` holds the bound on one node meanwhile |
+| The other integrity marks | **All as written** | World A judged 19 and met 17; the two missed are the two above |
+
+**Before the formal round, each needing the maintainer's word:**
+
+1. **The log line and the two judge defects the external reviewer confirmed,** in their own change ([#646](https://github.com/Jayotis/open-social-p2p/pull/646), decided 2026-12-29): the node's event log gets a line when a round looks again at a record that waited, whatever becomes of it; in the judge, a reply a round leaves waiting stays waiting; and the shown-post mark is judged for confirmed placements, with the 72 hours of an unconfirmed one judged by a mark of its own.
+2. **The other corrections to the judge and the harness** in the table: the timeouts of switched-off nodes, a delete on a node that holds only the tombstone, a node that has every reply back, and what a copy knows of its world's earlier days. With them, the copy that loses nodes for good takes five of each community, as the plan has it, where this round's took four. All are in `osp-sim`, none changes a target, and none is made yet.
+3. **The day's two counts** (finding 1), in their own change ([#645](https://github.com/Jayotis/open-social-p2p/pull/645), decided 2026-12-29).
+4. **What an opened thread proves** (finding 6): decided 2026-12-29, and proposed as an amendment to ADR 0049 in [#648](https://github.com/Jayotis/open-social-p2p/pull/648), for review before anything is built.
+   - *Withdrawn: the peer says whether its own copy is whole.* This report first recommended it. The maintainer's example ends it: Alice's node holds 48 replies, Bob's has only ever received 17 and never let one go, and Jo's asks Bob's. Bob's node can't establish that it received everything, and a dishonest node could simply claim its list was whole.
+   - *Decided:* a node remembers the replies it let go itself, within a bound, and says how many are missing until each is back or its author took it back. A thread older than its horizon is never called whole, whatever a peer's list held, and looking for more stays offered. What a node let go is told apart from earlier history it never held.
+   - *Investigated and not proposed:* asking a founder's or moderator's node first.
+5. **Credited work verified independently,** as [already required](#before-formal-acceptance).
+
+**For the formal round's size,** on the implementation as it is:
+
+| Formal world | Wall time | Disk at the most | From |
+| --- | --- | --- | --- |
+| A, 45 days | about 9½ h | 33 GB | Measured here |
+| A′, three copies | about 3 h together | 11 GB, one at a time | Measured here |
+| C and its control | about 1¾ h | 4.4 and 2.7 GB | Measured here |
+| D at 100, with talk and without | 1.5 to 3 h each | 17 to 20 GB each | The plan's estimate, not measured: no world of this round has D's files |
+| D at 250, with talk | 6 to 12 h, and more for the talk | 45 to 55 GB | The plan's estimate, not measured |
+
+- **About 23 to 32 hours in all,** against the plan's 13 to 25 and inside its line of 36, if D keeps to its estimate. D at 100 runs before D at 250 and sizes it; if the round would pass 36 hours the maintainer chooses fewer days or fewer worlds, never a changed mark.
+- **Disk decides the order.** The exploratory round's files take 57 GB and are all kept, as evidence for every finding above. D at 250 needs about 50 GB by itself. Before the formal round the exploratory files are to be moved to a second disk, not deleted, and the guard that stops a run at 6 GB free stays as it is.
+- **One thing I'd settle first** (my opinion as lead developer, for the maintainer's word): finding 3's statements. World A's last days and world C's flood days are mostly those two statements, and a formal round on them measures the same cost again at four times the hours. Correcting them is a performance change and waits for the external review, as decided; with them corrected, D at 100 against D at 250 would answer whether anything else in a node's round grows with the community.
+
 ## Order of work
 
 1. The five tests, each its own small PR, merged once green. **Authorized.**
@@ -563,8 +873,8 @@ The little-room copy is seven nodes for one test day with far less room than the
 
 Not authorized yet, each waiting for the maintainer's word:
 
-3. The size trial, then the exploratory round: A, its copies, C. **The size trial alone is authorized (2026-12-28):** world A at its full size for two test days, then a report.
-4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review.
+3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
+4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
 5. The formal round, one world at a time, each started when ready.
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.

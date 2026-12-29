@@ -86,8 +86,21 @@ enum Command {
         #[arg(long)]
         control: PathBuf,
     },
+    /// What a round costs one node by its phases, on a copy of the home a
+    /// run left: a measurement beside a run. The node is started alone,
+    /// with the clock at `--at-ms`, and runs `--rounds` rounds.
+    Phases {
+        /// A copy of the node's home: the node writes to it.
+        #[arg(long)]
+        home: PathBuf,
+        /// The test time the home was left at, in Unix milliseconds.
+        #[arg(long)]
+        at_ms: i64,
+        #[arg(long, default_value_t = 20)]
+        rounds: usize,
+    },
     /// The report again, from the files a run under `--dir` wrote: printed,
-    /// and written there as `report.md` and `marks.json`.
+    /// and written there as `report.md` and `marks.json`, or under `--to`.
     Report {
         #[arg(long)]
         dir: PathBuf,
@@ -96,6 +109,11 @@ enum Command {
         /// whole: minutes on a large world.
         #[arg(long)]
         search_homes: bool,
+        /// Writes `report.md` and `marks.json` to this directory and
+        /// leaves the run's own as they are: a run judged again by a
+        /// later judge keeps the verdicts it was first given.
+        #[arg(long)]
+        to: Option<PathBuf>,
     },
 }
 
@@ -175,8 +193,26 @@ async fn main() -> Result<()> {
             std::fs::write(run.join("compared.md"), &compared)?;
             compared
         }
-        Command::Report { dir, search_homes } => {
-            marks::report_with(&dir, Options { search_homes })?
+        Command::Phases {
+            home,
+            at_ms,
+            rounds,
+        } => world::round_phases(&home, at_ms, rounds).await?,
+        Command::Report {
+            dir,
+            search_homes,
+            to: None,
+        } => marks::report_with(&dir, Options { search_homes })?,
+        Command::Report {
+            dir,
+            search_homes,
+            to: Some(to),
+        } => {
+            let judged = marks::judge(&dir, Options { search_homes })?;
+            std::fs::create_dir_all(&to)?;
+            std::fs::write(to.join("marks.json"), serde_json::to_vec_pretty(&judged)?)?;
+            std::fs::write(to.join("report.md"), &judged.report)?;
+            judged.report
         }
     };
     println!("{report}");
