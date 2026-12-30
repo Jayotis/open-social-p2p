@@ -260,10 +260,34 @@ impl Files {
 /// the mark fails. The run itself fails it nowhere, though its nodes did
 /// store replies again, in room that was free.
 fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
-    let text = std::fs::read_to_string(from.join("flood.jsonl")).unwrap();
-    let flood: HashSet<String> = text
-        .lines()
-        .map(|line| serde_json::from_str::<marks::FloodLine>(line).unwrap().id)
+    // The flood's replies by those nobody answered: an answer from a
+    // member takes what it's under in with the members', and that's room
+    // come free to its author.
+    let lines = |file: &str| -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(from.join(file)).unwrap();
+        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+        lines.collect()
+    };
+    let flood = lines("flood.jsonl");
+    let under: HashSet<&str> = flood
+        .iter()
+        .filter_map(|line| line["parent"].as_str())
+        .collect();
+    let records = lines("records.jsonl");
+    let answered: HashSet<&str> = records
+        .iter()
+        .filter_map(|line| line["parent"].as_str())
+        .chain(under)
+        .collect();
+    let answered: HashSet<&str> = flood
+        .iter()
+        .filter(|line| answered.contains(line["id"].as_str().unwrap()))
+        .filter_map(|line| line["author"].as_str())
+        .collect();
+    let flood: HashSet<String> = flood
+        .iter()
+        .filter(|line| !answered.contains(line["author"].as_str().unwrap()))
+        .map(|line| line["id"].as_str().unwrap().to_string())
         .collect();
     for planted in [
         Planted::InAnothersPlace,
@@ -623,9 +647,9 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
         "little room: {} newcomers' replies came, {} of them again: {} recovery, {} in room left over, {} for nothing; {} stored again",
         n("newcomer_arrivals"),
         n("newcomer_arrivals_again"),
-        n("newcomer_arrivals_recovery"),
-        n("newcomer_arrivals_left_over"),
-        n("newcomer_arrivals_for_nothing"),
+        n("newcomer_arrivals_again_recovery"),
+        n("newcomer_arrivals_again_left_over"),
+        n("newcomer_arrivals_again_for_nothing"),
         n("newcomers_stored_again"),
     );
     the_mark_notices_what_is_stored_again(&little, dir, key);
