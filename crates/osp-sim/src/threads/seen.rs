@@ -754,6 +754,12 @@ pub struct DayLine {
     /// lists, paths and the answers that carry records.
     #[serde(default)]
     pub received: osp_node::community::PullReceived,
+    /// What its database did in the day's rounds, for its own pulls and
+    /// for the peers that asked it: statements run, and steps of SQLite's
+    /// engine. None where the run didn't count them
+    /// (`Settings::count_statements`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<(u64, u64)>,
     pub events: u64,
     pub event_bytes: u64,
     pub gone: u64,

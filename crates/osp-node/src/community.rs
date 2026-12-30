@@ -38,7 +38,7 @@ pub use crate::db::community_lacked::FileState;
 pub use crate::db::community_work::WorkTables;
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
-    AtLimit, CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed,
+    AskedAs, AtLimit, CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed,
     WorkDbTime,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -66,20 +66,22 @@ use tracing::{debug, info};
 
 use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
+    community_answers::{Carried, GetAnswer},
     community_budget::{ROOM_RESUME_EVERY_MS, room_returned},
     community_copies::{known_holder, rank_sources},
     community_diag::{
         AnnounceCount, Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind,
         PlaceKind, PlaceOutcome, SourceKnown, Try,
     },
+    community_talk::{Hand, is_declaration},
     db::{
         BlobHold,
-        community::Came,
+        community::{Came, sits_under},
+        community_budget::{Admission, Needed},
         community_peers::{Referral, ReferralTurn, TriesOut},
         community_reopened::Before,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
-        partners::Way,
     },
     introductions::{Answer, Due},
     node::{Core, Node},
@@ -103,6 +105,11 @@ pub enum Received {
     /// ordinary record is passed over until room comes; nothing more comes
     /// in after an essential one until then.
     NoRoom { essential: bool },
+    /// A reply that could be stored but for these, which aren't here, and
+    /// that has no free room to wait in. Nothing of it is kept: whoever
+    /// asked has it in hand, and fetches them (ADR 0049, 6.0d, amended
+    /// 2026-12-30).
+    NoRoomToWait { missing: Vec<ObjectId> },
     /// Not kept, and not offered again by this peer's list: a membership
     /// voucher past its 60 days that nothing here names, or one older
     /// than this node keeps (ADR 0048, "Keeping the chain").
@@ -531,18 +538,24 @@ impl Core {
         from: Option<EndpointId>,
         request: Option<u64>,
     ) -> Result<Received> {
-        let received = self.receive_community_unlogged(obj, beside, from);
+        let received = self.receive_community_unlogged(obj, beside, from, Needed::No, false);
         if let Some(peer) = from {
             self.log_came(request, peer, obj, &received);
         }
         received
     }
 
-    fn receive_community_unlogged(
+    /// `receive_community_beside`, for a record that's `needed` here or
+    /// isn't. `in_hand`: a reply that lacks something waits only in room
+    /// nothing uses, as its caller keeps it otherwise
+    /// ([`Admission::in_hand`]). Its caller logs it.
+    pub(crate) fn receive_community_unlogged(
         &self,
         obj: &SignedObject,
         came: Option<&Came>,
         from: Option<EndpointId>,
+        needed: Needed,
+        in_hand: bool,
     ) -> Result<Received> {
         // A delete takes the own holds of the post it names only if it's by
         // the post's author: who that is, read before the delete is stored.
@@ -562,13 +575,18 @@ impl Core {
             None => 0,
         };
         let gate = self.gate(obj, beside, from.is_none())?;
+        let admission = gate.admission().map(|a| Admission {
+            needed,
+            in_hand,
+            ..a
+        });
         let admitted = self.db.receive_admitted_with(
             obj,
             came,
             from,
             now_ms(),
             |o| self.verify_received(o),
-            gate.admission().as_ref(),
+            admission.as_ref(),
         );
         // A peer's declaration is discussion's too: it's taken only as
         // the evidence of a reply waiting here (change 8). Filed with
@@ -603,14 +621,22 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
-            // A record of an author's, come from a peer: she's back (part F).
-            if from.is_some()
-                && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
-            {
-                self.author_back(&record.actor, back)?;
+            if from.is_some() {
+                self.author_heard(obj)?;
             }
         }
         Ok(received)
+    }
+
+    /// The record `obj` of an author's came from a peer and is stored:
+    /// she's back (part F).
+    pub(crate) fn author_heard(&self, obj: &SignedObject) -> Result<()> {
+        if let Ok(Payload::Community(record)) = obj.stored_payload()
+            && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
+        {
+            self.author_back(&record.actor, back)?;
+        }
+        Ok(())
     }
 
     /// The author's own files (ADR 0047, amended 2026-12-10): a post
@@ -1141,6 +1167,9 @@ impl Core {
             }
             timer.lap(PhaseKind::Standing);
         }
+        // What waited was looked at again, and more of what peers sent is
+        // decided.
+        self.credit_what_was_decided()?;
         // Work waiting for its day's worker: its endpoints asked, on new
         // connections, at most hourly each (ADR 0048 §5.1). And this node's
         // own day workers, fixed before their day starts.
@@ -1248,6 +1277,16 @@ impl Core {
         let mut rechecks = self.db.rechecks_due(community, now)?;
         rechecks.retain(|p| !self.waiting_for(p, BusyPath::Pull));
         potential_order.extend(shuffled(rechecks.clone()));
+        // One peer's list is read again for the newcomers' talk that was
+        // passed by, if there's room for it now (ADR 0049, 6.0f). Of its
+        // kind that peer is asked first. It takes no place of its own: if
+        // it can't be asked now, its list is read when it next is.
+        let again = self.read_again_for_room(community)?;
+        let again_first = |mut peers: Vec<EndpointId>| {
+            // Stable: the others stay as they were.
+            peers.sort_by_key(|peer| Some(*peer) != again);
+            peers
+        };
         let mut used = HashSet::new();
         let mut answered = false;
         let mut answered_by = Vec::new();
@@ -1289,8 +1328,8 @@ impl Core {
                 }
             }
             for (ordered, place) in [
-                (shuffled(partners), PlaceKind::Partner),
-                (shuffled(unworked), PlaceKind::Unworked),
+                (again_first(shuffled(partners)), PlaceKind::Partner),
+                (again_first(shuffled(unworked)), PlaceKind::Unworked),
                 (potential_order, PlaceKind::Potential),
             ] {
                 let mut place = place;
@@ -1298,7 +1337,7 @@ impl Core {
                 candidates.retain(|p| !used.contains(p));
                 if candidates.is_empty() {
                     place = PlaceKind::Fallback;
-                    candidates = shuffled(reachable.clone());
+                    candidates = again_first(shuffled(reachable.clone()));
                     candidates.retain(|p| !used.contains(p));
                 }
                 let mut attempts = 0;
@@ -2125,7 +2164,7 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
     ) -> Result<(Option<SignedObject>, Option<u64>)> {
-        let request = self.log_asked(community, peer, &[community.founding()]);
+        let request = self.log_asked(community, peer, &[community.founding()], AskedAs::Needed);
         let mut found = None;
         for obj in founding_records(conn, community).await? {
             if obj.id() == community.founding() && found.is_none() {
@@ -2897,6 +2936,7 @@ impl Core {
         let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
+        self.credit_what_was_decided()?;
         // A pause stopped it (§4.1). What came in before is kept and
         // credited, and nothing more is made of the pull: the peer isn't
         // noted as having served or failed, the node refused to go on, and
@@ -3088,6 +3128,33 @@ pub(crate) fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
         u64::from_le_bytes(bytes)
     });
     v
+}
+
+/// What the reading of a page of a list has left open.
+#[derive(Default)]
+pub(crate) struct Unsettled {
+    /// Dropped, or never fetched for an error: the list offers them again.
+    pub held_back: HashSet<ObjectId>,
+    /// What those that wait here wait for, but the ones they're under.
+    pub missing: Vec<ObjectId>,
+    /// Of discussion, what came and isn't stored (`community_talk`).
+    pub hand: Hand,
+}
+
+/// A record as a peer sent it.
+pub(crate) struct Sent {
+    /// The request it answers, in the event log.
+    pub request: Option<u64>,
+    pub answer: GetAnswer,
+    /// It came before, was in hand, and is looked at again.
+    pub again: bool,
+    pub obj: SignedObject,
+    /// A placement's post, or a reply's text.
+    pub beside: Option<Came>,
+    /// Its author's delete of it.
+    pub delete: Option<SignedObject>,
+    /// Its author's withdrawal of it, a placement.
+    pub withdrawal: Option<SignedObject>,
 }
 
 /// One community being pulled from one peer, over one connection.
@@ -3367,11 +3434,11 @@ impl Pull<'_> {
         // None is held back for a list to offer again, and a voucher
         // waits for nothing but its founding record, which is here.
         self.fetch(
+            AskedAs::Needed,
             &waited,
             &HashMap::new(),
             pulled,
-            &mut HashSet::new(),
-            &mut Vec::new(),
+            &mut Unsettled::default(),
         )
         .await
     }
@@ -3386,9 +3453,13 @@ impl Pull<'_> {
     /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
     /// minutes after this peer sent it; in discussion, one the list dates
     /// at or before `since`, this node's horizon, one at or before
-    /// `tried` in the list, any while discussion has no room and none of
-    /// its own to give, and a delete of a record this node doesn't hold. Only a record with no room, in the other scopes,
-    /// marks the community behind.
+    /// `tried` in the list, a reply its author took back, any while
+    /// discussion has no room and none of its own to give, and a delete of
+    /// a record this node doesn't hold. While newcomers hold their tenth,
+    /// also a newcomer's reply the store would refuse, and with nothing
+    /// free one whose entry gives no author or no date: those are offered
+    /// again once there's room (`community_room_again`). Only a record with
+    /// no room, in the other scopes, marks the community behind.
     async fn fetch_lacking(
         &self,
         scope: Scope,
@@ -3408,10 +3479,19 @@ impl Pull<'_> {
             true => self.core.discussion_full(self.community)?,
             false => self.core.ordinary_full(self.community),
         };
+        // Whether newcomers hold their tenth here, in the room this
+        // community has for discussion: then the store is asked of each
+        // reply a newcomer signed whether it would take it (6.0f, amended
+        // 2026-12-30).
+        let newcomers_full = match discussion {
+            true => self.core.newcomers_full_in(self.community)?,
+            false => None,
+        };
         let now = now_ms();
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
         let mut passed_over = false;
+        let mut past_level = false;
         // For the simulator's log: the discussion passed by, with why.
         #[cfg(feature = "sim")]
         let mut passed: Vec<(ObjectId, &'static str)> = Vec::new();
@@ -3458,6 +3538,26 @@ impl Pull<'_> {
             {
                 pulled.passed_by += 1;
                 pass(r.id, "day_full");
+                continue;
+            }
+            // A reply its author took back, by a tombstone here (6.0g):
+            // its text wouldn't be taken. It's fetched only where another
+            // reply is held under it (`fetch_path`).
+            if discussion
+                && r.kind == "reply"
+                && let Some(author) = r.author
+                && db.discussion_entombed(&r.id, &author)?
+            {
+                pulled.passed_by += 1;
+                pass(r.id, "entombed");
+                continue;
+            }
+            if let Some(full) = &newcomers_full
+                && let Some(why) = self.past_level(r, full)?
+            {
+                past_level = true;
+                pulled.passed_by += 1;
+                pass(r.id, why);
                 continue;
             }
             if full
@@ -3524,6 +3624,9 @@ impl Pull<'_> {
         if passed_over {
             db.set_behind(self.community, true)?;
         }
+        if past_level {
+            db.newcomers_passed_by(self.community)?;
+        }
         if let Some(bytes) = short {
             db.discussion_passed_for_room(self.community, &self.peer, bytes)?;
         }
@@ -3539,133 +3642,63 @@ impl Pull<'_> {
             };
             (r.kind != "delete", dated)
         });
-        let mut ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
         // What the list said of each, to hold what comes against.
         let hints: HashMap<ObjectId, &HeldRecord> = lacking
             .iter()
             .filter(|r| gives_hints(r))
             .map(|r| (r.id, *r))
             .collect();
-        let mut held_back = HashSet::new();
-        let mut missing = Vec::new();
-        // A reply waits for its author's declaration, which a node asks
-        // for once the reply has named it (6.2). So that a pull's replies
-        // by an author this node holds nothing from don't all wait at
-        // once, in room that waiting replies may not have (6.0d), the
-        // oldest of each such author is fetched first, with what it waits
-        // for. The rest then find the declaration here.
-        if discussion {
-            match self
-                .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
-                .await
-            {
-                Ok(came) => ids.retain(|id| !came.contains(id)),
-                Err(e) => return Ok((held_back, Some(e))),
+        let mut left = Unsettled::default();
+        let offered: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
+        let fetched = match discussion {
+            true => {
+                self.fetch_talk(AskedAs::List, &lacking, &hints, pulled, &mut left)
+                    .await
             }
-        }
-        if let Err(e) = self
-            .fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
-            .await
-        {
-            return Ok((held_back, Some(e)));
+            false => {
+                self.fetch(AskedAs::List, &offered, &hints, pulled, &mut left)
+                    .await
+            }
+        };
+        if let Err(e) = fetched {
+            return Ok((self.stopped(left), Some(e)));
         }
         if let Err(e) = self.fetch_tombstones(&unheld, pulled).await {
-            return Ok((held_back, Some(e)));
+            return Ok((self.stopped(left), Some(e)));
         }
-        // A listed record of discussion that waits for the record it's
-        // under: the path above it is read and fetched from its far end
-        // down, in place of asking for one missing parent a round (ADR
-        // 0049, 6.0f). One still waiting from an earlier round is tried
-        // again, while this pull has pages of `path` left.
-        let mut parents = HashSet::new();
-        let mut refused = HashSet::new();
         if discussion {
-            for r in listed {
-                let Some(parent) = db.community_waits_under(&r.id)? else {
-                    continue;
-                };
-                parents.insert(parent);
-                if let Err(e) = self
-                    .fetch_path(r.id, path_pages, &mut refused, pulled)
+            let offered: HashSet<ObjectId> = offered.into_iter().collect();
+            let again = |id: &ObjectId| !offered.contains(id);
+            return Ok(
+                match self
+                    .complete(listed, again, path_pages, pulled, &mut left)
                     .await
                 {
-                    return Ok((held_back, Some(e)));
-                }
-            }
+                    Ok(()) => (left.held_back, None),
+                    Err(e) => (self.stopped(left), Some(e)),
+                },
+            );
         }
         // What they wait for, from the peer that sent them (§2.3, step 3).
-        // Not a parent the path didn't bring: fetched alone it would wait
-        // too, for its own.
         let mut seen = HashSet::new();
-        missing.retain(|id| seen.insert(*id) && !parents.contains(id));
         let mut wanted = Vec::new();
-        for id in missing {
-            if !db.community_has(&id)? {
+        for id in left.missing {
+            if seen.insert(id) && !db.community_has(&id)? {
                 wanted.push(id);
             }
         }
         wanted.truncate(MAX_GET_IDS);
-        let mut ignored = Vec::new();
-        if let Err(e) = self
+        let error = self
             .fetch(
+                AskedAs::Needed,
                 &wanted,
                 &HashMap::new(),
                 pulled,
-                &mut HashSet::new(),
-                &mut ignored,
+                &mut Unsettled::default(),
             )
             .await
-        {
-            return Ok((held_back, Some(e)));
-        }
-        Ok((held_back, None))
-    }
-
-    /// Of the listed replies `lacking`, fetches the oldest of each author
-    /// this node holds nothing from, and then what those wait for: their
-    /// authors' declarations, and the vouchers their bases name. The rest
-    /// of each author's then find the declaration here. Returns the IDs
-    /// asked for, which the caller needn't ask for again.
-    async fn fetch_unheard_first(
-        &self,
-        lacking: &[&HeldRecord],
-        hints: &HashMap<ObjectId, &HeldRecord>,
-        pulled: &mut Pulled,
-        held_back: &mut HashSet<ObjectId>,
-        missing: &mut Vec<ObjectId>,
-    ) -> Result<HashSet<ObjectId>> {
-        let db = &self.core.db;
-        let mut heard: HashMap<iroh::PublicKey, bool> = HashMap::new();
-        let mut first = Vec::new();
-        for r in lacking.iter().filter(|r| r.kind == "reply") {
-            let Some(author) = r.author else { continue };
-            if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author)
-                && !*new.insert(db.discussion_heard(self.community, &author)?)
-            {
-                first.push(r.id);
-            }
-        }
-        if first.is_empty() {
-            return Ok(HashSet::new());
-        }
-        self.fetch(&first, hints, pulled, held_back, missing)
-            .await?;
-        let mut seen = HashSet::new();
-        let mut early = Vec::new();
-        for id in std::mem::take(missing) {
-            if seen.insert(id) && !db.community_has(&id)? {
-                early.push(id);
-            }
-        }
-        self.fetch(
-            &early,
-            &HashMap::new(),
-            pulled,
-            &mut HashSet::new(),
-            missing,
-        )
-        .await?;
-        Ok(first.iter().chain(&early).copied().collect())
+            .err();
+        Ok((left.held_back, error))
     }
 
     /// The next page of `thread` from this peer's list of it, for an
@@ -3742,44 +3775,24 @@ impl Pull<'_> {
             .filter(|r| gives_hints(r))
             .map(|r| (r.id, *r))
             .collect();
-        let mut ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
-        let mut held_back = HashSet::new();
-        let mut missing = Vec::new();
-        let came = self
-            .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
-            .await?;
-        ids.retain(|id| !came.contains(id));
-        self.fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
-            .await?;
-        // One that waits for the record it's under: this peer stored
-        // that one later, or this node let it go. The path above it.
+        let mut left = Unsettled::default();
         let mut path_pages = MAX_PATH_PAGES;
-        let mut parents = HashSet::new();
-        let mut refused = HashSet::new();
-        for r in &records {
-            let Some(parent) = db.community_waits_under(&r.id)? else {
-                continue;
-            };
-            parents.insert(parent);
-            self.fetch_path(r.id, &mut path_pages, &mut refused, pulled)
-                .await?;
-        }
-        let mut seen = HashSet::new();
-        let mut wanted = Vec::new();
-        for id in missing {
-            if seen.insert(id) && !parents.contains(&id) && !db.community_has(&id)? {
-                wanted.push(id);
+        let fetched = self
+            .fetch_talk(AskedAs::Thread, &lacking, &hints, pulled, &mut left)
+            .await;
+        // One that lacks the reply it's under: this peer stored that one
+        // later, or this node let it go. The path above it.
+        let completed = match fetched {
+            Ok(()) => {
+                self.complete(&records, |_| false, &mut path_pages, pulled, &mut left)
+                    .await
             }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = completed {
+            self.stopped(left);
+            return Err(e);
         }
-        wanted.truncate(MAX_GET_IDS);
-        self.fetch(
-            &wanted,
-            &HashMap::new(),
-            pulled,
-            &mut HashSet::new(),
-            &mut Vec::new(),
-        )
-        .await?;
         let mut stored = 0;
         let mut unkept = 0;
         for r in &records {
@@ -3848,334 +3861,312 @@ impl Pull<'_> {
         Ok(())
     }
 
-    /// Reads the path above `record`, which waits for the record it's
-    /// under, from this peer (ADR 0049, 6.0f): a page at a time, nearest
-    /// first, until a record this node holds or the path's end. Then
-    /// fetches the ones it lacks from that end down, so each is stored
-    /// with its parent already there and only `record` waits; it's woken
-    /// when the last of them is stored. What they wait for besides each
-    /// other is fetched after them. The entries' hints pass nothing
-    /// by: context is taken whatever its date. A path not read to a held
-    /// record or its end within the pull's pages isn't fetched: `record`
-    /// waits on, and is tried again next round, until its 20 minutes end.
-    /// One whose path came whole and was refused doesn't wait on.
-    async fn fetch_path(
+    /// Asks for `ids`, a `get` at a time, until each has come or been
+    /// passed by, and takes in what comes ([`Pull::take_in`]). The peer
+    /// goes through those asked in order, leaves out
+    /// any it may not serve and stops at the page bound, so those asked up
+    /// to the last that came are settled and the rest are asked again.
+    ///
+    /// `asked_as`: what they're asked for as. `hints`: what this peer's
+    /// list said of some of them.
+    pub(crate) async fn fetch(
         &self,
-        record: ObjectId,
-        pages: &mut usize,
-        refused: &mut HashSet<ObjectId>,
+        asked_as: AskedAs,
+        ids: &[ObjectId],
+        hints: &HashMap<ObjectId, &HeldRecord>,
         pulled: &mut Pulled,
+        left: &mut Unsettled,
     ) -> Result<()> {
-        let db = &self.core.db;
-        let mut lacking: Vec<HeldRecord> = Vec::new();
-        let mut from = record;
-        let mut known = false;
-        loop {
-            if *pages == 0 {
-                return Ok(());
-            }
-            *pages -= 1;
-            pulled.path_pages += 1;
-            let req = CommunityRequest::Path {
-                community: *self.community,
-                record: from,
-            };
-            let CommunityResponse::Ids { records, more, .. } = self.ask(&req).await? else {
-                bail!("it answered `path` with something else");
-            };
-            ensure!(
-                records.len() <= MAX_THREAD_PAGE,
-                "it listed more of a path than a page holds"
-            );
-            pulled.listed += records.len();
-            let mut met = records.is_empty();
-            for r in records {
-                if db.community_stored(&r.id)? {
-                    met = true;
-                    break;
-                }
-                // An ID is the hash of bytes that hold its parent's, so
-                // an honest path names no record twice.
-                ensure!(
-                    r.id != record && !lacking.iter().any(|l| l.id == r.id),
-                    "it listed a record twice in one path"
-                );
-                // This pull fetched the path from here up already, and a
-                // record of it was refused: it isn't read or fetched again.
-                if refused.contains(&r.id) {
-                    known = true;
-                    break;
-                }
-                from = r.id;
-                lacking.push(r);
-            }
-            if met || known || !more {
-                break;
-            }
-        }
-        lacking.reverse();
-        let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
-        let hints: HashMap<ObjectId, &HeldRecord> = lacking.iter().map(|r| (r.id, r)).collect();
-        let mut missing = Vec::new();
-        if !known {
-            self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut missing)
-                .await?;
-        }
-        // What the path's records wait for besides each other (6.2): a
-        // reply's author's declaration, and the vouchers its basis names.
-        // Without them the context would wait out its 20 minutes, and
-        // `record` with it.
-        let mut seen = HashSet::new();
-        let mut wanted = Vec::new();
-        for id in missing {
-            if seen.insert(id) && id != record && !ids.contains(&id) && !db.community_has(&id)? {
-                wanted.push(id);
-            }
-        }
-        self.fetch(
-            &wanted,
-            &HashMap::new(),
-            pulled,
-            &mut HashSet::new(),
-            &mut Vec::new(),
-        )
-        .await?;
-        // The path came whole. A record of it that is neither held nor
-        // waiting now was refused, for room or by a limit, and would be
-        // again: what waits below it on this path, `record` too, can't be
-        // completed from this list, so it goes at once, as a reply with
-        // no room for itself does. Left waiting, it held the list for its
-        // 20 minutes, and its path was fetched again every round.
-        let mut broken = known;
-        for id in ids.iter().chain([&record]) {
-            if db.community_stored(id)? {
-                continue;
-            }
-            if !db.community_pending(id)? {
-                broken = true;
-                refused.insert(*id);
-            } else if broken && self.core.let_waiting_go(self.community, id)? {
-                refused.insert(*id);
-                pulled.passed_by += 1;
-            }
+        let mut rest = ids;
+        while !rest.is_empty() {
+            let (came, settled) = self
+                .get(asked_as, rest, pulled)
+                .await
+                .inspect_err(|_| left.held_back.extend(rest.iter().copied()))?;
+            self.take_in(asked_as, came, hints, pulled, left)?;
+            rest = &rest[settled..];
         }
         Ok(())
     }
 
-    /// Asks for `ids`, a `get` at a time, until each has come or been
-    /// passed by. The peer goes through those asked in order, leaves out
-    /// any it may not serve and stops at the page bound, so those asked up
-    /// to the last that came are settled and the rest are asked again.
+    /// One `get`, for the first of `ids`, as many as it may ask for. What
+    /// came of them, in the order asked, and how many of them are settled:
+    /// up to the last that came, or all of those asked for if none did.
+    pub(crate) async fn get(
+        &self,
+        asked_as: AskedAs,
+        ids: &[ObjectId],
+        pulled: &mut Pulled,
+    ) -> Result<(Vec<Sent>, usize)> {
+        let asked = &ids[..ids.len().min(MAX_GET_IDS)];
+        let req = CommunityRequest::Get {
+            community: *self.community,
+            ids: asked.to_vec(),
+        };
+        let request = self
+            .core
+            .log_asked(self.community, self.peer, asked, asked_as);
+        let CommunityResponse::Records { records, beside } = self.ask(&req).await? else {
+            bail!("it answered `get` with something else");
+        };
+        let answer = GetAnswer::new(*self.community, self.peer);
+        let mut came: HashMap<ObjectId, Sent> = HashMap::new();
+        for obj in records {
+            if !asked.contains(&obj.id()) {
+                self.core.log_unasked(request, self.peer, &obj);
+                continue;
+            }
+            let sent = Sent {
+                request,
+                answer: answer.clone(),
+                again: false,
+                obj,
+                beside: None,
+                delete: None,
+                withdrawal: None,
+            };
+            came.insert(sent.obj.id(), sent);
+        }
+        for b in beside {
+            let Some(sent) = came.get_mut(&b.record) else {
+                continue;
+            };
+            if b.delete.is_some() {
+                sent.delete = b.delete;
+            }
+            // A placement's withdrawal, beside it (6.3).
+            if b.withdrawal.is_some() {
+                sent.withdrawal = b.withdrawal;
+            }
+            // A placement's post, beside it (ADR 0049, 6.1).
+            // And a reply's text (6.2).
+            if let Some(post) = b.post {
+                sent.beside = Some(Came::Post(post));
+            } else if let Some(text) = b.text {
+                sent.beside = Some(Came::Text(text));
+            }
+        }
+        pulled.fetched += came.len();
+        let settled = match asked.iter().rposition(|id| came.contains_key(id)) {
+            Some(last) => last + 1,
+            None => asked.len(),
+        };
+        let came = asked.iter().filter_map(|id| came.remove(id)).collect();
+        Ok((came, settled))
+    }
+
+    /// Logs what became of the record `obj`: `sent` itself, or what came
+    /// beside it.
+    pub(crate) fn log_sent(&self, sent: &Sent, obj: &SignedObject, became: &Result<Received>) {
+        match sent.again {
+            true => self.core.log_again(self.peer, obj, became),
+            false => self.core.log_came(sent.request, self.peer, obj, became),
+        }
+    }
+
+    /// The reading of a page ends on an error: what the list has to offer
+    /// again, with the replies that aren't stored since they lack
+    /// something.
+    fn stopped(&self, mut left: Unsettled) -> HashSet<ObjectId> {
+        left.held_back.extend(left.hand.lacking());
+        self.log_ends(&mut left, Received::Dropped);
+        left.held_back
+    }
+
+    /// Runs `came`, an answer of this peer's, through the checking path in
+    /// that order.
     ///
-    /// `hints`: what this peer's list said of some of them. A record that
+    /// A record that
     /// comes and isn't what its entry said is bad data from this peer (ADR
     /// 0049, 6.0f): it isn't taken from it, and the answer counts for
     /// nothing. A deleted structure record comes with its author's delete
     /// beside it (6.0g): the delete goes through the checking path first,
-    /// so the record is never shown.
-    async fn fetch(
+    /// so the record is never shown. A record asked for as part of a path
+    /// is taken as the context of the reply that waits under it (6.0d,
+    /// amended 2026-12-30).
+    pub(crate) fn take_in(
         &self,
-        ids: &[ObjectId],
+        asked_as: AskedAs,
+        came: Vec<Sent>,
         hints: &HashMap<ObjectId, &HeldRecord>,
         pulled: &mut Pulled,
-        held_back: &mut HashSet<ObjectId>,
-        missing: &mut Vec<ObjectId>,
+        left: &mut Unsettled,
     ) -> Result<()> {
-        let mut left = ids;
-        while !left.is_empty() {
-            let asked = &left[..left.len().min(MAX_GET_IDS)];
-            let req = CommunityRequest::Get {
-                community: *self.community,
-                ids: asked.to_vec(),
-            };
-            let request = self.core.log_asked(self.community, self.peer, asked);
-            let (records, beside) = match self.ask(&req).await {
-                Ok(CommunityResponse::Records { records, beside }) => Ok((records, beside)),
-                Ok(_) => Err(anyhow!("it answered `get` with something else")),
-                Err(e) => Err(e),
+        let context = asked_as == AskedAs::Path;
+        let needed = match context {
+            true => Needed::Context,
+            false => Needed::No,
+        };
+        let db = &self.core.db;
+        for sent in came {
+            let obj = &sent.obj;
+            let id = obj.id();
+            if let Some(entry) = hints.get(&id)
+                && !as_listed(entry, obj)
+            {
+                self.not_as_listed(&sent, pulled);
+                continue;
             }
-            .inspect_err(|_| held_back.extend(left.iter().copied()))?;
-            let mut deletes: HashMap<ObjectId, SignedObject> = HashMap::new();
-            // A placement's post, beside it (ADR 0049, 6.1).
-            // And a reply's text (6.2).
-            let mut besides: HashMap<ObjectId, Came> = HashMap::new();
-            // A placement's withdrawal, beside it (6.3).
-            let mut withdrawals: HashMap<ObjectId, SignedObject> = HashMap::new();
-            for b in beside {
-                if let Some(delete) = b.delete {
-                    deletes.insert(b.record, delete);
-                }
-                if let Some(withdrawal) = b.withdrawal {
-                    withdrawals.insert(b.record, withdrawal);
-                }
-                if let Some(post) = b.post {
-                    besides.insert(b.record, Came::Post(post));
-                } else if let Some(text) = b.text {
-                    besides.insert(b.record, Came::Text(text));
-                }
-            }
-            let mut came: HashMap<ObjectId, SignedObject> =
-                records.into_iter().map(|obj| (obj.id(), obj)).collect();
-            came.retain(|id, obj| {
-                let wanted = asked.contains(id);
-                if !wanted {
-                    self.core.log_unasked(request, self.peer, obj);
-                }
-                wanted
-            });
-            pulled.fetched += came.len();
-            let mut settled = asked.len();
-            if !came.is_empty() {
-                settled = 1 + asked
-                    .iter()
-                    .rposition(|id| came.contains_key(id))
-                    .unwrap_or(0);
-            }
-            // Records Kim lacked that passed the checking path are work
-            // for the partner record (ADR 0047 §4.2), as their size; an
-            // answer with any that failed counts for nothing.
-            let (mut new_bytes, mut refused) = (0u64, false);
-            let mut authors = BTreeSet::new();
-            for id in &asked[..settled] {
-                let Some(obj) = came.get(id) else { continue };
-                if let Some(entry) = hints.get(id)
-                    && !as_listed(entry, obj)
-                {
-                    refused = true;
-                    pulled.false_hints += 1;
-                    let bad = Err(anyhow!("it isn't what this peer's list said of it"));
-                    self.core.log_came(request, self.peer, obj, &bad);
-                    debug!(
-                        id = %id.fmt_short(),
-                        peer = %self.peer.fmt_short(),
-                        "a record isn't what its peer's list said of it: bad data"
-                    );
-                    continue;
-                }
-                // Its author's delete, beside it: taken first. It waits
-                // for the record, or is kept if a member's, and either way
-                // the record that follows is never shown.
-                if let Some(delete) = deletes.get(id) {
-                    let its_own = matches!(
-                        delete.stored_payload(),
-                        Ok(Payload::Community(record)) if record.deletes() == Some(*id)
-                    );
-                    let taken = match its_own {
-                        true => self
-                            .core
-                            .receive_community_as(delete, Some(self.peer), request),
-                        false => Err(anyhow!("beside a record came what isn't its delete")),
-                    };
-                    pulled.fetched += 1;
-                    match taken {
-                        Ok(Received::Stored { woke }) => {
-                            pulled.stored += 1 + woke;
-                            if self.core.db.community_work_to_carry(&delete.id())? {
-                                new_bytes += serde_json::to_vec(delete)?.len() as u64;
-                                authors.insert(delete.signer());
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            refused = true;
-                            debug!("a delete beside a record was refused: {e:#}")
-                        }
-                    }
-                }
-                // Its author's withdrawal, beside a placement: taken
-                // first as well. It waits for the placement, which may
-                // then come without its post (6.3).
-                if let Some(withdrawal) = withdrawals.get(id) {
-                    let its_own = matches!(
-                        withdrawal.stored_payload(),
-                        Ok(Payload::Community(record))
-                            if matches!(&record.body, CommunityBody::PlacementWithdrawal(w)
-                                if w.placement == *id)
-                    );
-                    let taken = match its_own {
-                        true => {
-                            self.core
-                                .receive_community_as(withdrawal, Some(self.peer), request)
-                        }
-                        false => Err(anyhow!("beside a record came what isn't its withdrawal")),
-                    };
-                    pulled.fetched += 1;
-                    match taken {
-                        Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,
-                        Ok(_) => {}
-                        Err(e) => {
-                            refused = true;
-                            debug!("a withdrawal beside a placement was refused: {e:#}")
-                        }
-                    }
-                }
-                let began = Instant::now();
-                let beside = besides.get(id);
-                let received =
-                    self.core
-                        .receive_community_beside(obj, beside, Some(self.peer), request);
-                self.core
-                    .community_diag
-                    .phase(PhaseKind::Intake, began.elapsed());
-                match received {
-                    // Work for whoever served it, unless it's a record
-                    // no recognized member's standing is behind (ADR
-                    // 0049, 6.0i): a newcomer's reply or its delete, a
-                    // declaration.
+            // Its author's delete, beside it: taken first. It waits
+            // for the record, or is kept if a member's, and either way
+            // the record that follows is never shown.
+            if let Some(delete) = &sent.delete {
+                let its_own = matches!(
+                    delete.stored_payload(),
+                    Ok(Payload::Community(record)) if record.deletes() == Some(id)
+                );
+                let taken = match its_own {
+                    true => db.look_for(&sent.answer, delete.id(), || {
+                        self.core
+                            .receive_community_as(delete, Some(self.peer), sent.request)
+                    }),
+                    false => self.not_its_own(&sent, delete, "delete"),
+                };
+                pulled.fetched += 1;
+                match taken {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
-                        if self.core.db.community_work_to_carry(id)? {
-                            new_bytes += serde_json::to_vec(obj)?.len() as u64;
-                            if let Some(beside) = beside {
-                                new_bytes += beside.bytes()?;
-                            }
-                            authors.insert(obj.signer());
-                        }
+                        self.carried(delete, None, &sent.answer)?;
                     }
-                    Ok(Received::Had | Received::Unneeded) => {}
-                    // Past its author's day, or dated ahead: passed in
-                    // this peer's list, and no fault of the peer's (6.0e).
-                    Ok(Received::NotHeld { .. }) => pulled.passed_by += 1,
-                    Ok(Received::Waiting { missing: m }) => missing.extend(m),
-                    Ok(Received::Dropped) => {
-                        held_back.insert(*id);
+                    // It has no room to wait for its reply, which is only
+                    // held with it.
+                    Ok(Received::NoRoom { .. } | Received::Dropped) if is_reply(obj) => {
+                        let missing = Vec::new();
+                        self.log_sent(&sent, obj, &Ok(Received::NoRoomToWait { missing }));
+                        left.hand.keep(sent, true);
+                        continue;
                     }
-                    // Nothing after it comes in until there's room.
-                    Ok(Received::NoRoom { essential: true }) => {
-                        held_back.insert(*id);
-                    }
-                    // Passed over; its community is behind.
-                    Ok(Received::NoRoom { essential: false }) => {}
-                    Err(e) => {
-                        refused = true;
-                        debug!("a community record from a peer was refused: {e:#}")
-                    }
+                    Ok(_) => {}
+                    Err(e) => debug!("a delete beside a record was refused: {e:#}"),
                 }
             }
-            if !refused && new_bytes > 0 {
-                self.core.db.credit_partner(
-                    self.community,
-                    &self.peer,
-                    &self.peer,
-                    Way::ServedMe,
-                    new_bytes,
-                    now_ms(),
-                )?;
-                // And work for vouching (ADR 0048 §5.1): one item for
-                // each author, so one not by the day's worker credits it.
-                for author in authors {
-                    self.core
-                        .note_work(self.community, self.peer, BTreeSet::from([author]))?;
+            // Its author's withdrawal, beside a placement: taken
+            // first as well. It waits for the placement, which may
+            // then come without its post (6.3).
+            if let Some(withdrawal) = &sent.withdrawal {
+                let its_own = matches!(
+                    withdrawal.stored_payload(),
+                    Ok(Payload::Community(record))
+                        if matches!(&record.body, CommunityBody::PlacementWithdrawal(w)
+                            if w.placement == id)
+                );
+                let taken = match its_own {
+                    true => db.look_for(&sent.answer, withdrawal.id(), || {
+                        self.core
+                            .receive_community_as(withdrawal, Some(self.peer), sent.request)
+                    }),
+                    false => self.not_its_own(&sent, withdrawal, "withdrawal"),
+                };
+                pulled.fetched += 1;
+                match taken {
+                    Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,
+                    Ok(_) => {}
+                    Err(e) => debug!("a withdrawal beside a placement was refused: {e:#}"),
                 }
             }
-            left = &left[settled..];
+            let began = Instant::now();
+            let beside = sent.beside.as_ref();
+            let received = db.look_for(&sent.answer, id, || {
+                self.core
+                    .receive_community_unlogged(obj, beside, Some(self.peer), needed, !context)
+            });
+            self.log_sent(&sent, obj, &received);
+            self.core
+                .community_diag
+                .phase(PhaseKind::Intake, began.elapsed());
+            match received {
+                Ok(Received::Stored { woke }) => {
+                    pulled.stored += 1 + woke;
+                    self.carried(obj, beside, &sent.answer)?;
+                }
+                Ok(Received::Had | Received::Unneeded) => {}
+                // Past its author's day, or dated ahead: passed in
+                // this peer's list, and no fault of the peer's (6.0e).
+                Ok(Received::NotHeld { .. }) => pulled.passed_by += 1,
+                Ok(Received::Waiting { missing }) => {
+                    // Not the one it's under: that one comes with the path
+                    // above it. Fetched alone it would lack its own.
+                    let under = under(obj);
+                    left.missing
+                        .extend(missing.into_iter().filter(|id| Some(*id) != under));
+                    if is_reply(obj) {
+                        left.hand.keep(sent, false);
+                    }
+                }
+                Ok(Received::NoRoomToWait { .. }) => left.hand.keep(sent, true),
+                Ok(Received::Dropped) => {
+                    left.held_back.insert(id);
+                }
+                // Nothing after it comes in until there's room.
+                Ok(Received::NoRoom { essential: true }) => {
+                    left.held_back.insert(id);
+                }
+                // Passed over; its community is behind. Discussion's isn't.
+                Ok(Received::NoRoom { essential: false }) => {
+                    if is_reply(obj) {
+                        left.hand.keep(sent, false);
+                    } else if is_declaration(obj) {
+                        left.hand.keep_declaration(sent);
+                    }
+                }
+                Err(e) => debug!("a community record from a peer was refused: {e:#}"),
+            }
+        }
+        self.core.credit_answers()
+    }
+
+    /// What came beside the record `sent` as its `what` isn't that: `other`
+    /// is refused, and nothing of the answer counts.
+    fn not_its_own(&self, sent: &Sent, other: &SignedObject, what: &str) -> Result<Received> {
+        sent.answer.had_a_bad_record();
+        let bad = Err(anyhow!("beside a record came what isn't its {what}"));
+        self.core.log_came(sent.request, self.peer, other, &bad);
+        bad
+    }
+
+    /// The record `sent` isn't what this peer's list said of it: bad data
+    /// from this peer (ADR 0049, 6.0f), and not taken from it.
+    pub(crate) fn not_as_listed(&self, sent: &Sent, pulled: &mut Pulled) {
+        pulled.false_hints += 1;
+        sent.answer.had_a_bad_record();
+        let bad = Err(anyhow!("it isn't what this peer's list said of it"));
+        self.log_sent(sent, &sent.obj, &bad);
+        debug!(
+            id = %sent.obj.id().fmt_short(),
+            peer = %self.peer.fmt_short(),
+            "a record isn't what its peer's list said of it: bad data"
+        );
+    }
+
+    /// The stored record `obj`, with what came `beside` it in `answer`, is
+    /// work for whoever served it, unless it's a record no recognized
+    /// member's standing is behind (ADR 0049, 6.0i): a newcomer's reply or
+    /// its delete, a declaration. It's credited once nothing of its answer
+    /// is left to be checked ([`Core::credit_answers`]).
+    pub(crate) fn carried(
+        &self,
+        obj: &SignedObject,
+        beside: Option<&Came>,
+        answer: &GetAnswer,
+    ) -> Result<()> {
+        if self.core.db.community_work_to_carry(&obj.id())? {
+            let mut bytes = serde_json::to_vec(obj)?.len() as u64;
+            if let Some(beside) = beside {
+                bytes += beside.bytes()?;
+            }
+            let carried = Carried {
+                bytes,
+                author: obj.signer(),
+                at_ms: now_ms(),
+            };
+            self.core.db.answers().carried(answer, carried);
         }
         Ok(())
     }
 
     /// One request, if the subscription hasn't been paused or ended since
     /// the pull began.
-    async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
+    pub(crate) async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
         Ok(self.ask_and_size(req).await?.0)
     }
 
@@ -4342,12 +4333,27 @@ fn gives_hints(entry: &HeldRecord) -> bool {
     entry.author.is_some() || entry.published_ms.is_some() || entry.target.is_some()
 }
 
+/// The record that `obj` sits under in its thread (`sits_under`).
+pub(crate) fn under(obj: &SignedObject) -> Option<ObjectId> {
+    match obj.stored_payload() {
+        Ok(Payload::Community(record)) => sits_under(obj.id(), &record),
+        _ => None,
+    }
+}
+
+fn is_reply(obj: &SignedObject) -> bool {
+    matches!(
+        obj.stored_payload(),
+        Ok(Payload::Community(record)) if matches!(record.body, CommunityBody::Reply(_))
+    )
+}
+
 /// Whether `obj` is what this peer's list said of it: its kind and its
 /// author, a date no later than the one it signs, and for a delete the
 /// record the entry said it deletes. A node dates a record it stores no
 /// later than its arrival, so an honest peer may list a date before the
 /// signed one, never after it.
-fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
+pub(crate) fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
     let Ok(Payload::Community(record)) = obj.stored_payload() else {
         return false;
     };

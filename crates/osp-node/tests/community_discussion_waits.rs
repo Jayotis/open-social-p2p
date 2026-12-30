@@ -16,17 +16,34 @@
 //! fetched again from the same peer, every 20 minutes for good, and the
 //! cursor never moved past it.
 //!
+//! What came in one answer with the remark is work of Alice's node (ADR
+//! 0048, 5.1b), and is noted once it's clear that the remark isn't refused:
+//! when its 20 minutes end, for the day it came.
+//!
 //! This file moves the test clock, so it holds one test.
 
 #[path = "support/discussion.rs"]
 mod discussion;
 
 use discussion::*;
-use osp_node::simnet::SimNet;
-use osp_proto::SecretKey;
+use osp_node::{Node, community::StandingEvent, simnet::SimNet};
+use osp_proto::{PublicKey, SecretKey, work::day_of};
+
+/// The days of the work noted on `node` for what `author` signed, since
+/// the log was last read.
+fn noted(node: &Node, author: PublicKey) -> Vec<i64> {
+    let events = node.take_standing_events().into_iter();
+    let days = events.filter_map(|line| match line.event {
+        StandingEvent::WorkNoted { day, authors, .. } if authors == [author] => Some(day),
+        _ => None,
+    });
+    days.collect()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remark_whose_evidence_never_comes_is_passed_after_its_20_minutes() {
+    // Ten minutes before midnight (UTC): the remark's 20 end the day after.
+    pass((2 * DAY - 10 * MINUTE - now() % DAY) % DAY);
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(621);
     let alices_node = start(dir.path(), &net, "Alice").await;
@@ -54,6 +71,9 @@ async fn a_remark_whose_evidence_never_comes_is_passed_after_its_20_minutes() {
     assert!(!stored(&jo, &unproved) && !stored(&jo, &slip));
     assert_eq!(rows(&jo, "community_pending"), 1);
     assert!(!jo.community_behind(&gardeners).unwrap());
+    let came_on = day_of(now());
+    let work = noted(&jo, kim.public());
+    assert!(work.is_empty(), "one of the answer waits: {work:?}");
 
     // 10 minutes on it still waits, and what Kim says meanwhile comes.
     pass(10 * MINUTE);
@@ -64,6 +84,8 @@ async fn a_remark_whose_evidence_never_comes_is_passed_after_its_20_minutes() {
     assert!(stored(&jo, &later));
     assert_eq!(rows(&jo, "community_pending"), 1);
     assert_eq!(rows(&jo, "community_passed"), 0);
+    assert_eq!(day_of(now()), came_on + 1);
+    assert_eq!(noted(&jo, kim.public()), [came_on + 1], "its own answer's");
 
     // Its 20 minutes over, it's let go, and passed in this peer's list.
     pass(11 * MINUTE);
@@ -73,6 +95,7 @@ async fn a_remark_whose_evidence_never_comes_is_passed_after_its_20_minutes() {
     assert_eq!(rows(&jo, "community_pending"), 0);
     assert_eq!(rows(&jo, "community_passed"), 1);
     assert!(!jo.community_behind(&gardeners).unwrap());
+    assert_eq!(noted(&jo, kim.public()), [came_on], "the first answer's");
     // The list is read to its end: the next pull is listed nothing, and
     // asks for nothing.
     let pulled = pull(&jo).await;

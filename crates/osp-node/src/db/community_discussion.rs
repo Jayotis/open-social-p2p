@@ -10,8 +10,9 @@
 //! **Two parts.** A reply whose basis showed a recognized member is in the
 //! members' part, and any other in the newcomers', for as long as it's
 //! held. When a member answers a newcomer, the newcomers' replies above
-//! that answer count with the members' from then on: the answer can't be
-//! kept without them.
+//! that answer count with the members' while it's held: the answer can't
+//! be kept without them. When it goes, or its author takes it back, they
+//! are newcomers' again.
 //!
 //! **Who gives way** ([`make_room`]). Discussion and files share what a
 //! community has left after its records, split at half. Room that nothing
@@ -25,7 +26,8 @@
 //!   never lets another newcomer's reply go;
 //! - a newcomer's reply past the tenth takes the place of the oldest tip
 //!   of whichever newcomer holds the most there, which is its own author
-//!   if that's who floods, and lets nothing else go.
+//!   if that's who floods, and lets nothing else go. Of its own author's
+//!   it takes the place of an older reply and never of a newer one.
 //!
 //! **What waits is a newcomer's.** A reply left waiting for its author's
 //! declaration, the reply above it or a voucher takes room as a
@@ -38,11 +40,10 @@
 //! that was checked, the last to come first. A reply whose declaration
 //! finds no room goes with it at once.
 //!
-//! **Who may give, among newcomers.** The level cut takes the oldest tip
-//! of whichever newcomer holds the most *of those with a reply that can
-//! go*. One whose replies were all answered, as in a chain, or the owner,
-//! is passed: the cut used to stop there, and nobody's reply was taken
-//! while such a one held the most.
+//! **Who gives, among newcomers** (`community_level`): whatever their
+//! room past the tenth is wanted for, a newcomer's reply, a member's or
+//! any other record, whoever holds the most of those with a reply that
+//! may go gives first.
 //!
 //! **Tips first.** A reply goes only when the node holds no reply to it
 //! ([`Discussion`]), the oldest first, in threads the owner opened or
@@ -87,6 +88,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
+    community_level::{self, Arriving, Holdings, Level, SMALLEST_REPLY, may_be_a_members},
     community_reading, community_replies, community_standing,
 };
 
@@ -562,10 +564,47 @@ pub(crate) struct DiscussionRoom {
     /// The community's room for media, for the files the owner opened to
     /// keep their place in.
     pub media_room: u64,
+    /// All of the community's room here, records and files.
+    #[serde(default)]
+    pub all: u64,
     /// The record waited in the pending table and is checked again: its
     /// room was made when it was left to wait, and none is made again.
     #[serde(default)]
     pub woken: bool,
+}
+
+/// The least room that counts as room for newcomers' talk again, in
+/// bytes, where a tenth is less: one more of them fits in it, their reply
+/// with the declaration it waits for.
+pub(super) const LEAST_AGAIN: u64 = 2048;
+
+impl DiscussionRoom {
+    /// Whether newcomers who hold `newcomers` bytes here, what waits with
+    /// it, have no room for the smallest reply left inside their tenth of
+    /// discussion's half. One that comes then takes what's free, or
+    /// another newcomer's place.
+    pub(crate) fn newcomers_full(&self, newcomers: u64) -> bool {
+        newcomers + SMALLEST_REPLY > tenth(self.half)
+    }
+
+    /// Whether newcomers' talk is under pressure here when they hold
+    /// `newcomers` bytes, what waits with it: not even the smallest reply
+    /// fits inside their tenth of discussion's half, and nothing is free.
+    /// One that comes now comes in another's place, or not at all.
+    pub(crate) fn newcomers_pressed(&self, newcomers: u64) -> bool {
+        self.newcomers_full(newcomers) && self.free < SMALLEST_REPLY
+    }
+
+    /// Whether there's room for newcomers' talk again where they hold
+    /// `newcomers` bytes: a tenth of the community's room is free, which
+    /// is what the horizon of members' talk goes back on, or they're a
+    /// tenth of their part below it. Then what a node had none for is
+    /// asked of its peers' lists again (`community_room_again`).
+    pub(crate) fn room_again(&self, newcomers: u64) -> bool {
+        let sure = tenth(self.half);
+        self.free >= tenth(self.all).max(LEAST_AGAIN)
+            || newcomers + tenth(sure).max(LEAST_AGAIN) <= sure
+    }
 }
 
 /// What's kept beside a record of discussion while it waits, so that it's
@@ -576,6 +615,10 @@ pub(crate) struct Parked {
     pub room: DiscussionRoom,
     pub owner: Option<String>,
     pub own: bool,
+    /// Another reply here is under it: neither it nor the declaration
+    /// that comes for it is held against its date.
+    #[serde(default)]
+    pub needed: bool,
 }
 
 /// A tenth: the newcomers' sure part of discussion's half, and
@@ -584,35 +627,171 @@ pub(crate) fn tenth(of: u64) -> u64 {
     of / 10
 }
 
-/// Makes room for `size` bytes of discussion in `community`: a reply in
-/// `part` by `author`, a delete, a declaration, or a peer an opened
-/// thread remembers (the module's rules).
-/// `older`: the reply counts as opened, in this thread (6.4).
-/// `under`: the reply it's under, which doesn't go for it: a reply is
-/// held only with its parent (6.0c), and with no answer here yet the
-/// parent is a tip like any other.
-/// `spared`: a thread none of whose replies goes for it.
-/// What went for it, or none if it doesn't fit: then the caller stores
-/// nothing, and dropping its transaction undoes what went here.
-#[allow(clippy::too_many_arguments)]
+/// What asks for room in a community's discussion: a reply, a delete, a
+/// declaration, or a peer an opened thread remembers.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wants<'a> {
+    /// The part it's counted in.
+    pub part: Part,
+    pub author: &'a str,
+    /// The room it takes, in bytes.
+    pub size: u64,
+    /// The node's owner wrote it.
+    pub own: bool,
+    /// Of a newcomer's reply, its date and its ID: it takes the place of
+    /// no reply of its own author that is newer by the two (6.0d, amended
+    /// 2026-12-30). None for what isn't held against them: a delete, and
+    /// a reply that's needed above another.
+    pub dated: Option<(i64, &'a str)>,
+    /// The reply counts as opened, in this thread (6.4).
+    pub older: Option<&'a str>,
+    /// The reply it's under, which doesn't go for it: a reply is held
+    /// only with its parent (6.0c), and with no answer here yet the
+    /// parent is a tip like any other.
+    pub under: Option<&'a str>,
+    /// A thread none of whose replies goes for it.
+    pub spared: Option<&'a str>,
+    /// Of `size`, what isn't the reply itself but comes with it, its
+    /// author's declaration or their delete: it has to have room too, and
+    /// is more that its author would hold, but it doesn't count against
+    /// the newcomers' tenth.
+    pub beside: u64,
+}
+
+impl<'a> Wants<'a> {
+    pub fn of(part: Part, author: &'a str, size: u64) -> Self {
+        Wants {
+            part,
+            author,
+            size,
+            own: false,
+            dated: None,
+            older: None,
+            under: None,
+            spared: None,
+            beside: 0,
+        }
+    }
+}
+
+/// Makes room in `community` for what `wants` asks (the module's rules).
+/// What went for it, or none if it doesn't fit: then nothing went.
+///
+/// Newcomers' talk that went past their tenth is noted: no list offers it
+/// a second time, so the lists are read again once there's room
+/// (`community_room_again`). What found no room is noted by the caller
+/// ([`newcomers_refused`]), who knows what goes with it.
 pub(super) fn make_room(
     tx: &Transaction,
     community: &CommunityId,
-    part: Part,
-    author: &str,
-    size: u64,
+    wants: &Wants,
     room: &DiscussionRoom,
     owner: Option<&str>,
-    own: bool,
-    older: Option<&str>,
-    under: Option<&str>,
-    spared: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
-    let mut freed = Freed::default();
-    if size <= room.free {
-        return Ok(Some(freed));
+    make_room_by(tx, community, wants, room, owner, now, &mut None)
+}
+
+/// [`make_room`], for one of several replies that are stored in one
+/// transaction: `kept` is what newcomers hold, for as long as that's known
+/// from one to the next. Its caller adds what it stores.
+pub(super) fn make_room_by(
+    tx: &Transaction,
+    community: &CommunityId,
+    wants: &Wants,
+    room: &DiscussionRoom,
+    owner: Option<&str>,
+    now: i64,
+    kept: &mut Option<Holdings>,
+) -> Result<Option<Freed>> {
+    if wants.size <= room.free {
+        return Ok(Some(Freed::default()));
     }
+    let c = community.to_string();
+    let d = held(tx, &c)?;
+    tx.execute_batch("SAVEPOINT room")?;
+    let made = let_go_for(tx, community, wants, room, &d, owner, now, kept)?;
+    if made.is_none() {
+        tx.execute_batch("ROLLBACK TO room")?;
+        *kept = None;
+    }
+    tx.execute_batch("RELEASE room")?;
+    if made.as_ref().is_some_and(|went| went.past_tenth) {
+        community_level::note_newcomers_short(tx, &c)?;
+    }
+    Ok(made.map(|went| went.freed))
+}
+
+/// Whether newcomers would hold more than their tenth of `community`'s
+/// discussion in `room` with `bytes` more: one that comes then takes only
+/// another newcomer's place.
+pub(super) fn past_their_tenth(
+    conn: &Connection,
+    community: &CommunityId,
+    room: &DiscussionRoom,
+    bytes: u64,
+) -> Result<bool> {
+    let held = held(conn, &community.to_string())?.newcomers_hold();
+    Ok(held + bytes > tenth(room.half))
+}
+
+/// A newcomer's record found no room in `room`, and `with_it` bytes of
+/// theirs that waited for it went with it: noted, as what goes for room is
+/// ([`make_room`]). Unless what's left is room by the measure the lists
+/// are read again by: then they'd bring it back, and it would be refused
+/// again, each round.
+pub(super) fn newcomers_refused(
+    conn: &Connection,
+    community: &CommunityId,
+    room: &DiscussionRoom,
+    with_it: u64,
+) -> Result<()> {
+    let c = community.to_string();
+    let left = DiscussionRoom {
+        free: room.free + with_it,
+        ..*room
+    };
+    if !left.room_again(held(conn, &c)?.newcomers_hold()) {
+        community_level::note_newcomers_short(conn, &c)?;
+    }
+    Ok(())
+}
+
+/// What [`make_room`] let go for a record.
+struct Went {
+    freed: Freed,
+    /// Newcomers' talk past their tenth was among it.
+    past_tenth: bool,
+}
+
+/// Lets go of what gives way to what `wants` asks, where `d` is what the
+/// community holds. None if that isn't enough: the caller undoes it.
+/// `kept`, as [`make_room_by`] has it, is of no use any more once
+/// something else went than by the level: a member's reply that goes may
+/// leave a newcomer's above it to the newcomers.
+#[allow(clippy::too_many_arguments)]
+fn let_go_for(
+    tx: &Transaction,
+    community: &CommunityId,
+    wants: &Wants,
+    room: &DiscussionRoom,
+    d: &DiscussionBytes,
+    owner: Option<&str>,
+    now: i64,
+    kept: &mut Option<Holdings>,
+) -> Result<Option<Went>> {
+    let Wants {
+        part,
+        author,
+        size,
+        own,
+        dated,
+        older,
+        under,
+        spared,
+        beside,
+    } = *wants;
+    let mut freed = Freed::default();
     #[cfg(feature = "sim")]
     let _why = {
         use super::discussion_gone::{Why, because};
@@ -626,7 +805,6 @@ pub(super) fn make_room(
     let c = community.to_string();
     let mut need = size - room.free;
     let mut gave = 0u64;
-    let d = held(tx, &c)?;
     let sure = tenth(room.half);
     // Older replies the owner opened have half of discussion's half
     // (6.0d). One more of them that doesn't fit inside it takes only the
@@ -635,24 +813,29 @@ pub(super) fn make_room(
     // copy.
     let theirs = opened_room(room.half);
     if let Some(thread) = older.filter(|_| !own)
-        && d.opened + size > theirs
+        && d.opened + size - beside > theirs
     {
+        *kept = None;
         let gave = give_opened(tx, &c, owner, Some(thread), under, need, room.half, now)?;
         if gave < need {
             return Ok(None);
         }
         freed.records.push((*community, gave));
-        return Ok(Some(freed));
+        return Ok(Some(Went {
+            freed,
+            past_tenth: false,
+        }));
     }
     // What they hold past it goes before anything else gives way. Not
     // for a newcomer's reply past the newcomers' tenth, which lets
     // nothing go but a newcomer's.
     // What waits counts with the newcomers' while it waits.
-    let level = !own && part != Part::Members && d.newcomers_hold() + size > sure;
+    let level = !own && part != Part::Members && d.newcomers_hold() + size - beside > sure;
     #[cfg(feature = "sim")]
     let _past =
         level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
+        *kept = None;
         gave += give_opened(
             tx,
             &c,
@@ -691,27 +874,46 @@ pub(super) fn make_room(
         spared,
         half: room.half,
     };
+    // Of what goes, newcomers' talk past their tenth.
+    let mut past = 0u64;
     if own {
         // The owner's own comes before copies and before others' talk:
         // what waits past the newcomers' tenth first, as for anything.
-        gave += give_waiting(tx, &c, past_tenth(&d, sure, need.saturating_sub(gave)))?;
+        *kept = None;
+        past += give_waiting(tx, &c, past_tenth(d, sure, need.saturating_sub(gave)))?;
+        gave += past;
         let mut left = need.saturating_sub(gave);
         copies(&mut left, &mut freed)?;
         need = left + gave;
+        // Then what else newcomers hold past it, and the oldest of all.
+        let more = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
+        past += more;
+        gave += more;
         let all = Tips { only: None, ..tips };
+        *kept = None;
         gave += all.give(tx, &c, need.saturating_sub(gave))?;
     } else if !level {
         if part == Part::Members {
-            gave += give_past_tenth(tx, &c, &d, sure, need.saturating_sub(gave), tips)?;
+            past = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
+            gave += past;
         }
         if d.all().saturating_sub(gave) + size <= room.half {
             let mut left = need.saturating_sub(gave);
             copies(&mut left, &mut freed)?;
             need = left + gave;
         }
-        gave += tips.give(tx, &c, need.saturating_sub(gave))?;
+        if gave < need {
+            *kept = None;
+            gave += tips.give(tx, &c, need - gave)?;
+        }
     } else {
-        gave += level_cut(tx, &c, author, size, need, owner, under, room.half, now)?;
+        let arriving = Arriving {
+            author,
+            size,
+            dated,
+        };
+        past = Level::give(tx, &c, tips, Some(arriving), need, kept)?;
+        gave += past;
     }
     if gave < need {
         return Ok(None);
@@ -719,7 +921,10 @@ pub(super) fn make_room(
     if gave > 0 {
         freed.records.push((*community, gave));
     }
-    Ok(Some(freed))
+    Ok(Some(Went {
+        freed,
+        past_tenth: past > 0,
+    }))
 }
 
 /// Of `need`, what newcomers hold past their tenth of discussion's half,
@@ -729,25 +934,27 @@ fn past_tenth(d: &DiscussionBytes, sure: u64, need: u64) -> u64 {
 }
 
 /// Lets go of what newcomers hold past their tenth, until `need` bytes
-/// went or they're back inside it: what waits first, then their oldest
-/// tips, whatever their dates (the horizon stays). Returns the bytes.
+/// went or they're back inside it: what waits first, then the oldest tip
+/// of whoever holds the most ([`Level`]), whatever its date (the horizon
+/// stays). Returns the bytes.
 fn give_past_tenth(
     tx: &Transaction,
     community: &str,
-    d: &DiscussionBytes,
     sure: u64,
     need: u64,
     tips: Tips,
+    kept: &mut Option<Holdings>,
 ) -> Result<u64> {
-    let over = past_tenth(d, sure, need);
+    if need == 0 {
+        return Ok(0);
+    }
+    let over = past_tenth(&held(tx, community)?, sure, need);
     let mut gave = give_waiting(tx, community, over)?;
+    if gave > 0 {
+        *kept = None;
+    }
     if gave < over {
-        let theirs = Tips {
-            only: Some(Part::Newcomers),
-            moves_horizon: false,
-            ..tips
-        };
-        gave += theirs.give(tx, community, over - gave)?;
+        gave += Level::give(tx, community, tips, None, over - gave, kept)?;
     }
     Ok(gave)
 }
@@ -778,7 +985,7 @@ fn give_waiting(tx: &Transaction, community: &str, need: u64) -> Result<u64> {
 
 /// Takes the record `id` out of the pending table, with what it waited
 /// for.
-fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
+pub(super) fn drop_waiting(tx: &Transaction, id: &str) -> Result<()> {
     #[cfg(feature = "sim")]
     super::discussion_gone::waiting(tx, id)?;
     tx.prepare_cached("DELETE FROM community_waits WHERE waiting = ?1")?
@@ -894,103 +1101,21 @@ pub(super) fn note_short(
     Ok(())
 }
 
-/// Room for a newcomer's reply once the newcomers' tenth is full: of
-/// whichever newcomer holds the most there, `author` with this reply
-/// counted, the last record to come that still waits goes, or else the
-/// oldest tip, until `need` bytes went. What waits is counted with what
-/// is held, by who signed it. One identity that floods loses its own
-/// replies first, and takes nobody's place.
-///
-/// Of those with a reply that can go: a newcomer whose replies were all
-/// answered, or the owner, is passed, and the next is asked. So is a
-/// recognized member with a reply that waits, which is a newcomer's only
-/// until it's checked. Of `author`'s own, only a stored reply goes for
-/// another. Returns the bytes that went, which is less than
-/// `need` when nobody who holds more than `author` has a reply that can
-/// go.
-///
-/// Bounded by the pending table's limit for a community, and by the
-/// newcomers who hold replies, whom the tenth bounds.
-#[allow(clippy::too_many_arguments)]
-fn level_cut(
-    tx: &Transaction,
-    community: &str,
-    author: &str,
-    size: u64,
-    need: u64,
-    owner: Option<&str>,
-    under: Option<&str>,
-    half: u64,
-    now: i64,
-) -> Result<u64> {
-    let mut gave = 0u64;
-    while gave < need {
-        // Read down from whoever holds the most, and no further than
-        // the first who can give, or `author`.
-        let mut holders = tx.prepare_cached(
-            "SELECT author FROM (
-                 SELECT author, SUM(bytes + text_bytes) AS held FROM community_replies
-                 WHERE community = ?1 AND part = 'newcomers' GROUP BY author
-                 UNION ALL
-                 SELECT actor, SUM(bytes) FROM community_pending
-                 WHERE community = ?1 AND room IS NOT NULL AND actor IS NOT NULL
-                 GROUP BY actor
-                 UNION ALL SELECT ?2, ?3)
-             GROUP BY author ORDER BY SUM(held) DESC, author = ?2 DESC",
-        )?;
-        let mut rows = holders.query(params![community, author, size as i64])?;
-        let mut went = None;
-        while let Some(row) = rows.next()? {
-            let most: String = row.get(0)?;
-            if owner != Some(most.as_str()) {
-                // Not `author`'s own: one waiting record of hers for
-                // another changes nothing, and a declaration doesn't
-                // take the last reply that waits for it.
-                let spared =
-                    most == author || community_standing::recognized(tx, community, &most)?;
-                let waiting: Option<(String, i64)> = match spared {
-                    true => None,
-                    false => tx
-                        .prepare_cached(
-                            "SELECT id, bytes FROM community_pending
-                                 WHERE community = ?1 AND actor = ?2 AND room IS NOT NULL
-                                 ORDER BY arrived_ms DESC, id DESC LIMIT 1",
-                        )?
-                        .query_row(params![community, most], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?,
-                };
-                went = match waiting {
-                    Some((id, bytes)) => Some((id, Some(bytes.max(0) as u64))),
-                    None => tx
-                        .prepare_cached(
-                            "SELECT r.id FROM community_replies r
-                             WHERE r.community = ?1 AND r.part = 'newcomers' AND r.author = ?2
-                               AND r.id IS NOT ?3
-                               AND NOT EXISTS (SELECT 1 FROM community_replies u
-                                               WHERE u.parent = r.id)
-                             ORDER BY r.published_ms, r.id LIMIT 1",
-                        )?
-                        .query_row(params![community, most, under], |r| r.get::<_, String>(0))
-                        .optional()?
-                        .map(|tip| (tip, None)),
-                };
-            }
-            if went.is_some() || most == author {
-                break;
-            }
-        }
-        drop(rows);
-        drop(holders);
-        gave += match went {
-            Some((id, Some(bytes))) => {
-                drop_waiting(tx, &id)?;
-                bytes
-            }
-            Some((tip, None)) => let_go_for_room(tx, community, &tip, half, now)?.bytes,
-            None => break,
-        };
-    }
-    Ok(gave)
+/// Nothing `peer`'s list of `community`'s discussion offered counts any
+/// more, nor what a reopening let in: the list is read from its start.
+fn list_restarted(
+    conn: &Connection,
+    community: &CommunityId,
+    peer: &iroh::EndpointId,
+) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE community_cursors SET short_bytes = 0, reopened_ms = NULL,
+             reopened_after = 0, reopened_tried = 0, reopened_until = 0,
+             reopened_short = 0
+         WHERE peer = ?1 AND community = ?2 AND scope = 'discussion'",
+    )?
+    .execute(params![peer.to_string(), community.to_string()])?;
+    Ok(())
 }
 
 /// Half of discussion's half: the room of the older replies the owner
@@ -1034,9 +1159,9 @@ fn give_opened(
 }
 
 /// What letting one reply go freed, and what it leaves to look at.
-struct Gone {
-    bytes: u64,
-    parent: Option<String>,
+pub(super) struct Gone {
+    pub bytes: u64,
+    pub parent: Option<String>,
     published_ms: i64,
     thread: String,
     author: String,
@@ -1054,7 +1179,7 @@ struct Gone {
 /// which is counted in the same room, and more by the entries of a
 /// thread that fell back for it. A caller that lets replies go until a
 /// record fits is then never short by the entries it made.
-fn let_go_for_room(
+pub(super) fn let_go_for_room(
     tx: &Transaction,
     community: &str,
     id: &str,
@@ -1104,9 +1229,11 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
                 r.get(6)?,
             ))
         })?;
+    // By what it deletes: SQLite picks the index on the scope, and reads
+    // every record of the community's discussion.
     let deletes: Vec<(String, i64, String)> = tx
         .prepare_cached(
-            "SELECT id, bytes, actor FROM community_records
+            "SELECT id, bytes, actor FROM community_records INDEXED BY community_records_by_target
              WHERE kind = 'delete' AND target = ?1 AND community = ?2 AND scope IS 'discussion'",
         )?
         .query_map(params![id, community], |r| {
@@ -1126,9 +1253,15 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
     remove_record(tx, community, id)?;
     #[cfg(feature = "sim")]
     super::discussion_gone::reply(tx, community, id, &part, &author, bytes, taken_back, now)?;
-    // One of the owner's kept the replies above it.
-    if own && let Some(parent) = &parent {
-        keep_no_more(tx, parent)?;
+    if let Some(parent) = &parent {
+        // One of the owner's kept the replies above it.
+        if own {
+            keep_no_more(tx, parent)?;
+        }
+        // And one in the members' part kept them there.
+        if part == "members" {
+            bring_down(tx, parent)?;
+        }
     }
     Ok(Gone {
         bytes,
@@ -1172,7 +1305,7 @@ pub(super) fn let_go_with_answers(
     Ok(gone + 1)
 }
 
-fn entomb(
+pub(super) fn entomb(
     tx: &Transaction,
     community: &str,
     target: &str,
@@ -1192,23 +1325,23 @@ fn entomb(
 /// those in threads the owner opened or wrote in after the others (6.0c),
 /// never the owner's own. `only`: of one part alone.
 #[derive(Clone, Copy)]
-struct Tips<'a> {
-    owner: Option<&'a str>,
-    now: i64,
-    only: Option<Part>,
+pub(super) struct Tips<'a> {
+    pub owner: Option<&'a str>,
+    pub now: i64,
+    pub only: Option<Part>,
     /// Whether the horizon moves to the newest that went: when they go by
     /// age for room. Not when newcomers' replies past their tenth go,
     /// whatever their dates: a flood mustn't move it to today.
-    moves_horizon: bool,
+    pub moves_horizon: bool,
     /// The reply the one room is made for is under: it doesn't go for
     /// its own answer.
-    under: Option<&'a str>,
+    pub under: Option<&'a str>,
     /// A thread none of whose replies goes: the one a look is reading,
     /// for the peers it remembers.
-    spared: Option<&'a str>,
+    pub spared: Option<&'a str>,
     /// Discussion's half: what the entries for the replies that go are
     /// bounded by (`community_reading::note_let_go`).
-    half: u64,
+    pub half: u64,
 }
 
 impl Tips<'_> {
@@ -1349,7 +1482,12 @@ impl GivesRoom for Discussion<'_> {
                 self.now,
             )?;
         }
-        removed += give_past_tenth(tx, community, &d, sure, need.saturating_sub(removed), tips)?;
+        let need_past = need.saturating_sub(removed);
+        let past = give_past_tenth(tx, community, sure, need_past, tips, &mut None)?;
+        if past > 0 {
+            community_level::note_newcomers_short(tx, community)?;
+        }
+        removed += past;
         removed += tips.give(tx, community, need.saturating_sub(removed))?;
         Ok(Given {
             removed,
@@ -1360,20 +1498,70 @@ impl GivesRoom for Discussion<'_> {
 
 /// A member's reply just stored under `parent`: the newcomers' replies
 /// above it, up to the top or to one already in the members' part, count
-/// with the members' from now on (6.0d).
+/// with the members' for as long as it's held (6.0d). A member's that was
+/// taken back is passed on the way: it's in the members' part and keeps
+/// nothing there by itself.
 pub(super) fn bring_up(tx: &Transaction, parent: &ObjectId) -> Result<()> {
     let mut next = Some(parent.to_string());
     while let Some(id) = next.take() {
         next = tx
             .prepare_cached(
                 "UPDATE community_replies SET part = 'members'
-                 WHERE id = ?1 AND part <> 'members' RETURNING parent",
+                 WHERE id = ?1 AND (part <> 'members' OR (standing = 'member' AND salt IS NULL))
+                 RETURNING parent",
             )?
             .query_row(params![id], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
     }
     Ok(())
+}
+
+/// A reply under `parent` that kept it with the members' went, or was
+/// taken back: the newcomers' replies above it count with the newcomers'
+/// again, up to the first that another reply still keeps there (6.0d), or
+/// to a member's own. One of a member's that was taken back is passed on
+/// the way, as in [`bring_up`]. It's called for a member's reply, and for
+/// a newcomer's that was in the members' part.
+pub(super) fn bring_down(tx: &Connection, parent: &str) -> Result<()> {
+    let mut next = Some(parent.to_owned());
+    while let Some(id) = next.take() {
+        if kept_up(tx, &id)? {
+            break;
+        }
+        next = tx
+            .prepare_cached(
+                "UPDATE community_replies
+                 SET part = CASE standing WHEN 'member' THEN 'members' ELSE 'newcomers' END
+                 WHERE id = ?1 AND part = 'members' AND (standing <> 'member' OR salt IS NULL)
+                 RETURNING parent",
+            )?
+            .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
+    }
+    Ok(())
+}
+
+/// Whether a reply held under `id` keeps it with the members': a
+/// member's, or a newcomer's that is there itself for one under it. A
+/// member's that was taken back only passes on what is under it.
+fn kept_up(tx: &Connection, id: &str) -> Result<bool> {
+    let mut look = vec![id.to_owned()];
+    while let Some(id) = look.pop() {
+        let mut under = tx.prepare_cached(
+            "SELECT id, standing = 'member' AND salt IS NULL FROM community_replies
+             WHERE parent = ?1 AND part = 'members'",
+        )?;
+        let mut rows = under.query(params![id])?;
+        while let Some(row) = rows.next()? {
+            match row.get(1)? {
+                true => look.push(row.get(0)?),
+                false => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// One of the owner's replies was just stored under `parent`: the
@@ -1628,14 +1816,28 @@ impl Db {
         community: &CommunityId,
         peer: &iroh::EndpointId,
     ) -> Result<()> {
-        self.conn()
-            .prepare_cached(
-                "UPDATE community_cursors SET short_bytes = 0, reopened_ms = NULL,
-                     reopened_after = 0, reopened_tried = 0, reopened_until = 0,
-                     reopened_short = 0
-                 WHERE peer = ?1 AND community = ?2 AND scope = 'discussion'",
-            )?
-            .execute(params![peer.to_string(), community.to_string()])?;
+        list_restarted(&self.conn(), community, peer)
+    }
+
+    /// `peer`'s list of `community`'s discussion is read again from its
+    /// start at the next pull from it: there's room for what it offered
+    /// that was passed by (`community_room_again`). As when the peer's
+    /// list starts over ([`Db::discussion_list_restarted`]), but that the
+    /// peer's epoch is the one it was.
+    pub(crate) fn discussion_list_again(
+        &self,
+        community: &CommunityId,
+        peer: &iroh::EndpointId,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        list_restarted(&tx, community, peer)?;
+        tx.prepare_cached(
+            "UPDATE community_cursors SET after_seq = 0, tried_seq = 0
+             WHERE peer = ?1 AND community = ?2 AND scope = 'discussion'",
+        )?
+        .execute(params![peer.to_string(), community.to_string()])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1712,16 +1914,7 @@ impl Db {
         community: &CommunityId,
         author: &iroh::PublicKey,
     ) -> Result<bool> {
-        Ok(self
-            .conn()
-            .prepare_cached(
-                "SELECT 1 FROM community_replies WHERE community = ?1 AND author = ?2 LIMIT 1",
-            )?
-            .query_row(params![community.to_string(), author.to_string()], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some())
+        community_level::heard(&self.conn(), &community.to_string(), &author.to_string())
     }
 
     /// Whether a listed reply by `author` dated `published_ms` would find
@@ -1754,13 +1947,18 @@ impl Db {
         if !held.members_only() {
             return Ok(false);
         }
-        let member = held.all > held.newcomers
-            || match community_standing::read(&conn, community, author)?.status {
-                Status::Member { .. } | Status::Pending => true,
-                Status::Lapsed { at } | Status::Withdrawn { since: at } => published_ms < at,
-                Status::Restricted | Status::Never => false,
-            };
+        let member =
+            held.all > held.newcomers || may_be_a_members(&conn, community, author, published_ms)?;
         Ok(!member)
+    }
+
+    /// Whether a tombstone here says `author` took the reply `id` back.
+    pub(crate) fn discussion_entombed(
+        &self,
+        id: &ObjectId,
+        author: &iroh::PublicKey,
+    ) -> Result<bool> {
+        entombed(&self.conn(), &id.to_string(), &author.to_string())
     }
 
     /// Keeps a tombstone from a signed delete of a reply this node
@@ -1859,8 +2057,8 @@ pub(in crate::db) mod tests {
         DiscussionRoom {
             half,
             free,
-            media_room: 0,
-            woken: false,
+            all: half.saturating_mul(2),
+            ..DiscussionRoom::default()
         }
     }
 
@@ -1885,7 +2083,7 @@ pub(in crate::db) mod tests {
         matches!(admit(db, said, room, now).received, Received::Stored { .. })
     }
 
-    fn part(db: &Db, said: &Said) -> String {
+    pub(in crate::db) fn part(db: &Db, said: &Said) -> String {
         db.conn()
             .query_row(
                 "SELECT part FROM community_replies WHERE id = ?1",
@@ -1897,10 +2095,10 @@ pub(in crate::db) mod tests {
 
     /// What a node keeps for a reply it let go for room, counted in the
     /// same room (6.0h, amended 2026-12-29).
-    const ENTRY: u64 = community_reading::GONE_BYTES;
+    pub(in crate::db) const ENTRY: u64 = community_reading::GONE_BYTES;
 
     /// The room letting a reply go makes: its bytes, less its entry's.
-    fn frees(said: &Said) -> u64 {
+    pub(in crate::db) fn frees(said: &Said) -> u64 {
         size(said) - ENTRY
     }
 
@@ -2132,6 +2330,7 @@ pub(in crate::db) mod tests {
             half: 4 * one,
             free: ENTRY,
             media_room: 10_000,
+            all: 8 * one,
             woken: false,
         };
 
@@ -2252,7 +2451,8 @@ pub(in crate::db) mod tests {
         }
 
         // Mallory takes room that's free, past the tenth: held, and the
-        // first to go when Kim's fourth wants room.
+        // first to go when Kim's fourth wants room. Hers go, as she holds
+        // the most, though Jimmy's first is older.
         let (x4, x5) = (
             emoji(mallory, &mallory_s, 4, None),
             emoji(mallory, &mallory_s, 5, None),
@@ -2265,7 +2465,8 @@ pub(in crate::db) mod tests {
         );
         let d = db.discussion_bytes(&c).unwrap();
         assert!(d.newcomers <= sure + size(&x5), "{d:?}");
-        assert!(!held(&db, &j1.0), "the oldest newcomer's tip went first");
+        assert!(!held(&db, &x2.0), "Mallory's oldest went first");
+        assert!(held(&db, &j1.0) && held(&db, &j2.0));
 
         // Kim answers Mallory's last: it counts with the members' now.
         // Jimmy's reply under Kim's answer is a newcomer's again.
@@ -2670,7 +2871,7 @@ pub(in crate::db) mod tests {
         say(&who, t, None, &declare(&who, t, at(1)), None, text, at_ms)
     }
 
-    fn waits(db: &Db, said: &Said) -> bool {
+    pub(in crate::db) fn waits(db: &Db, said: &Said) -> bool {
         db.community_pending(&said.0.id()).unwrap()
     }
 
@@ -2919,6 +3120,98 @@ pub(in crate::db) mod tests {
         let got = admit(&db, &more, full, now + 4);
         assert_eq!(got.received, Received::NoRoom { essential: false });
         assert!(waits(&db, &neds[0]) && waits(&db, &neds[1]) && waits(&db, &nora));
+        db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// 6.0d, as written: a newcomer's reply above a member's answer
+    /// counts with the members' for as long as that answer is here. Kim
+    /// answers Ned, under what Nora said, and both count with the
+    /// members'. When Kim takes her answer back, or it goes for room,
+    /// they're newcomers' again. They kept a member's place for as long
+    /// as they were held.
+    #[test]
+    fn what_a_members_answer_brought_up_goes_back_with_it() {
+        let t = talk();
+        let (kim, ned, nora) = (&t.w.kim, key(50), key(51));
+        let [kim_s, ned_s, nora_s] = [kim, &ned, &nora].map(|k| declare(k, &t, at(1)));
+        let now = at(9);
+        let noras = say(&nora, &t, None, &nora_s, None, "🌱", at(2));
+        let neds = say(&ned, &t, Some(&noras), &ned_s, None, "🍅", at(3));
+        let answer = say(kim, &t, Some(&neds), &kim_s, founding(), "Lovely", at(4));
+        let fill = || {
+            let (dir, db) = listening(&t);
+            hear_with(&db, &noras, &nora_s, now).unwrap();
+            hear_with(&db, &neds, &ned_s, now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+            hear_with(&db, &answer, &kim_s, now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["members"; 2]);
+            (dir, db)
+        };
+
+        // Kim takes it back: the record stays, with nothing in it.
+        let (_d1, db) = fill();
+        let gone = take_back(kim, &t, &answer, at(5));
+        from_peer(&db, &gone, now).unwrap();
+        assert!(held(&db, &answer.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+        db.discussion_bytes(&t.w.c).unwrap();
+
+        // It goes for room.
+        let (_d2, db) = fill();
+        assert!(give(&db, &t, None, 1, now) > 0);
+        assert!(!held(&db, &answer.0) && held(&db, &neds.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+        db.discussion_bytes(&t.w.c).unwrap();
+
+        // Alice answered Nora too: what Nora wrote stays with the
+        // members', and Ned's under it goes back alone.
+        let alice = &t.w.alice;
+        let alice_s = declare(alice, &t, at(1));
+        let hers = say(
+            alice,
+            &t,
+            Some(&noras),
+            &alice_s,
+            founding(),
+            "Hello",
+            at(4),
+        );
+        let (_d3, db) = fill();
+        hear_with(&db, &hers, &alice_s, now).unwrap();
+        from_peer(&db, &gone, now).unwrap();
+        assert_eq!(
+            [&noras, &neds].map(|s| part(&db, s)),
+            ["members", "newcomers"]
+        );
+
+        // Alice answered under Kim's, which Kim took back: hers keeps the
+        // whole line, whichever came first, until she takes it back too.
+        let under = say(alice, &t, Some(&answer), &alice_s, founding(), "Yes", at(5));
+        let gone = take_back(kim, &t, &answer, at(6));
+        for alice_first in [true, false] {
+            let (_d4, db) = fill();
+            if alice_first {
+                hear_with(&db, &under, &alice_s, now).unwrap();
+            }
+            from_peer(&db, &gone, now).unwrap();
+            if !alice_first {
+                assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+                hear_with(&db, &under, &alice_s, now).unwrap();
+            }
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["members"; 2]);
+            from_peer(&db, &take_back(alice, &t, &under, at(7)), now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+            db.discussion_bytes(&t.w.c).unwrap();
+        }
+
+        // Taken back before it came: it brings nobody's with it.
+        let (_d5, db) = listening(&t);
+        hear_with(&db, &noras, &nora_s, now).unwrap();
+        hear_with(&db, &neds, &ned_s, now).unwrap();
+        from_peer(&db, &gone, now).unwrap();
+        hear_with(&db, &answer, &kim_s, now).unwrap();
+        assert!(held(&db, &answer.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
         db.discussion_bytes(&t.w.c).unwrap();
     }
 

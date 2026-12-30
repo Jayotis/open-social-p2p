@@ -215,11 +215,12 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 ## Consolidation after stage 6 (decided 2026-12-27)
 
-**Decided by the maintainer, 2026-12-27:** another consolidation round comes after 6.6 and before stage 7. It covers three things:
+**Decided by the maintainer, 2026-12-27:** another consolidation round comes after 6.6 and before stage 7. It covers four things, the fourth added on 2026-12-30:
 
 - **Production code cleanup.**
 - **Test binary consolidation.**
 - **CI performance.** The target is normal CI under 15 minutes, with 10 minutes as a stretch goal.
+- **AI maintainability.** The project's code is written and kept up by AI agents, each starting with no memory of the last one's work. How easily such an agent finds what a change touches, makes it safely and sees that it holds is an aim of its own, beside the other three.
 
 **Behavioural coverage is preserved.** Tests are moved and merged, and what they share is built once. No test is dropped or cut down to save time.
 
@@ -230,7 +231,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 **Recorded for the round (the maintainer, 2026-12-29):** a commit that changes only documentation, pushed to a pull request that also carries code, repeats the full CI workload. CI decides what to run from the whole pull request against main, not from the last push. A one-paragraph correction to the exploratory report (#647) ran every Rust test part and every standing world again, about 40 minutes of runners. A pull request of documentation alone skips them. Until the round takes it up, such a correction waits for the next push its pull request needs anyway. **Also recorded (2026-12-29):** the hostile small world now runs its world once more with little room, two test days, which adds about a minute and a half to that test program ([the plan's reduced-room check](testing/p12-threads.md#world-c-with-less-room)).
 
-**Not decided here:** what is cleaned up, how the tests are grouped, and how CI is split. Those go into a plan the maintainer reviews before any of it is built, as [the consolidation after stage 4.6](43-p12-community-distribution-as-built.md#consolidation-decisions) did. Nothing of the round is started, and it doesn't change stage 6.5 or 6.6.
+**Not decided here:** what is cleaned up, how the tests are grouped, how CI is split, and what AI maintainability comes to in practice and how it's measured. Those go into a plan, which several agents work out together (Claude Code's Ultracode; the maintainer, 2026-12-30). The maintainer reviews it before any of it is built, as [the consolidation after stage 4.6](43-p12-community-distribution-as-built.md#consolidation-decisions) did. Nothing of the round is started, and it doesn't change stage 6.5 or 6.6.
 
 ## Stage 7 — governance history and certification (Docs 32, 33; ADR 0050)
 

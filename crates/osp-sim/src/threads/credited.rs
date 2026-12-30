@@ -146,8 +146,8 @@ pub struct Verified {
     /// plan of stage 5.6 reads the reason: participation, reported and
     /// never added to the wrongly credited.
     pub missed: BTreeMap<&'static str, u64>,
-    /// Correct refusals among them: the worker's own content, a blocked
-    /// endpoint.
+    /// Correct refusals among them: answers with a refused record, the
+    /// worker's own content, a blocked endpoint.
     pub refusals: u64,
     /// Days of records that came from an endpoint of no node of the run,
     /// and were rightly credited to nobody: Mallory's nodes pass members'
@@ -1311,6 +1311,7 @@ mod tests {
                 peer: bob_media(),
                 ids: vec![what],
                 at_ms,
+                asked_as: None,
             },
             StandingEvent::Came {
                 request: Some(0),
@@ -1491,6 +1492,43 @@ mod tests {
         assert_eq!(days(&v), (0, 1, 0, 0));
         assert_eq!(v.wrong[0].cause, Cause::NoMember);
         assert_eq!(v.served_ruled_out, 1);
+        // Alice's reply again, in one answer with a record that waited for
+        // the one it's under and was refused when that came, after the day
+        // was credited.
+        let mut e = a_day("alice's reply", 2);
+        let (c, bad): (CommunityId, ObjectId) = (
+            community().parse().unwrap(),
+            id("a bad reply").parse().unwrap(),
+        );
+        if let StandingEvent::Asked { ids, .. } = &mut e[1] {
+            ids.push(bad);
+        }
+        let waits = StandingEvent::Came {
+            request: Some(0),
+            peer: bob_media(),
+            id: bad,
+            community: Some(c),
+            kind: Some("reply".into()),
+            author: secret(1).public(),
+            came_as: CameAs::Waiting,
+            at_ms: START + 1_000,
+        };
+        let refused = StandingEvent::Woke {
+            id: bad,
+            community: Some(c),
+            kind: Some("reply".into()),
+            author: secret(1).public(),
+            from: Some(bob_media()),
+            arrived_ms: START + 1_000,
+            came_as: CameAs::Refused("not of its thread".into()),
+            at_ms: START + 4_000,
+        };
+        e.insert(3, waits);
+        e.insert(e.len() - 1, refused);
+        write_log(dir.path(), "kim", e);
+        let v = verified(dir.path(), false, None);
+        assert_eq!(days(&v), (0, 1, 0, 0));
+        assert_eq!(v.wrong[0].cause, Cause::FailedCheck);
         // Credited to Alice, whom Bob's endpoint didn't name.
         write_log(dir.path(), "kim", a_day("alice's reply", 1));
         let v = verified(dir.path(), false, None);

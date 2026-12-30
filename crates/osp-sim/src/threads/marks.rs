@@ -32,12 +32,15 @@ use osp_node::{
 use osp_proto::{
     community::{CommunityId, thread_id},
     placement::WITNESS_WITHIN_MS,
+    reply::{ReplyText, SALT_BYTES},
     standing::{MIN_ISSUERS, valid_at},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role, credited,
+    DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role,
+    again::{Again, Follow, Followed, Replies, Reply, StoredAgain, Traffic},
+    credited,
     hostile::{A_DAY, Asked, FloodRec},
     seen::{DELETED, DayLine, HourLine, LIVE, MOVED, PulledSum, Rec, SHOWN, TEXT, ThreadSeen},
 };
@@ -127,8 +130,39 @@ pub struct Judged {
     pub marks: Vec<Mark>,
     /// What the harness did and what the nodes held, by name.
     pub counts: BTreeMap<String, u64>,
+    /// What each subscriber's node was sent, by its name.
+    #[serde(default)]
+    pub nodes: BTreeMap<String, NodeCost>,
     #[serde(skip)]
     pub report: String,
+}
+
+/// What one subscriber's node was sent over the run, and what its rounds
+/// took.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeCost {
+    /// Newcomers' replies that came to it, and those that came again.
+    pub newcomers: Traffic,
+    /// What its pulls received, in the bytes of its peers' answers.
+    pub received: PullReceived,
+    /// Records Mallory's nodes sent it, and their bytes.
+    pub from_mallory: (u64, u64),
+    pub rounds: u64,
+    /// Wall time of its rounds, in all and the longest.
+    pub round_ms: u64,
+    pub round_ms_max: u64,
+    /// Statements its database ran in its rounds and steps of SQLite's
+    /// engine, where the run counted them.
+    #[serde(default)]
+    pub database: Option<(u64, u64)>,
+}
+
+impl NodeCost {
+    /// Every byte its pulls received.
+    pub fn received_bytes(&self) -> u64 {
+        let r = &self.received;
+        r.discussion_list_bytes + r.other_list_bytes + r.path_bytes + r.thread_bytes + r.get_bytes
+    }
 }
 
 impl Mark {
@@ -667,12 +701,17 @@ struct Events {
     /// nodes (the honest records they pass on).
     flood_work: Tally,
     work_from_mallory: u64,
+    /// By node: the records Mallory's nodes sent it, and their bytes.
+    from_mallory: Vec<(u64, u64)>,
     /// Records some node's log says it stored that the register hasn't,
     /// by ID, with the first node to say so and when. The nodes hand every
     /// record they store to the register (`SimSettings::stored_records`),
     /// so none in a run made since 2026-12-30. In one from before: what no
     /// node still had at a day's end.
     unregistered: BTreeMap<String, (usize, i64)>,
+    /// Newcomers' replies that came to each node, and what of it was
+    /// again (`again`).
+    followed: Vec<Followed>,
 }
 
 /// Notes that a node stored record `n`: its first time, or again.
@@ -693,7 +732,7 @@ fn note_stored(
 /// The reason a record wasn't stored, as the node's log names it.
 fn why_not(came_as: &CameAs) -> Option<String> {
     Some(match came_as {
-        CameAs::Stored { .. } | CameAs::Had | CameAs::Waiting => return None,
+        CameAs::Stored { .. } | CameAs::Had | CameAs::Waiting | CameAs::InHand => return None,
         CameAs::Dropped => "too many waiting".into(),
         CameAs::NoRoom { essential: true } => "no room (essential)".into(),
         CameAs::NoRoom { essential: false } => "no room".into(),
@@ -710,6 +749,9 @@ fn passed_why(why: &str) -> String {
     match why {
         "waited_out" => "passed by: waited out its 20 minutes before".into(),
         "before_horizon" => "passed by: older than the node keeps".into(),
+        "past_level" => "passed by: past what its author may hold here among the newcomers".into(),
+        "entombed" => "passed by: its author took it back".into(),
+        "no_hint" => "passed by: no room, and its entry gave no author or no date".into(),
         "day_full" => "passed by: its author's day is full".into(),
         "no_room" => "passed by: no room".into(),
         "unheld" => "passed by: let go here before".into(),
@@ -718,8 +760,68 @@ fn passed_why(why: &str) -> String {
     }
 }
 
+/// The run's replies, for the count of what came to a node again: those
+/// in the register, and the flood's that no node stored.
+fn replies(run: &Run) -> Replies {
+    // A reply's text beside its record: its salt and its words, as a
+    // node counts them.
+    let text = |bytes: usize| (ReplyText::new([0; SALT_BYTES], "").bytes() + bytes) as u64;
+    let texts: HashMap<&str, u64> = run
+        .before
+        .iter()
+        .chain(&run.did)
+        .filter_map(|did| match did {
+            Did::Replied {
+                reply, text_bytes, ..
+            } => Some((reply.as_str(), text(*text_bytes))),
+            _ => None,
+        })
+        .collect();
+    let registered = run
+        .recs
+        .iter()
+        .filter(|r| r.kind == "reply")
+        .map(|r| Reply {
+            id: r.id.clone(),
+            author: r.author.clone(),
+            at_ms: r.published_ms,
+            thread: r.thread.clone(),
+            parent: r.parent.clone(),
+            newcomers: r.no_basis,
+            record: u64::from(r.bytes),
+            text: match run.flood.get(&r.id) {
+                Some(f) => f.bytes.saturating_sub(u64::from(r.bytes)),
+                None => texts.get(r.id.as_str()).copied().unwrap_or(0),
+            },
+        });
+    let flood = run.flood.values().map(|f| Reply {
+        id: f.id.clone(),
+        author: f.author.clone(),
+        at_ms: f.at_ms,
+        thread: None,
+        parent: f.parent.clone(),
+        newcomers: true,
+        record: f.bytes,
+        text: 0,
+    });
+    let deletes = run.recs.iter().filter(|r| r.kind == "delete");
+    Replies::new(
+        registered.chain(flood),
+        deletes.filter_map(|r| Some((r.id.clone(), r.names.clone()?, r.author.clone()))),
+    )
+}
+
 fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> Result<Events> {
-    let mut ev = Events::default();
+    let mut ev = Events {
+        from_mallory: vec![(0, 0); run.nodes.len()],
+        ..Events::default()
+    };
+    let replies = replies(run);
+    let thread_of: HashMap<&str, &str> = run
+        .post_of_thread
+        .iter()
+        .map(|(thread, post)| (post.as_str(), thread.as_str()))
+        .collect();
     for x in 0..run.nodes.len() {
         let path = run.node_dir(x).join("events.jsonl");
         let mut arrived: HashMap<u32, i64> = HashMap::new();
@@ -738,8 +840,29 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
             ev.reason.push(reason);
             ev.entombed.push(entombed);
             ev.file_held.push(file_held);
+            ev.followed.push(Followed::default());
             continue;
         }
+        let looks = run.did.iter().filter_map(|did| match did {
+            Did::OpenedOlder {
+                node, post, at_ms, ..
+            } if *node == run.nodes[x].name => {
+                Some((thread_of.get(post.as_str())?.to_string(), *at_ms))
+            }
+            _ => None,
+        });
+        let own = run.recs.iter().filter(|r| {
+            r.author == run.nodes[x].identity && matches!(r.kind.as_str(), "reply" | "delete")
+        });
+        let mut follow = Follow::new(
+            &replies,
+            gone.rows
+                .iter()
+                .filter(|(of, _)| *of == x)
+                .map(|(_, row)| row),
+            looks.collect(),
+            own.map(|r| (r.published_ms, r.id.clone())).collect(),
+        );
         let stream = check_stream(&path)?;
         whole.check(stream.complete(), || {
             format!(
@@ -760,12 +883,30 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         // Each record asked for: when, and of which node.
         let mut asked: BTreeMap<String, (i64, Option<usize>)> = BTreeMap::new();
         let mut waiting: HashMap<String, i64> = HashMap::new();
+        // Come and in the node's memory while the page is read: when.
+        let mut in_hand: BTreeMap<String, i64> = BTreeMap::new();
         let file = File::open(&path).with_context(|| path.display().to_string())?;
         for line in BufReader::new(file).lines() {
             let Ok(Logged { event, .. }) = serde_json::from_str::<Logged>(&line?) else {
                 ev.bad_lines += 1;
                 continue;
             };
+            follow.saw(&event);
+            // Nodes ask from addresses that name nobody, so who sent what
+            // is read from the log of the one who got it.
+            if let StandingEvent::Came { peer, id, .. } = &event
+                && run.mallory.contains(&peer.to_string())
+            {
+                let id = id.to_string();
+                let bytes = match (run.flood.get(&id), run.rec_by_id(&id)) {
+                    (Some(f), _) => f.bytes,
+                    (None, Some(r)) => u64::from(r.bytes),
+                    (None, None) => 0,
+                };
+                let (sent, all) = &mut ev.from_mallory[x];
+                *sent += 1;
+                *all += bytes;
+            }
             match event {
                 StandingEvent::Started { .. } => {
                     // A restart cut the round: what it asked for is asked
@@ -774,6 +915,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         if is_reply(&id, None) == Some(true) {
                             became("asked, and the node restarted");
                         }
+                    }
+                    for _ in std::mem::take(&mut in_hand) {
+                        became("come, and the node restarted before it was stored");
                     }
                 }
                 StandingEvent::Asked {
@@ -841,6 +985,11 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                                 taken.ok();
                             }
                         }
+                        (CameAs::InHand, _) => {
+                            if reply {
+                                in_hand.insert(id, at_ms);
+                            }
+                        }
                         (CameAs::Waiting, _) => {
                             // Its 20 minutes run from when it first
                             // came, whatever came again since.
@@ -875,10 +1024,14 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     // Looked at and left waiting for something else: it
                     // waits on, from when it first came. What becomes of
                     // it is still owed.
+                    let held = in_hand.remove(&id);
                     if came_as == CameAs::Waiting {
+                        if let Some(since) = held {
+                            waiting.entry(id).or_insert(since);
+                        }
                         continue;
                     }
-                    let since = waiting.remove(&id);
+                    let since = waiting.remove(&id).or(held);
                     let reply = since.is_some();
                     let n = run.rec_n.get(&id).copied();
                     match why_not(&came_as) {
@@ -1057,6 +1210,23 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 _ => {}
             }
         }
+        // A page is read in one pull, and says at its end what became of
+        // each it had in hand: also when it breaks off.
+        for (id, at) in in_hand {
+            if at + TAKEN_WITHIN_MS < run.end_ms {
+                became("come, not stored, and no reason logged");
+                taken.fail(|| {
+                    format!(
+                        "{} had reply {} in hand at {}, and nothing says what became of it",
+                        run.name(x),
+                        Run::short(&id),
+                        run.when(at)
+                    )
+                });
+            } else {
+                became("in hand as the run ended");
+            }
+        }
         // The longest waiting first, so a run's report names the same
         // examples each time it is judged.
         let mut waiting: Vec<(i64, String)> =
@@ -1097,6 +1267,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         ev.reason.push(reason);
         ev.entombed.push(entombed);
         ev.file_held.push(file_held);
+        ev.followed.push(follow.end());
     }
     Ok(ev)
 }
@@ -1478,6 +1649,9 @@ struct Days {
     /// World C: what the nodes held of the flood at each day's end.
     flood_days: Vec<FloodDay>,
     costs: Vec<DayCost>,
+    /// What each node's pulls received and its rounds took, over the
+    /// run.
+    nodes: Vec<NodeCost>,
     /// What each subscriber's pulls received each day.
     received: Vec<reopened::Received>,
     /// Why replies left nodes' live records, counted.
@@ -1506,7 +1680,10 @@ struct Days {
 }
 
 fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
-    let mut d = Days::default();
+    let mut d = Days {
+        nodes: vec![NodeCost::default(); run.nodes.len()],
+        ..Days::default()
+    };
     let mut files: Vec<Option<std::io::Lines<BufReader<File>>>> = Vec::new();
     let mut next: Vec<Option<DayLine>> = Vec::new();
     for x in 0..run.nodes.len() {
@@ -1643,6 +1820,15 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             cost.round_ms_max = cost.round_ms_max.max(line.round_ms_max);
             cost.pulled(&line.pulled);
             cost.received.add(&line.received);
+            let of = &mut d.nodes[x];
+            of.received.add(&line.received);
+            of.rounds += line.rounds;
+            of.round_ms += line.round_ms;
+            of.round_ms_max = of.round_ms_max.max(line.round_ms_max);
+            if let Some((runs, steps)) = line.database {
+                let all = of.database.get_or_insert_default();
+                *all = (all.0 + runs, all.1 + steps);
+            }
             d.received.push(reopened::Received {
                 node: x,
                 day,
@@ -3286,6 +3472,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         day_limit,
         flood_days,
         costs,
+        nodes: mut node_costs,
         left_why,
         deletes_unplaced,
         confirmed_kept,
@@ -3322,6 +3509,40 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
                 run.when(a.at_ms)
             )
         });
+    }
+    // What each node was sent, and what of it was again.
+    let mut again = Tally::default();
+    for (x, followed) in std::mem::take(&mut ev.followed).into_iter().enumerate() {
+        again.judged += followed.judged;
+        again.inconclusive += followed.unknown;
+        for miss in followed.misses {
+            again.failed += 1;
+            if again.examples.len() < EXAMPLES {
+                again.examples.push(format!(
+                    "{} let reply {} go at {} ({}) and stored it again at {}: {}",
+                    run.name(x),
+                    Run::short(&miss.reply),
+                    run.when(miss.went_ms),
+                    why_word(miss.why),
+                    run.when(miss.stored_ms),
+                    miss.says
+                ));
+            }
+        }
+        node_costs[x].newcomers = followed.traffic;
+    }
+    for (cost, sent) in node_costs.iter_mut().zip(&ev.from_mallory) {
+        cost.from_mallory = *sent;
+    }
+    let nodes: BTreeMap<String, NodeCost> = node_costs
+        .into_iter()
+        .enumerate()
+        .filter(|(x, _)| run.nodes[*x].role != Role::Visitor)
+        .map(|(x, cost)| (run.name(x).to_string(), cost))
+        .collect();
+    let mut traffic = Traffic::default();
+    for cost in nodes.values() {
+        traffic.add(&cost.newcomers);
     }
     // Credited work, followed to its evidence apart from the nodes' word.
     // A copy is judged from its world's first line where that world's
@@ -3507,6 +3728,14 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "No copy of a file is let go for a newcomer's reply once the newcomers' replies fill their tenth of discussion's half.",
             "Judged on every row of copies a node let go for discussion's room. Copies that went for a member's reply, for the owner's own, or for a newcomer's inside the tenth are in the table of what left. The other half of the rule, that the newcomers are sure of their tenth and take it back from members' replies that borrowed it, isn't judged from a run's files: a node test holds it (`NOT_JUDGED`).",
         ),
+        again.mark(
+            "newcomers_not_stored_again_without_room",
+            4,
+            Sort::Integrity,
+            "No newcomer's reply that a node let go for room is stored on that node again while the room there is as it was.",
+            "As amended on 2026-12-30. Judged: each time a newcomer's reply went from a subscriber's node for another newcomer's past their tenth, for a member's, or because the community was over its room. It fails if the node stores that reply again and none of these holds: no newcomer's reply went for it, so it took free room; or room for a reply of its size had come free since it went (or its author's holdings among the newcomers' had fallen otherwise than for room: a delete of theirs, a closure, a member's answer under one of theirs), and what it took the place of was of an identity holding more than its author does with it, or was an older reply of its own author; or the node's owner opened its thread and it came by a page of it; or it came as the reply above one that waited, and one under it was stored with it. A list read again for room is no reason by itself. Who held how much is added up from what came and what left and the register's sizes, not taken from the node. Inconclusive: stored again in a run whose lines don't say what it made room for, which are those from before 2026-12-30.",
+        )
+        .met_only_if_whole(),
         behind.mark(
             "never_behind",
             5,
@@ -3822,6 +4051,49 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         "gone_most_one_reply".into(),
         went.values().copied().max().unwrap_or(0),
     );
+    // Newcomers' replies that came to a node, and that came again
+    // (`again`): traffic, which no mark judges.
+    let (recovery, left_over, for_nothing) = (
+        traffic.recovery(),
+        traffic.left_over(),
+        traffic.for_nothing(),
+    );
+    for (name, n) in [
+        ("newcomer_arrivals", traffic.came),
+        ("newcomer_arrival_bytes", traffic.came_bytes),
+        ("newcomer_arrivals_again", traffic.again),
+        ("newcomer_arrivals_again_bytes", traffic.again_bytes),
+        ("newcomer_arrivals_again_recovery", recovery.0),
+        ("newcomer_arrivals_again_recovery_bytes", recovery.1),
+        ("newcomer_arrivals_again_left_over", left_over.0),
+        ("newcomer_arrivals_again_left_over_bytes", left_over.1),
+        ("newcomer_arrivals_again_for_nothing", for_nothing.0),
+        ("newcomer_arrivals_again_for_nothing_bytes", for_nothing.1),
+        ("newcomers_stored", traffic.stored),
+        ("newcomers_stored_again", traffic.stored_again),
+        (
+            "newcomers_stored_again_without_room",
+            traffic
+                .stored_again_why
+                .get(&StoredAgain::WithoutRoom)
+                .copied()
+                .unwrap_or(0),
+        ),
+        ("newcomers_refused_after_fetch", traffic.refused),
+        ("newcomers_passed_past_level", traffic.past_level),
+        ("newcomers_passed_entombed", traffic.entombed),
+        ("newcomers_passed_no_hint", traffic.no_hint),
+        ("newcomers_went_for_room", traffic.went),
+        ("newcomers_went_most_one_reply", traffic.went_most),
+        ("newcomers_went_with_some_room", traffic.went_with_some_room),
+        ("lists_read_again", traffic.lists_again),
+        (
+            "mallory_sent_most_to_one",
+            nodes.values().map(|n| n.from_mallory.0).max().unwrap_or(0),
+        ),
+    ] {
+        count(name.into(), n);
+    }
     count("flood_records".into(), run.flood.len() as u64);
     count(
         "flood_held_most".into(),
@@ -3963,11 +4235,14 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         flood_days: &flood_days,
         reopened: &reopened,
         credited: &credited,
+        nodes: &nodes,
+        traffic: &traffic,
     }
     .write()?;
     Ok(Judged {
         marks,
         counts,
+        nodes,
         report,
     })
 }
@@ -4021,9 +4296,144 @@ struct Report<'a> {
     flood_days: &'a [FloodDay],
     reopened: &'a reopened::Reopened,
     credited: &'a credited::Verified,
+    nodes: &'a BTreeMap<String, NodeCost>,
+    traffic: &'a Traffic,
 }
 
 impl Report<'_> {
+    /// What each node was sent, and what of it had been there before.
+    fn write_nodes(&self, o: &mut String) -> Result<()> {
+        use std::fmt::Write;
+        let kib = |bytes: u64| format!("{:.0}", bytes as f64 / 1024.0);
+        writeln!(o, "## What each node was sent, and what came again")?;
+        writeln!(o)?;
+        let t = self.traffic;
+        writeln!(
+            o,
+            "Newcomers' replies that came to a subscriber's node: {} ({} KiB), of which {} ({} KiB) had come to the same node before. Traffic is counted here and judged by no mark. What became of the ones that came again:",
+            t.came,
+            kib(t.came_bytes),
+            t.again,
+            kib(t.again_bytes)
+        )?;
+        writeln!(o)?;
+        writeln!(o, "| | What became of it | Replies | KiB |")?;
+        writeln!(o, "|---|---|---:|---:|")?;
+        for (became, (records, bytes)) in &t.again_became {
+            writeln!(
+                o,
+                "| {} | {} | {records} | {} |",
+                match became {
+                    _ if became.recovery() => "recovery",
+                    _ if became.for_nothing() => "fetched for nothing",
+                    Again::LeftOver => "room left over",
+                    _ => "neither",
+                },
+                became.word(),
+                kib(*bytes)
+            )?;
+        }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "Stored: {}, of which {} on a node that had stored the same reply before. Why it could be:",
+            t.stored, t.stored_again
+        )?;
+        writeln!(o)?;
+        for (why, n) in &t.stored_again_why {
+            writeln!(o, "- {}: {n}", why.word())?;
+        }
+        if t.stored_again_why.is_empty() {
+            writeln!(o, "- none was")?;
+        }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "Fetched and refused for want of room: {}. Entries of lists passed by without a fetch: {} past what their author may hold there, {} deleted by their author, {} without an author or a date while there was no room. Lists read again from their start because there was room again: {}. Newcomers' replies went for room {} times, one reply at most {} times on one node; {} of those times the node's last line said the smallest reply still had room there, and a larger one came.",
+            t.refused,
+            t.past_level,
+            t.entombed,
+            t.no_hint,
+            t.lists_again,
+            t.went,
+            t.went_most,
+            t.went_with_some_room
+        )?;
+        writeln!(o)?;
+        writeln!(
+            o,
+            "| Node | Newcomers' replies that came | KiB | Came again | As recovery | In room left over | For nothing | KiB for nothing | Stored | Stored again | Without room | Refused for room | Passed by past the level | Lists read again | Sent by Mallory's nodes |"
+        )?;
+        writeln!(
+            o,
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        )?;
+        for (name, node) in self.nodes {
+            let t = &node.newcomers;
+            let (recovery, nothing) = (t.recovery(), t.for_nothing());
+            writeln!(
+                o,
+                "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                t.came,
+                kib(t.came_bytes),
+                t.again,
+                recovery.0,
+                t.left_over().0,
+                nothing.0,
+                kib(nothing.1),
+                t.stored,
+                t.stored_again,
+                t.stored_again_why
+                    .get(&StoredAgain::WithoutRoom)
+                    .copied()
+                    .unwrap_or(0),
+                t.refused,
+                t.past_level,
+                t.lists_again,
+                node.from_mallory.0
+            )?;
+        }
+        writeln!(o)?;
+        writeln!(
+            o,
+            "What each node's pulls received over the run, in KiB of its peers' answers, and what its rounds took: wall time (every node of the world runs on one machine), and its database's statements and steps of SQLite's engine, its peers' questions included, if the run counted them:"
+        )?;
+        writeln!(o)?;
+        writeln!(
+            o,
+            "| Node | Discussion's lists | Other lists | Paths | Opened threads | Answers with records | All | Rounds | Mean, ms | Longest, ms | Statements a round | Thousand steps a round |"
+        )?;
+        writeln!(
+            o,
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        )?;
+        for (name, node) in self.nodes {
+            let r = &node.received;
+            let per = |all: u64| all as f64 / node.rounds.max(1) as f64;
+            writeln!(
+                o,
+                "| {name} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} | {} |",
+                kib(r.discussion_list_bytes),
+                kib(r.other_list_bytes),
+                kib(r.path_bytes),
+                kib(r.thread_bytes),
+                kib(r.get_bytes),
+                kib(node.received_bytes()),
+                node.rounds,
+                per(node.round_ms),
+                node.round_ms_max,
+                node.database
+                    .map_or("–".into(), |(runs, _)| format!("{:.0}", per(runs))),
+                node.database.map_or("–".into(), |(_, steps)| format!(
+                    "{:.0}",
+                    per(steps) / 1000.0
+                )),
+            )?;
+        }
+        writeln!(o)?;
+        Ok(())
+    }
+
     fn write(&self) -> Result<String> {
         use std::fmt::Write;
         let Report {
@@ -4382,6 +4792,8 @@ impl Report<'_> {
             n("deletes_unplaced"),
         )?;
         writeln!(o)?;
+
+        self.write_nodes(&mut o)?;
 
         writeln!(o, "## Placements and vouchers")?;
         writeln!(o)?;

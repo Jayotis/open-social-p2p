@@ -457,7 +457,7 @@ Four things differ from the plan as written. The maintainer accepted the first, 
 3. **Credited work is read from the nodes' own logs,** not by stage 5.6's judge, which follows each credited day to its evidence and needs its own world's description. Acceptable for exploration; not for a formal acceptance ([before formal acceptance](#before-formal-acceptance)).
 4. **World C has no copies:** a copy doesn't start Mallory's nodes again.
 
-**The third small world** (`osp-sim/tests/threads_hostile.rs`) is world C at CI's size: seven subscribers' nodes for three test days, two of Mallory's with a tenth of each flood on the second day, and its control, about three and a half minutes. It checks that Mallory's nodes are met and asked, that the flood is counted as the harness made it (1,800 reactions), that the three marks that read it are reached and each notices a fault planted for it (an eleventh page, more than ten of one identity's day, a voucher for one of the flood's identities), that the three marks for every world each notice theirs, that the file's mark is measured with Mallory's nodes and in the control and notices a file that came seven hours late, that what the pulls received was taken, that the control has none of the flood and misses no integrity mark, and that the comparison is made. Since 2026-12-29 it also plants a day credited from one of Mallory's nodes, which the flood's mark and the mark for credited work both miss, and runs the world once more for two days with 1 MiB a node and a twentieth of each flood ([world C with less room](#world-c-with-less-room)), about a minute and a half more.
+**The third small world** (`osp-sim/tests/threads_hostile.rs`) is world C at CI's size: seven subscribers' nodes for three test days, two of Mallory's with a tenth of each flood on the second day, and its control, about three and a half minutes. It checks that Mallory's nodes are met and asked, that the flood is counted as the harness made it (1,800 reactions), that the three marks that read it are reached and each notices a fault planted for it (an eleventh page, more than ten of one identity's day, a voucher for one of the flood's identities), that the three marks for every world each notice theirs, that the file's mark is measured with Mallory's nodes and in the control and notices a file that came seven hours late, that what the pulls received was taken, that the control has none of the flood and misses no integrity mark, and that the comparison is made. Since 2026-12-29 it also plants a day credited from one of Mallory's nodes, which the flood's mark and the mark for credited work both miss, and runs the world once more for two days with 1 MiB a node and a twentieth of each flood ([world C with less room](#world-c-with-less-room)), about a minute and a half more. Since 2026-12-30 it holds there that no newcomer's reply that went for room is stored again without room, and plants three that are, each of which that mark notices ([what comes again](#what-comes-again-to-a-full-node-2026-12-30)).
 
 **The second small world** (`osp-sim/tests/threads_over.rs`) is stage 4.6's world at 12 subscribers for two test days, once with talk and once as the control, about a minute and a half. It checks that the layer writes what it says (4 placements a day, words from members and reactions from newcomers, each reply a record; in the control no reply, the same posts placed on the same days at the same sizes, and one note a member, counted apart from stage 4.6's announcements), that both reports are written and no integrity mark is missed, and that stage 4.6's own report and saved figures are still made.
 
@@ -540,6 +540,8 @@ The plan's mark is that no day's work is credited for a record no recognized mem
 A day the rules allow that was never credited is participation, reported with stage 5.6's reasons and never a failure of this mark.
 
 **Corrected after the external review (2026-12-30).** The first version of this judge, of 2026-12-29, gave "the rules allow it" as its only good verdict, and three things it read generously could make a day pass that it hadn't established: a record the register never saw counted as one that can be work; a voucher the register never saw counted as another issuer's, and a reply that named two issuers counted as a member's without either issuer's own standing being looked at, with founding standing read as lasting the run; and a copy's first day, with the tables of a node that had left or had no log, was left out without the mark saying so. Each is closed below. The first readings are kept, and the corrected ones are given beside them.
+
+**Corrected again, on the review of #655 (2026-12-30): an answer with a refused record.** Such an answer counts for nothing ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#decided-while-building), 5.1b), and the judge allowed a day that rested on one alone. It noted that the answer held a refused record, and used that only to say why a day was never credited. A record that had waited and was refused later wasn't followed to its answer at all, and nor was one that had waited and was stored. Now such a day is wrongly credited, by "data that failed a check", however late the record was refused, and a day with something from another answer is judged by that. Shown in the judge's own tests and in this mark's, each failing first. The six saved worlds and the runs of [what comes again to a full node](#what-comes-again-to-a-full-node-2026-12-30) were judged again with it, their files read and nothing rewritten: no verdict and no count differs. That says little about this case. Of some 547,000 answers in the six worlds three held a refused record, each refused as it came, and no day rested on one alone.
 
 **What stands behind a record is read from the register by the protocol's own rules** (`osp_proto::standing`: the walk of a voucher's basis and what a basis shows), never from what a node made of the record:
 
@@ -647,9 +649,108 @@ So the newcomers pass their tenth in free room on the crowd's day, the room fill
 
 **The hostile small world runs the same kind of world once more at CI's size:** two days, 1 MiB a node, a twentieth of the flood (900 reactions listed, about 0.8 MiB). In one run 552 newcomers' replies went for room, 227 of them past the tenth for another newcomer's reply and 93 for a member's reply inside it; nothing of a member's and no copy of a file went for a newcomer's reply past the tenth, and every integrity and delivery mark was met. It adds about a minute and a half to that test.
 
-**What that check found, and it isn't changed here.** Past the tenth a newcomer's reply takes the place of another newcomer's, as the rule says. The one that went is still listed by the node's peers, so the node fetches it again, and it takes the place of the next. In the run above 148 of the 552 were a reply that had gone before, one of them six times, and Mallory's nodes sent 4,987 records (4.3 MiB) for the 900 they listed. An earlier trial with twice the flood over three days had 23,085 replies go, 14,094 of them again, one 13 times, and 23,463 records sent (20.6 MiB) for 1,800 listed. Members' replies and files were never touched, and every node kept inside its room and its round. So a full node takes in more than the flood, and all of the excess is the node's own asking. **How much more, corrected (2026-12-30):** this said "several times the flood's own size", which set what Mallory's nodes sent to all the nodes together against the flood's size once. Read from the nodes' own logs of a kept run of this check (the same configuration; 5,007 records sent), each node received each flood record 1.05 times on average: 6,530 arrivals for 6,220 pairs of node and record, 310 of them a record the node had received before. Mallory's nodes sent about the flood once to each node they reached. The earlier trial's figures would be about twice the flood a node if spread evenly; its files weren't kept, so that can't be checked. The cost grows with the number of peers that list the flood and with how far the flood exceeds the room. It bears on what a formal run of this world costs, and on whether a newcomer's reply that went past the tenth should be asked for again while the room is as it was: the maintainer approved that aim (2026-12-30), and its design is apart from this change.
+**What that check found, corrected since** ([below](#what-comes-again-to-a-full-node-2026-12-30)). Past the tenth a newcomer's reply takes the place of another newcomer's, as the rule says. The one that went is still listed by the node's peers, so the node fetches it again, and it takes the place of the next. In the run above 148 of the 552 were a reply that had gone before, one of them six times, and Mallory's nodes sent 4,987 records (4.3 MiB) for the 900 they listed. An earlier trial with twice the flood over three days had 23,085 replies go, 14,094 of them again, one 13 times, and 23,463 records sent (20.6 MiB) for 1,800 listed. Members' replies and files were never touched, and every node kept inside its room and its round. So a full node takes in more than the flood, and all of the excess is the node's own asking. **How much more, corrected (2026-12-30):** this said "several times the flood's own size", which set what Mallory's nodes sent to all the nodes together against the flood's size once. Read from the nodes' own logs of a kept run of this check (the same configuration; 5,007 records sent), each node received each flood record 1.05 times on average: 6,530 arrivals for 6,220 pairs of node and record, 310 of them a record the node had received before. Mallory's nodes sent about the flood once to each node they reached. The earlier trial's figures would be about twice the flood a node if spread evenly; its files weren't kept, so that can't be checked. The cost grows with the number of peers that list the flood and with how far the flood exceeds the room. It bears on what a formal run of this world costs, and on whether a newcomer's reply that went past the tenth should be asked for again while the room is as it was: the maintainer approved that aim (2026-12-30), and it's built.
 
 **The storage rule the marks follow,** as the maintainer stated it (2026-12-28): newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected.
+
+##### What comes again to a full node (2026-12-30)
+
+**The question.** A newcomer's reply that gave way is still on the lists of the node's peers, and a full node fetched it again from the next one ([above](#world-c-with-less-room)). The maintainer approved the aim of ending that while the room is as it was, and its design. The rules are in [ADR 0049](../decisions/0049-community-threads-and-replies.md#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).
+
+**What the judge does.** It follows each newcomer's reply through each node's log: what came, what was stored, what went and for what (`threads/again.rs`). Who held how much is added up from what came, what the node's owner wrote, what left, and the register's sizes, and isn't taken from the node. Two things are kept apart.
+
+- **An integrity mark,** `newcomers_not_stored_again_without_room`: no newcomer's reply that a node let go for room is stored on that node again while the room there is as it was. As the maintainer amended it, a list read again for room excuses nothing by itself. What excuses is where the reply found its room: room that was free; room that had come free since it went and that others had taken, in the order the rules give; a look of the owner's; or a reply under it that was stored with it.
+- **Traffic, which no mark judges:** what came to a node again. *Recovery* is a reply that came as context or by a look, or was stored once the node had room again, by the measure it reads lists again by. It was *fetched for nothing* if it was refused, or stored in another's place without room. *Room left over* lies between the two: enough for that one reply, and less than room again, as an exchange of two replies of different sizes leaves.
+
+A reply that a node kept in memory first and stored in the same exchange is followed to its end by every judge, the one of [credited work](#credited-work-verified) as well: it counts from when it was stored.
+
+In the small hostile world's check with less room, the mark is asserted met, and shown to notice, in copies of the run's files, a reply stored again in another's place right after it went, the same with a list read again between the two, and one the run stored in free room where the files are made to say that the room was taken.
+
+**Measured before and after.** The hostile small world with 1 MiB a node, for its three test days and a tenth of each flood: 1,800 reactions listed, 1.6 MiB, more than the room (`a_tenth_of_the_flood_in_one_mebibyte_a_node`, run by hand). Same seed, same harness, same judge; the first with the node as it was, the second with the amendment as built. Each cell is before → after, for one receiving node over the three days.
+
+| Node | Newcomers' replies that came | that had come before | recovery | in room left over | for nothing | Stored again | without room | Received in all, KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alice's | 3,730 → 2,303 | 1,920 → 493 | 168 → 6 | 1,080 → 179 | 655 → 308 | 1,419 → 179 | 350 → 0 | 9,787 → 6,880 |
+| Bob's | 5,148 → 2,137 | 3,338 → 327 | 51 → 6 | 1,607 → 68 | 1,557 → 253 | 2,462 → 68 | 843 → 0 | 12,149 → 6,768 |
+| Faye's | 4,107 → 1,355 | 2,303 → 283 | 10 → 0 | 1,322 → 77 | 936 → 206 | 1,954 → 77 | 622 → 0 | 9,323 → 5,220 |
+| Gail's | 4,363 → 2,304 | 2,557 → 498 | 136 → 90 | 1,140 → 140 | 1,191 → 268 | 1,747 → 140 | 592 → 0 | 10,618 → 6,614 |
+| Jimmy's | 4,615 → 2,136 | 2,805 → 326 | 157 → 6 | 1,263 → 86 | 1,195 → 234 | 1,777 → 86 | 472 → 0 | 11,145 → 6,740 |
+| Jo's | 4,853 → 1,694 | 3,043 → 377 | 281 → 145 | 1,087 → 14 | 1,661 → 218 | 2,539 → 104 | 1,352 → 0 | 10,822 → 6,477 |
+| Kim's | 7,703 → 2,428 | 5,893 → 618 | 1,188 → 220 | 2,383 → 177 | 2,190 → 221 | 4,578 → 307 | 1,186 → 0 | 16,355 → 7,073 |
+| **All seven** | 34,519 → 14,357 | 21,859 → 2,922 | 1,991 → 473 | 9,882 → 741 | 9,385 → 1,708 | 16,476 → 961 | 5,417 → 0 | 80,200 → 45,772 |
+
+Before, 601 of the replies that came again were here already or went to wait, which is none of the three.
+
+- **The mark was missed and is met.** Of the 24,175 times a newcomer's reply went for room, 5,417 were followed by the node storing it again with the room as it was. Now it's none of 6,263.
+- **A node fetched 1,341 replies for nothing and now fetches 244,** on average over the three days: 1.2 MiB, and 0.2.
+- **Recovery fell as well,** since less goes that has to come back, and nobody lost by it. At the end a node held 602 of the flood's replies where it was 566, of 151 identities on every node where it was 106 to 161, and at most seven of one where it was ten. The flood has 171 identities, and the other 20 wrote the chain (below).
+- **A node received 6.4 MiB in all where it was 11.2.** Answers with records fell from 37 MiB to 17 for the seven together, and discussion's lists and paths from 29 to 16. Most of what's left are the lists a node reads every round, whether or not anything is new.
+
+**By the design's rules alone, and with what was proposed beside them** ([what a list's reply is asked about as](../decisions/0049-community-threads-and-replies.md#what-a-lists-reply-is-asked-about-as)). The review accepted the proposal (2026-12-30), so the last column is the node as built. The seven nodes together:
+
+| | Before | The rules alone | With the proposal |
+| --- | ---: | ---: | ---: |
+| Newcomers' replies that came | 34,519 | 20,026 | 14,357 |
+| that had come to the node before | 21,859 | 7,842 | 2,922 |
+| of those: recovery | 1,991 | 304 | 473 |
+| in room left over | 9,882 | 663 | 741 |
+| for nothing | 9,385 | 6,875 | 1,708 |
+| Fetched and refused, the first time counted too | 2,963 | 7,257 | 909 |
+| Passed by in a list, for the price of a line | 0 | 2,755 | 8,952 |
+| Stored again | 16,476 | 814 | 961 |
+| Stored again without room | 5,417 | 0 | 0 |
+| Received in all, KiB | 80,200 | 51,417 | 45,772 |
+| of it discussion's lists and paths | 30,003 | 16,196 | 16,572 |
+| of it answers with records | 38,339 | 23,351 | 17,403 |
+| A round, mean and longest | 100 ms, 19.7 s | 85 ms, 11.2 s | 89 ms, 12.5 s |
+| Statements a round, and thousand steps | 934, 588 | 832, 473 | 820, 478 |
+
+By the rules alone the mark is met too. But 5,682 replies were fetched from a list and refused. A list gives no size, and the node asked its store about the smallest reply there is. The flood's reactions take a little more, so where what others have to give is that close, each is fetched and refused for as long as nothing changes. Faye's node fetched 1,259 of them one after the other, in 20 requests, and stored nothing between the first and the last. With the proposal the longest such stretch on any node is 88 replies, in two requests.
+
+**What is left.** Of the 1,708 replies fetched for nothing:
+
+- **1,190 are one chain,** 170 replies on each node. Mallory's lists name only the lowest 30 of a chain of 200, so a node fetches the 170 above them as what those need. They found no room as a whole the first time, nor when the second of Mallory's nodes offered them. An honest list offers a reply after the one it's under, and a chain is then held from its top as far as there's room. A list doesn't say what a reply is under, but the chain's path does, so the whole could be asked about before it's fetched. The design leaves what a reply needs above it out of that question, and this isn't built.
+- **515 were asked for together with others.** A node asks for up to a hundred replies at a time, and what would have gone for one of them went for another before it.
+- Three came from a list and could no longer be kept when it was their turn.
+
+The review left the chain and the batch for the backlog (2026-12-30).
+
+**The small world's own check with less room** (two days, half that flood) is nearly at rest: the flood just about fits. So it shows what the rules alone cost where room is nearly enough: 7,039 replies came and 334 of them for nothing, against 6,564 and 132 before. With the proposal it's 6,484 and 32. None of the 470 that went was stored again without room, where it was 132 of 635. What a node received stayed as it was, 27,312 KiB for the seven before and 27,316 after.
+
+**What it costs a node to process.** The wall times are from the runs above, and the database's work from a second run of each, made to count it. In those a round took 934 statements before and 820 after, and a fifth less of the database's work. The longest rounds are the ones that take in the flood, and how many of its lists come in one round differs from run to run, so one node's longest round says little by itself. (By the rules alone a round took 832 statements and as much of the database's work as with the proposal.) The second runs came to the same in what was fetched: 33,404 replies came before, 19,326 by the rules alone and 15,318 with the proposal, for nothing 8,383, 6,189 and 2,077, and stored again without room 4,422, none and none.
+
+| Node | A round, mean | The longest round | Statements a round | Thousand steps a round |
+| --- | ---: | ---: | ---: | ---: |
+| Alice's | 90 → 86 ms | 10.1 → 12.1 s | 914 → 856 | 490 → 460 |
+| Bob's | 96 → 85 ms | 8.7 → 11.9 s | 884 → 796 | 569 → 446 |
+| Faye's | 112 → 104 ms | 6.1 → 2.7 s | 981 → 798 | 807 → 641 |
+| Gail's | 103 → 94 ms | 19.7 → 12.5 s | 904 → 816 | 651 → 513 |
+| Jimmy's | 95 → 93 ms | 14.1 → 12.0 s | 865 → 801 | 482 → 444 |
+| Jo's | 101 → 80 ms | 14.1 → 3.8 s | 902 → 854 | 510 → 459 |
+| Kim's | 109 → 86 ms | 19.6 → 12.4 s | 1,101 → 809 | 696 → 445 |
+| **All seven** | 100 → 89 ms | 19.7 → 12.5 s | 934 → 820 | 588 → 478 |
+
+##### What asking before a fetch costs (2026-12-30)
+
+A node asks its store about each entry of a list before it fetches it. The design asked what that costs its database at sizes no test world has, and proposed two bounds: the pass over all newcomers' replies runs once for each change of what they hold, and never once an entry; and the 8,000 entries a round's lists may name cost under 250 ms on the desktop with 23,000 replies on the node. Both hold. The table is from `what_asking_before_a_fetch_costs`, on request, in a build that isn't optimized. All 8,000 entries are passed by.
+
+| Newcomers' replies held | By how many | 8,000 entries, nothing new | Who holds the most, worked out once | 8,000 entries, with a reply stored in every 100 | If it were worked out for each entry |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3,500 | 10 | 215 ms | 3 ms | 0.4 s | 24 s |
+| 3,500 | 3,500 | 204 ms | 5 ms | 0.5 s | 41 s |
+| 23,000 | 10 | 203 ms | 36 ms | 3.0 s | 290 s |
+| 23,000 | 1,000 | 213 ms | 34 ms | 2.8 s | 275 s |
+| 20,000 | 10,000 | 210 ms | 36 ms | 3.1 s | 291 s |
+| 23,000 | 23,000 | 209 ms | 56 ms | 4.5 s | 446 s |
+| 100,000 | 10 | 200 ms | 165 ms | 13 s | 22 min |
+| 100,000 | 10,000 | 218 ms | 225 ms | 18 s | 30 min |
+| 100,000 | 100,000 | 219 ms | 319 ms | 26 s | 42 min |
+
+- **An entry costs the same at every size:** 104 steps of SQLite's engine in six statements. It looks at what its own author holds, and SQLite is told which index to use. Left to choose, it read the community's replies by date for each entry, which the measurement found.
+- **Who holds the most** is one pass over the newcomers' replies. With nothing new it isn't worked out again. The last column is what it would cost to work it out for each entry.
+- **At 100,000 replies the pass is what costs,** and only while replies come and go. Totals kept for each identity would end it ([ADR 0052](../decisions/0052-rounds-dont-read-history.md)). That is the follow-up the design names, and it wasn't built first.
+
+A member's answer with a path of newcomers' replies above it is stored in one transaction with all of them, which holds the node's database. The longest path a pull may read is 1,000 replies. With 23,000 newcomers' replies on the node that takes 1.4 seconds in the same build, 0.2 for a path of 100 and 0.05 for one of 10 (`what_a_long_line_costs`).
 
 #### The newcomers' tenth: a mark a node test holds
 
@@ -1026,6 +1127,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 | What a copy's report says is held by no node | **A copy takes over what was taken back and deleted before its day,** and the mean share of nodes is counted over the nodes that are left | The copies' harness doesn't know of them: 237 replies read as held by no node that were taken back in world A |
 | The flood's marks: 10 reactions of one identity's day, 10 pages a pull, 200 waiting, a round within 3 minutes, nothing earned | **As written** | All met in world C under 18,000 reactions from 1,701 identities |
 | What gives way to a newcomer's reply past the newcomers' tenth (two marks) | **As written, in a world C that reaches the tenth:** less room for a node, or a crowd large enough to pass a tenth of discussion's half | Nothing to judge here: the flood's records came to 13.6 MiB a node where the tenth is 20. The node test `community_flood` holds the bound on one node meanwhile |
+| No newcomer's reply that a node let go for room is stored there again while the room is as it was | **New, an integrity mark,** in the maintainer's words of 2026-12-30, with what comes again counted beside it as traffic | The node was corrected for it ([above](#what-comes-again-to-a-full-node-2026-12-30)). It has something to judge only in a world that reaches the tenth, as the two marks above |
 | The run's register is whole: every record a node's log says it stored is in it | **New, an integrity mark** (the maintainer, 2026-12-30): `register_missing` is 0 in every world, control and copy | Credited work, and every record a mark names, is read from the register. This round's registers lack 135 to 3,685 records each, and 446 credited days couldn't be verified for it |
 | The other integrity marks | **All as written** | World A judged 19 and met 17; the two missed are the two above |
 

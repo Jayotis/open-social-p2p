@@ -3,7 +3,7 @@
 //! Blob contents live in the iroh-blobs store (see `store.rs`); this database
 //! only records which blobs we have and why.
 
-use std::{path::Path, sync::Mutex, time::UNIX_EPOCH};
+use std::{collections::HashMap, path::Path, sync::Mutex, time::UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
@@ -37,6 +37,10 @@ pub(crate) mod community_fill;
 pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
+pub(crate) mod community_level;
+#[cfg(test)]
+mod community_level_cost;
+pub(crate) mod community_line;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
 pub(crate) mod community_reading;
@@ -2545,6 +2549,11 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// What was last worked out of who holds the most of each
+    /// community's newcomers' talk. Locked after `conn`, never before it.
+    levels: Mutex<HashMap<osp_proto::community::CommunityId, community_level::KnownLevel>>,
+    /// The peers' answers of which a record is still to be checked.
+    answers: crate::community_answers::Answers,
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
@@ -2624,10 +2633,13 @@ impl Db {
         let differing = community_budget::audit_record_totals(&conn)
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
+        conn.execute_batch(community_level::LEVEL)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            levels: Default::default(),
+            answers: Default::default(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
             #[cfg(feature = "sim")]
@@ -2665,6 +2677,11 @@ impl Db {
     /// The standing event log (`SimSettings::record_standing_events`).
     pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
         &self.events
+    }
+
+    /// The peers' answers of which a record is still to be checked.
+    pub(crate) fn answers(&self) -> &crate::community_answers::Answers {
+        &self.answers
     }
 
     /// Sets `SimSettings::fixture_posters`, once, as the node starts.

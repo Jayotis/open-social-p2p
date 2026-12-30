@@ -65,13 +65,16 @@
 
 use anyhow::Result;
 use iroh::EndpointId;
-use osp_proto::community::{CommunityId, ThreadId};
+use osp_proto::{
+    community::{CommunityId, ThreadId},
+    reply::ReplyFacts,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     Db,
     community_budget::{Admission, Admitted},
-    community_discussion::{Part, held, make_room, tenth},
+    community_discussion::{Part, Wants, held, make_room, tenth},
     community_threads,
 };
 use crate::community::Received;
@@ -328,6 +331,13 @@ pub(super) fn counts_as_opened(
         .query_row(params![community, thread, published_ms], |_| Ok(()))
         .optional()?
         .is_some())
+}
+
+/// The thread of the reply `r`, if `r` counts as opened there.
+pub(super) fn opened_in(conn: &Connection, r: &ReplyFacts) -> Result<Option<String>> {
+    let (community, thread) = (r.community.to_string(), r.thread.to_string());
+    let opened = counts_as_opened(conn, &community, &thread, r.published_ms)?;
+    Ok(opened.then_some(thread))
 }
 
 /// A reply this node held and let go for room, as it's remembered.
@@ -781,19 +791,17 @@ impl Db {
             peers.drain(..peers.len().saturating_sub(most as usize));
             // One more than before, and no other thread's in its place.
             if peers.len() > had && forgot == 0 {
-                tx.execute_batch("SAVEPOINT room")?;
+                let wants = Wants {
+                    older: Some(&t),
+                    spared: Some(&t),
+                    ..Wants::of(Part::Members, "", ONE)
+                };
                 match make_room(
                     &tx,
                     community,
-                    Part::Members,
-                    "",
-                    ONE,
+                    &wants,
                     room,
                     admission.owner.as_deref(),
-                    false,
-                    Some(&t),
-                    None,
-                    Some(&t),
                     now,
                 )? {
                     Some(went) => {
@@ -802,11 +810,9 @@ impl Db {
                         read.copies = went.copies;
                     }
                     None => {
-                        tx.execute_batch("ROLLBACK TO room")?;
                         peers.remove(0);
                     }
                 }
-                tx.execute_batch("RELEASE room")?;
             }
             let blob: Vec<u8> = peers.iter().flat_map(|p| *p.as_bytes()).collect();
             tx.prepare_cached(

@@ -35,6 +35,10 @@ pub(crate) const MAX_STREAMS_PER_CONN: u32 = 32;
 /// Most relays and IP addresses accepted in one node address (see `check_addr`).
 const MAX_ADDRS: usize = 16;
 
+/// Keeps the secret that settles who gives among newcomers who hold as
+/// much as each other apart from the node key's every other use.
+const LEVEL_SALT_CONTEXT: &str = "open-social-p2p 2026-12-30 order among newcomers";
+
 use crate::{
     backup,
     carrier::CarrierSide,
@@ -808,6 +812,10 @@ impl Node {
         // The owner's own replies are marked as they're stored. One made
         // by a build before the mark gets it here, once.
         db.mark_own_replies(&signer.identity())?;
+        db.set_level_salt(&blake3::derive_key(
+            LEVEL_SALT_CONTEXT,
+            &node_key.to_bytes(),
+        ))?;
         db.standing_log().set(sim.record_standing_events);
         #[cfg(feature = "sim")]
         if sim.record_standing_events {

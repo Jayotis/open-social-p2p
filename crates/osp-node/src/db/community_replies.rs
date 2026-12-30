@@ -394,7 +394,7 @@ fn signed(tx: &Transaction, id: &ObjectId) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn parsed(signed: &str) -> Result<CommunityRecord> {
+pub(super) fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: osp_proto::SignedObject =
         serde_json::from_str(signed).context("corrupt community record")?;
     match obj.stored_payload()? {
@@ -541,7 +541,11 @@ pub(super) fn check(
 
 /// Keeps what the node decided of the stored reply `r`, whose record is
 /// `bytes` long. A member's reply brings the newcomers' replies above it
-/// into the members' part with it (6.0d).
+/// into the members' part with it (6.0d), unless its author took it back
+/// before it came. So does one `in_line`, which is stored with a member's
+/// answer under it, and is in the members' part itself from the start,
+/// whoever wrote it and whether or not they took it back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stored(
     tx: &Transaction,
     r: &ReplyFacts,
@@ -550,8 +554,12 @@ pub(super) fn stored(
     bytes: usize,
     opened: bool,
     own: bool,
+    in_line: bool,
 ) -> Result<()> {
-    let part = Part::of(standing);
+    let part = match in_line {
+        true => Part::Members,
+        false => Part::of(standing),
+    };
     tx.prepare_cached(
         "INSERT INTO community_replies
          (id, community, thread, parent, author, day, published_ms, standing, salt, text,
@@ -575,7 +583,10 @@ pub(super) fn stored(
         opened,
         own,
     ])?;
-    if let (Part::Members, Some(parent)) = (part, &r.parent) {
+    if let Some(parent) = &r.parent
+        && part == Part::Members
+        && (text.is_some() || in_line)
+    {
         community_discussion::bring_up(tx, parent)?;
     }
     // Hers never goes, so what it answers doesn't either.
@@ -612,13 +623,21 @@ pub(super) fn drop_unnamed_evidence(tx: &Transaction, community: &str, now: i64)
 }
 
 /// Its author took the reply `id` back: the text and the salt go, and the
-/// record stays (6.0b).
+/// record stays (6.0b). A member's keeps no newcomer's reply above it with
+/// the members' any more (6.0d).
 pub(super) fn take_back(tx: &Connection, id: &ObjectId, author: &str) -> Result<()> {
-    tx.prepare_cached(
-        "UPDATE community_replies SET salt = NULL, text = NULL, text_bytes = 0
-         WHERE id = ?1 AND author = ?2",
-    )?
-    .execute(params![id.to_string(), author])?;
+    let above: Option<(bool, Option<String>)> = tx
+        .prepare_cached(
+            "UPDATE community_replies SET salt = NULL, text = NULL, text_bytes = 0
+             WHERE id = ?1 AND author = ?2 RETURNING standing = 'member', parent",
+        )?
+        .query_row(params![id.to_string(), author], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((true, Some(parent))) = above {
+        community_discussion::bring_down(tx, &parent)?;
+    }
     Ok(())
 }
 
@@ -879,6 +898,7 @@ pub(in crate::db) mod tests {
 
     use super::*;
     use crate::community::Received;
+    use crate::community_answers::{Carried, GetAnswer};
     use crate::db::community_placements::tests::{
         HOUR, World, at, essential_bytes, held, node, place, post, receipt, refused, served, take,
         take_placed, waiting, world, writer,
@@ -1108,6 +1128,78 @@ pub(in crate::db) mod tests {
         let mut ids = discussion(db, c);
         ids.sort();
         ids
+    }
+
+    /// A round's pull and an owner's look at a thread bring a reply at
+    /// once: the one's waits, and the other's is here already in that very
+    /// moment. It's of both answers (`community_answers`).
+    ///
+    /// It's out of the pending table while it's checked again. A round that
+    /// ends a pull just then doesn't take it for settled, and credits
+    /// neither answer, then or once it's refused. One of Ned's is as the
+    /// reply it's under comes, being dated before it. The other is once the
+    /// vouchers it names are walked: Zoe and Olga are no members.
+    #[test]
+    fn a_reply_isnt_settled_while_its_looked_at_again() {
+        let (t, now) = (talk(), at(9));
+        let [ned, zoe, olga] = [50, 51, 52].map(key);
+        let [ned_s, zoe_s] = [&ned, &zoe].map(|k| declare(k, &t, at(1)));
+        let first = say(&zoe, &t, None, &zoe_s, None, "🔥", at(3));
+        let zoes = say(&zoe, &t, None, &zoe_s, None, "🍅", at(5));
+        let under = say(&ned, &t, Some(&zoes), &ned_s, None, "🌱", at(4));
+        let vouchers = [&zoe, &olga].map(|by| voucher(by, t.w.c, &ned, &[], 2));
+        let basis = on(&vouchers.each_ref());
+        let named = say(&ned, &t, None, &ned_s, basis, "Mine too", at(4));
+        for (reply, walked) in [(&under, false), (&named, true)] {
+            let (_dir, db) = listening(&t);
+            for voucher in &vouchers {
+                take(&db, voucher, now).unwrap();
+            }
+            hear_with(&db, &first, &zoe_s, now).unwrap();
+            let [rounds, owners] = [(); 2].map(|()| GetAnswer::new(t.w.c, key_of_peer()));
+            let id = reply.0.id();
+            let both_hear = || {
+                let came = hear_with(&db, reply, &ned_s, now)?;
+                let owners = db.look_for(&owners, id, || hear(&db, reply, now))?;
+                assert_eq!(owners, Received::Had);
+                Ok(came)
+            };
+            let came = db.look_for(&rounds, id, both_hear).unwrap();
+            assert!(matches!(came, Received::Waiting { .. }), "{came:?}");
+            for answer in [rounds, owners] {
+                let carried = Carried {
+                    bytes: 1,
+                    author: key(1).public(),
+                    at_ms: now,
+                };
+                db.answers().carried(&answer, carried);
+            }
+
+            let round_ends = || {
+                let waits = |id: &ObjectId| db.community_pending(id);
+                db.answers().look_again(waits).unwrap();
+                db.answers().settled()
+            };
+            let looked = std::cell::Cell::new(false);
+            let verify = |o: &SignedObject| {
+                if o.id() == reply.0.id() {
+                    assert!(!db.community_pending(&o.id()).unwrap());
+                    assert_eq!(round_ends(), [], "walked: {walked}");
+                    looked.set(true);
+                }
+                o.verify()
+            };
+            if walked {
+                db.walk_vouchers(&t.w.c, WALK, now).unwrap();
+                db.retry_replies(&t.w.c, now, verify).unwrap();
+            } else {
+                db.receive_reply(&zoes.0, &zoes.1, peer(), now, verify)
+                    .unwrap();
+            }
+            assert!(looked.get() && !held(&db, &reply.0), "walked: {walked}");
+            assert!(!db.community_pending(&reply.0.id()).unwrap());
+            assert_eq!(round_ends(), [], "refused, walked: {walked}");
+        }
     }
 
     /// Kim, a founding member, answers Bob's post. Her reply names her

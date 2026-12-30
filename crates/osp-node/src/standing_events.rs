@@ -60,6 +60,11 @@ pub enum CameAs {
     Had,
     /// Waiting for records it names.
     Waiting,
+    /// A reply of discussion that lacks a record it names and has no free
+    /// room to wait in: in hand while the page it came in is read, and
+    /// `Retried` then, whatever became of it. Not in logs from before
+    /// 2026-12-30.
+    InHand,
     /// Would have waited, but too many wait already.
     Dropped,
     /// No room in its community.
@@ -126,6 +131,22 @@ pub enum TakenAs {
     Stopped,
 }
 
+/// What a record was asked of a peer as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedAs {
+    /// An entry of the peer's list that this node lacked.
+    List,
+    /// By its ID, as one this node needs: named by a record that waits
+    /// here (its author's declaration, a voucher its basis names, the
+    /// record it's under), or the community's founding record.
+    Needed,
+    /// On the path above a reply that waits here: context.
+    Path,
+    /// An entry of a thread this node's owner opened.
+    Thread,
+}
+
 /// Why a credited day went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
@@ -154,11 +175,17 @@ pub enum StandingEvent {
         peer: EndpointId,
         ids: Vec<ObjectId>,
         at_ms: i64,
+        /// What it asked for them as. Not in logs from before 2026-12-30.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_as: Option<AskedAs>,
     },
     /// Discussion `peer` listed that this node lacks and didn't ask for,
     /// and why (ADR 0049, 6.0f): `waited_out` its 20 minutes from that
-    /// peer, `before_horizon`, its author's `day_full` here, `no_room`,
-    /// or a delete of a record this node doesn't hold (`unheld`). With
+    /// peer, `before_horizon`, its author's `day_full` here, `entombed` by
+    /// its author's delete, `no_room`, or a delete of a record this node
+    /// doesn't hold (`unheld`). While newcomers' talk is under pressure
+    /// also a newcomer's reply the store would refuse (`past_level`), and
+    /// a reply whose entry gives no author or no date (`no_hint`). With
     /// `Asked`, everything a peer listed that this node lacked. Logged by
     /// builds with `sim` only, for stage 6.5's harness.
     PassedBy {
@@ -178,6 +205,34 @@ pub enum StandingEvent {
         peer: EndpointId,
         delete: ObjectId,
         of: ObjectId,
+        at_ms: i64,
+    },
+    /// How what newcomers hold of `community`'s discussion here stands to
+    /// their room (ADR 0049, 6.0d), in bytes: logged as this node comes
+    /// under pressure (`pressed`: they hold their `tenth` and nothing is
+    /// `free`, not even for the smallest reply) and as it comes out of
+    /// it. While it isn't under pressure it's logged again after
+    /// something left its discussion, and as the room grows, so the most
+    /// room there was between two of its records of discussion can be
+    /// read. Logged by builds with `sim` only, for stage 6.5's harness.
+    NewcomersRoom {
+        community: CommunityId,
+        pressed: bool,
+        /// What newcomers hold, what waits with it.
+        newcomers: u64,
+        tenth: u64,
+        free: u64,
+        /// The community's room on this node, records and files.
+        room: u64,
+        at_ms: i64,
+    },
+    /// This node's cursor in `peer`'s list of `community`'s discussion
+    /// was put back to its start: there's room again for the newcomers'
+    /// talk it passed by (ADR 0049, 6.0f; `community_room_again`). Logged
+    /// by builds with `sim` only, for stage 6.5's harness.
+    ListAgain {
+        community: CommunityId,
+        peer: EndpointId,
         at_ms: i64,
     },
     /// A record in the answer to `request` that it didn't ask for, before
@@ -210,7 +265,11 @@ pub enum StandingEvent {
     /// receipts may count now. With the endpoint that sent it (None: the
     /// owner's own) and when, and what became of it: stored, not held
     /// with its reason, or `Waiting` again, its 20 minutes still counted
-    /// from when it first came.
+    /// from when it first came. Or a reply that came in the page being
+    /// read and found no room, looked at again once what it lacked has
+    /// come or since another needs it above itself (6.0d, amended
+    /// 2026-12-30): sent once. Or a reply that waited since an earlier
+    /// pull and was refused with the path above it.
     Retried {
         id: ObjectId,
         community: Option<CommunityId>,
@@ -809,6 +868,7 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
         ids: &[ObjectId],
+        asked_as: AskedAs,
     ) -> Option<u64> {
         let log = self.db.standing_log();
         let request = log.request()?;
@@ -818,6 +878,7 @@ impl Core {
             peer,
             ids: ids.to_vec(),
             at_ms: now_ms(),
+            asked_as: Some(asked_as),
         });
         Some(request)
     }
@@ -910,6 +971,31 @@ impl Core {
         });
     }
 
+    /// Logs what became of a reply that `peer` sent before in the page
+    /// this node reads of its list, and that found no room then: it was in
+    /// hand, and another reply here needs it above itself.
+    pub(crate) fn log_again(
+        &self,
+        peer: EndpointId,
+        obj: &SignedObject,
+        received: &Result<Received>,
+    ) {
+        self.db.standing_log().push(|| {
+            let (community, kind) = claims(obj);
+            let now = now_ms();
+            StandingEvent::Retried {
+                id: obj.id(),
+                community,
+                kind,
+                author: obj.signer(),
+                from: Some(peer),
+                arrived_ms: now,
+                came_as: came_as(received.as_ref()),
+                at_ms: now,
+            }
+        });
+    }
+
     /// One batch of `community`'s voucher walks, logged.
     pub(crate) fn walk_logged(&self, community: &CommunityId) -> Result<WalkStep> {
         let started = Instant::now();
@@ -985,6 +1071,7 @@ pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
         Ok(Received::NoRoom { essential }) => CameAs::NoRoom {
             essential: *essential,
         },
+        Ok(Received::NoRoomToWait { .. }) => CameAs::InHand,
         Ok(Received::Unneeded) => CameAs::Unneeded,
         Ok(Received::NotHeld { why }) if *why == CLOSED => CameAs::Closed,
         Ok(Received::NotHeld { .. }) => CameAs::NotHeld,

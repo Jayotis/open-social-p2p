@@ -45,8 +45,10 @@
 //! - `compare`: a world beside its control;
 //! - `seen`: what a node holds and shows at a day's end, and the records'
 //!   register;
-//! - `marks`: the marks and measures, read from a run's files.
+//! - `marks`: the marks and measures, read from a run's files;
+//! - `again`: newcomers' replies that came to a node more than once.
 
+pub mod again;
 pub mod compare;
 pub mod credited;
 pub mod hostile;
@@ -209,6 +211,12 @@ pub struct Settings {
     /// community.
     #[serde(default)]
     pub hostile: Option<hostile::Hostile>,
+    /// Counts what each node's database did in its rounds, in steps of
+    /// SQLite's engine (`osp_node::StatementCost`): the same number on
+    /// any machine for the same work. The counting itself takes time, so
+    /// a run that times its rounds leaves it off.
+    #[serde(default)]
+    pub count_statements: bool,
 }
 
 /// A node's room for the community in world C with less room
@@ -245,6 +253,7 @@ impl Settings {
             quota_mb: 400,
             keep_days: [20, 30].into_iter().filter(|d| *d < days).collect(),
             hostile: None,
+            count_statements: false,
         }
     }
 
