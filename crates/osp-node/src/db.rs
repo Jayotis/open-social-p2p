@@ -38,6 +38,8 @@ pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_level;
+#[cfg(test)]
+mod community_level_cost;
 pub(crate) mod community_line;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;

@@ -34,7 +34,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use osp_proto::{ObjectId, community::CommunityId, standing::Status};
+use osp_proto::{
+    ObjectId,
+    community::CommunityId,
+    standing::{DAY_MS, Status},
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
@@ -135,9 +139,88 @@ struct Holds {
     waiting: u64,
 }
 
-/// The newcomers of a community by what each holds here, what waits
-/// counted with what's stored: whoever holds the most gives first, one
-/// record at a time (the module's "Who gives").
+/// What every newcomer of a community holds here, what waits counted with
+/// what's stored. Read in one pass over the replies in their part, and the
+/// community's waiting records, which the pending table bounds.
+///
+/// That pass is the dear part of asking who gives. So a line of replies
+/// that's stored in one transaction reads it once, and it follows what
+/// goes and what comes from there on (`community_line`). Whatever else
+/// changes what newcomers hold makes it be read again.
+pub(super) struct Holdings {
+    salt: [u8; 32],
+    by: HashMap<Rc<str>, Holds>,
+    /// The most bytes first, and at equal bytes this node's own order. An
+    /// entry whose bytes aren't what `by` has is out of date. Whoever has
+    /// nothing that may go isn't here, until that changes.
+    most: BinaryHeap<Held>,
+}
+
+/// Who holds how much, and this node's own order among equals.
+type Held = (u64, Reverse<[u8; 32]>, Rc<str>);
+
+impl Holdings {
+    fn read(tx: &Transaction, community: &str) -> Result<Holdings> {
+        let mut holdings = Holdings {
+            salt: salt(tx)?,
+            by: HashMap::new(),
+            most: BinaryHeap::new(),
+        };
+        for (author, bytes) in stored_by_newcomers(tx, community)? {
+            holdings.by.entry(author.into()).or_default().bytes += bytes;
+        }
+        for (author, bytes, records) in waiting_by_signer(tx, community)? {
+            let theirs = holdings.by.entry(author.into()).or_default();
+            theirs.bytes += bytes;
+            theirs.waiting += records;
+        }
+        let who: Vec<Rc<str>> = holdings.by.keys().cloned().collect();
+        for author in who {
+            holdings.may_give(&author);
+        }
+        Ok(holdings)
+    }
+
+    fn of(&self, author: &str) -> u64 {
+        self.by.get(author).map_or(0, |theirs| theirs.bytes)
+    }
+
+    /// `author` holds something else than before, or has a reply that may
+    /// go again: they're asked by what they hold now.
+    fn may_give(&mut self, author: &Rc<str>) {
+        let bytes = self.of(author);
+        if bytes > 0 {
+            let order = blake3::keyed_hash(&self.salt, author.as_bytes());
+            self.most
+                .push((bytes, Reverse(*order.as_bytes()), author.clone()));
+        }
+    }
+
+    /// A reply of `author`'s was stored in the newcomers' part, `bytes` of
+    /// it.
+    pub fn came(&mut self, author: &str, bytes: u64) {
+        let author: Rc<str> = author.into();
+        self.by.entry(author.clone()).or_default().bytes += bytes;
+        self.may_give(&author);
+    }
+
+    /// What each holds, to be held against the rows.
+    #[cfg(test)]
+    pub fn sums(&self) -> HashMap<String, u64> {
+        let held = self.by.iter().filter(|(_, theirs)| theirs.bytes > 0);
+        held.map(|(author, theirs)| (author.to_string(), theirs.bytes))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn read_again(tx: &Transaction, community: &str) -> Result<HashMap<String, u64>> {
+        Ok(Holdings::read(tx, community)?.sums())
+    }
+}
+
+/// The newcomers of a community by what each holds here ([`Holdings`]):
+/// whoever holds the most gives first, one record at a time (the module's
+/// "Who gives").
 ///
 /// With a newcomer's reply that comes, its author is counted with it, and
 /// at equal bytes gives before the others: one identity that floods loses
@@ -151,11 +234,11 @@ struct Holds {
 /// changes nothing, and a declaration doesn't take the last reply that
 /// waits for it.
 ///
-/// Read once for each record that wants room of newcomers: one pass over
-/// the replies in their part, and the community's waiting records, which
-/// the pending table bounds. What one author has is read by the index on
-/// the author, which the statements name: left to itself SQLite reads the
-/// community's replies by their dates, all of them for each author.
+/// What one author has is read by the index on the author and the day,
+/// which the statements name: left to itself SQLite reads the community's
+/// replies by their dates, all of them for each author. The day comes
+/// first in their order for the same reason: it's the date's, and the days
+/// after the first that has one aren't read.
 pub(super) struct Level<'a> {
     tx: &'a Transaction<'a>,
     community: &'a str,
@@ -163,12 +246,23 @@ pub(super) struct Level<'a> {
     /// what goes are bounded by.
     tips: Tips<'a>,
     arriving: Option<Arriving<'a>>,
-    salt: [u8; 32],
-    holds: HashMap<Rc<str>, Holds>,
-    /// The most bytes first, and at equal bytes this node's own order.
-    /// Not the owner's or the arriving one's author's. An entry whose
-    /// bytes aren't what `holds` has is out of date.
-    most: BinaryHeap<(u64, Reverse<[u8; 32]>, Rc<str>)>,
+    holdings: &'a mut Holdings,
+    /// Who wrote the reply that what comes is under, if they're a
+    /// newcomer.
+    under_by: Option<String>,
+    /// Those who aren't asked for what comes and may be for the next: the
+    /// owner, its author, and whoever has nothing but the reply it's under.
+    aside: Vec<Held>,
+}
+
+/// Who wrote the held reply `id`, if it's in the newcomers' part.
+fn newcomers_reply_by(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT author FROM community_replies WHERE id = ?1 AND part = 'newcomers'",
+        )?
+        .query_row(params![id], |r| r.get(0))
+        .optional()?)
 }
 
 /// A newcomer's stored reply that may go: a tip.
@@ -186,76 +280,69 @@ enum Gives {
 }
 
 impl<'a> Level<'a> {
-    pub fn read(
+    /// Lets go of what newcomers have to give of `community`'s talk, by the
+    /// level, until `need` bytes went or nobody who may give is left.
+    /// Returns the bytes. `kept`: what they hold, if it's known already,
+    /// and as it is afterwards.
+    pub fn give(
         tx: &'a Transaction<'a>,
         community: &'a str,
         tips: Tips<'a>,
         arriving: Option<Arriving<'a>>,
-    ) -> Result<Level<'a>> {
-        let salt = salt(tx)?;
-        let mut holds = HashMap::<Rc<str>, Holds>::new();
-        for (author, bytes) in stored_by_newcomers(tx, community)? {
-            holds.entry(author.into()).or_default().bytes += bytes;
-        }
-        for (author, bytes, records) in waiting_by_signer(tx, community)? {
-            let theirs = holds.entry(author.into()).or_default();
-            theirs.bytes += bytes;
-            theirs.waiting += records;
-        }
+        need: u64,
+        kept: &'a mut Option<Holdings>,
+    ) -> Result<u64> {
+        let holdings = match kept {
+            Some(holdings) => holdings,
+            None => kept.insert(Holdings::read(tx, community)?),
+        };
+        let under_by = match tips.under {
+            Some(under) => newcomers_reply_by(tx, under)?,
+            None => None,
+        };
         let mut level = Level {
             tx,
             community,
             tips,
             arriving,
-            salt,
-            holds,
-            most: BinaryHeap::new(),
+            holdings,
+            under_by,
+            aside: Vec::new(),
         };
-        level.most = level
-            .holds
-            .iter()
-            .filter(|(author, _)| level.may_be_asked(author))
-            .map(|(author, theirs)| level.entry(author, theirs.bytes))
-            .collect();
-        Ok(level)
+        let mut gave = 0u64;
+        while gave < need {
+            let Some((author, gives)) = level.next()? else {
+                break;
+            };
+            gave += level.goes(&author, gives)?;
+        }
+        level.holdings.most.extend(level.aside);
+        Ok(gave)
     }
 
     fn may_be_asked(&self, author: &str) -> bool {
         self.tips.owner != Some(author) && self.arriving.is_none_or(|a| a.author != author)
     }
 
-    fn entry(&self, author: &Rc<str>, bytes: u64) -> (u64, Reverse<[u8; 32]>, Rc<str>) {
-        let order = blake3::keyed_hash(&self.salt, author.as_bytes());
-        (bytes, Reverse(*order.as_bytes()), author.clone())
-    }
-
-    /// Lets go of what they have to give, by the level, until `need`
-    /// bytes went or nobody who may give is left. Returns the bytes.
-    pub fn give(&mut self, need: u64) -> Result<u64> {
-        let mut gave = 0u64;
-        while gave < need {
-            let Some((author, gives)) = self.next()? else {
-                break;
-            };
-            gave += self.goes(&author, gives)?;
-        }
-        Ok(gave)
-    }
-
     /// Who gives next, and what.
     fn next(&mut self) -> Result<Option<(Rc<str>, Gives)>> {
-        let with_it = self.arriving.map_or(0, |a| {
-            self.holds.get(a.author).map_or(0, |theirs| theirs.bytes) + a.size
-        });
-        while let Some((bytes, ..)) = self.most.peek() {
+        let with_it = self
+            .arriving
+            .map_or(0, |a| self.holdings.of(a.author) + a.size);
+        while let Some((bytes, ..)) = self.holdings.most.peek() {
             if *bytes <= with_it {
                 break;
             }
-            let Some((bytes, _, author)) = self.most.pop() else {
+            let Some(held) = self.holdings.most.pop() else {
                 break;
             };
-            let theirs = self.holds.get(&author).copied().unwrap_or_default();
-            if theirs.bytes != bytes {
+            let author = held.2.clone();
+            let theirs = self.holdings.by.get(&author).copied().unwrap_or_default();
+            if theirs.bytes != held.0 {
+                continue;
+            }
+            if !self.may_be_asked(&author) {
+                self.aside.push(held);
                 continue;
             }
             if theirs.waiting > 0
@@ -268,6 +355,10 @@ impl<'a> Level<'a> {
                 return Ok(Some((author, Gives::Held(tip))));
             }
             // Nothing of theirs may go: passed, until one is a tip again.
+            // Or it may, and isn't to for this one.
+            if self.under_by.as_deref() == Some(&*author) || self.tips.spared.is_some() {
+                self.aside.push(held);
+            }
         }
         // Nobody else holds more than the author of what comes: theirs
         // goes for it, the oldest, if it's older.
@@ -297,7 +388,7 @@ impl<'a> Level<'a> {
                  WHERE r.community = ?1 AND r.part = 'newcomers' AND r.author = ?2
                    AND r.id IS NOT ?3 AND r.thread IS NOT ?4
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
-                 ORDER BY r.published_ms, r.id LIMIT 1",
+                 ORDER BY r.day, r.published_ms, r.id LIMIT 1",
             )?
             .query_row(
                 params![self.community, author, self.tips.under, self.tips.spared],
@@ -314,49 +405,32 @@ impl<'a> Level<'a> {
 
     /// Lets go of what `author` gives. Returns the room it makes.
     fn goes(&mut self, author: &Rc<str>, gives: Gives) -> Result<u64> {
-        let theirs = self.holds.entry(author.clone()).or_default();
+        let theirs = self.holdings.by.entry(author.clone()).or_default();
         match gives {
             Gives::Waiting(id, bytes) => {
                 theirs.bytes = theirs.bytes.saturating_sub(bytes);
                 theirs.waiting = theirs.waiting.saturating_sub(1);
                 drop_waiting(self.tx, &id)?;
-                self.ask_again(author);
+                self.holdings.may_give(author);
                 Ok(bytes)
             }
             Gives::Held(tip) => {
                 theirs.bytes = theirs.bytes.saturating_sub(tip.bytes);
                 let Tips { half, now, .. } = self.tips;
                 let gone = let_go_for_room(self.tx, self.community, &tip.id, half, now)?;
+                self.holdings.may_give(author);
+                // The reply above it may be a tip now, and its author one
+                // who was passed.
+                if let Some(parent) = gone.parent
+                    && let Some(above) = newcomers_reply_by(self.tx, &parent)?
+                {
+                    self.holdings.may_give(&above.into());
+                }
                 // No more than its own: the entries of a thread that falls
                 // back with it are room for what comes next, and not what
                 // decides whether this one does ([`KnownLevel`]).
-                let gave = gone.bytes.min(tip.bytes);
-                self.ask_again(author);
-                // The reply above it may be a tip now, and its author one
-                // who was passed.
-                if let Some(parent) = gone.parent {
-                    let above: Option<String> = self
-                        .tx
-                        .prepare_cached(
-                            "SELECT author FROM community_replies
-                             WHERE id = ?1 AND part = 'newcomers'",
-                        )?
-                        .query_row(params![parent], |r| r.get(0))
-                        .optional()?;
-                    if let Some(above) = above {
-                        self.ask_again(&above.into());
-                    }
-                }
-                Ok(gave)
+                Ok(gone.bytes.min(tip.bytes))
             }
-        }
-    }
-
-    fn ask_again(&mut self, author: &Rc<str>) {
-        let held = self.holds.get(author).map_or(0, |theirs| theirs.bytes);
-        if held > 0 && self.may_be_asked(author) {
-            let entry = self.entry(author, held);
-            self.most.push(entry);
         }
     }
 }
@@ -374,8 +448,8 @@ pub(super) struct KnownLevel {
     /// Those who hold the most, of those with a record that may go, as
     /// many as could be asked for one reply ([`Holder`]).
     most: Vec<Holder>,
-    /// The bytes that wait, by who signed them.
-    waiting: HashMap<String, u64>,
+    /// What each newcomer holds, what waits with it.
+    holds: HashMap<String, u64>,
     /// Whose declarations are here with no reply held that names them:
     /// their last one went. Read when it's first asked for.
     unnamed: Option<HashSet<String>>,
@@ -407,7 +481,7 @@ impl Holder {
     fn read(
         conn: &Connection,
         community: &str,
-        author: String,
+        author: &str,
         bytes: u64,
         waits: bool,
     ) -> Result<Option<Holder>> {
@@ -417,7 +491,7 @@ impl Holder {
                  FROM community_replies r INDEXED BY community_replies_by_day
                  WHERE r.community = ?1 AND r.part = 'newcomers' AND r.author = ?2
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
-                 ORDER BY r.published_ms, r.id LIMIT ?3",
+                 ORDER BY r.day, r.published_ms, r.id LIMIT ?3",
             )?
             .query_map(params![community, author, GIVES as i64 + 1], |r| {
                 Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?))
@@ -437,7 +511,7 @@ impl Holder {
             }
         }
         Ok(Some(Holder {
-            author,
+            author: author.to_owned(),
             bytes,
             gives,
             more,
@@ -461,23 +535,23 @@ impl KnownLevel {
         for (author, bytes) in &waiting {
             *holds.entry(author.clone()).or_default() += bytes;
         }
-        let mut by_bytes: BinaryHeap<(u64, String)> = holds
-            .into_iter()
-            .filter(|(author, _)| owner != Some(author))
-            .map(|(author, bytes)| (bytes, author))
+        let mut by_bytes: BinaryHeap<(u64, &str)> = holds
+            .iter()
+            .map(|(author, bytes)| (*bytes, author.as_str()))
+            .filter(|(_, author)| owner != Some(author))
             .collect();
         let mut most = Vec::new();
         while most.len() < ASKED
             && let Some((bytes, author)) = by_bytes.pop()
         {
-            let waits = waiting.contains_key(&author)
-                && !community_standing::recognized(conn, community, &author)?;
+            let waits = waiting.contains_key(author)
+                && !community_standing::recognized(conn, community, author)?;
             most.extend(Holder::read(conn, community, author, bytes, waits)?);
         }
         Ok(KnownLevel {
             changes,
             most,
-            waiting,
+            holds,
             unnamed: None,
         })
     }
@@ -537,11 +611,26 @@ fn has_older_tip(
         .prepare_cached(
             "SELECT 1 FROM community_replies r INDEXED BY community_replies_by_day
              WHERE r.community = ?1 AND r.part = 'newcomers' AND r.author = ?2
-               AND (r.published_ms, r.id) < (?3, ?4)
+               AND r.day <= ?5 AND (r.published_ms, r.id) < (?3, ?4)
                AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
              LIMIT 1",
         )?
-        .query_row(params![community, author, at, id], |_| Ok(()))
+        .query_row(
+            params![community, author, at, id, at.div_euclid(DAY_MS)],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Whether a reply by `author` is held here, whichever part it's in, and
+/// so their declaration with it.
+pub(super) fn heard(conn: &Connection, community: &str, author: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM community_replies WHERE community = ?1 AND author = ?2 LIMIT 1",
+        )?
+        .query_row(params![community, author], |_| Ok(()))
         .optional()?
         .is_some())
 }
@@ -818,21 +907,14 @@ impl Db {
         let Some(level) = levels.get_mut(asked.community) else {
             return Ok(false);
         };
-        let (heard, stored): (bool, i64) = conn
-            .prepare_cached(
-                "SELECT COUNT(*) > 0,
-                        COALESCE(SUM(CASE part WHEN 'newcomers' THEN bytes + text_bytes END), 0)
-                 FROM community_replies WHERE community = ?1 AND author = ?2",
-            )?
-            .query_row(params![c, by], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let holds = stored.max(0) as u64 + level.waiting.get(&by).copied().unwrap_or(0);
+        let holds = level.holds.get(&by).copied().unwrap_or(0);
         let fits = |level: &KnownLevel, bytes: u64| {
             level.could_give(&by, holds + bytes, bytes.saturating_sub(room.free))
         };
         if fits(level, asked.bytes) {
             let brings_none = match asked.declared {
                 Some(declared) => declared,
-                None => heard || level.declared(conn, &c, &by)?,
+                None => heard(conn, &c, &by)? || level.declared(conn, &c, &by)?,
             };
             if brings_none || fits(level, asked.bytes + SMALLEST_DECLARATION) {
                 return Ok(false);
@@ -852,7 +934,7 @@ pub(in crate::db) mod tests {
         Payload, SignedObject,
         community::{CommunityBody, CommunityDelete, CommunityRecord, Participation},
         reply::{Reply, ReplyText, SALT_BYTES},
-        standing::{DAY_MS, WALK_BATCH},
+        standing::WALK_BATCH,
     };
     use tempfile::TempDir;
 

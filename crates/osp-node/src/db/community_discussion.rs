@@ -88,7 +88,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
-    community_level::{self, Arriving, Level, SMALLEST_REPLY, may_be_a_members},
+    community_level::{self, Arriving, Holdings, Level, SMALLEST_REPLY, may_be_a_members},
     community_reading, community_replies, community_standing,
 };
 
@@ -689,15 +689,31 @@ pub(super) fn make_room(
     owner: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
+    make_room_by(tx, community, wants, room, owner, now, &mut None)
+}
+
+/// [`make_room`], for one of several replies that are stored in one
+/// transaction: `kept` is what newcomers hold, for as long as that's known
+/// from one to the next. Its caller adds what it stores.
+pub(super) fn make_room_by(
+    tx: &Transaction,
+    community: &CommunityId,
+    wants: &Wants,
+    room: &DiscussionRoom,
+    owner: Option<&str>,
+    now: i64,
+    kept: &mut Option<Holdings>,
+) -> Result<Option<Freed>> {
     if wants.size <= room.free {
         return Ok(Some(Freed::default()));
     }
     let c = community.to_string();
     let d = held(tx, &c)?;
     tx.execute_batch("SAVEPOINT room")?;
-    let made = let_go_for(tx, community, wants, room, &d, owner, now)?;
+    let made = let_go_for(tx, community, wants, room, &d, owner, now, kept)?;
     if made.is_none() {
         tx.execute_batch("ROLLBACK TO room")?;
+        *kept = None;
     }
     tx.execute_batch("RELEASE room")?;
     if made.as_ref().is_some_and(|went| went.past_tenth) {
@@ -750,6 +766,10 @@ struct Went {
 
 /// Lets go of what gives way to what `wants` asks, where `d` is what the
 /// community holds. None if that isn't enough: the caller undoes it.
+/// `kept`, as [`make_room_by`] has it, is of no use any more once
+/// something else went than by the level: a member's reply that goes may
+/// leave a newcomer's above it to the newcomers.
+#[allow(clippy::too_many_arguments)]
 fn let_go_for(
     tx: &Transaction,
     community: &CommunityId,
@@ -758,6 +778,7 @@ fn let_go_for(
     d: &DiscussionBytes,
     owner: Option<&str>,
     now: i64,
+    kept: &mut Option<Holdings>,
 ) -> Result<Option<Went>> {
     let Wants {
         part,
@@ -794,6 +815,7 @@ fn let_go_for(
     if let Some(thread) = older.filter(|_| !own)
         && d.opened + size - beside > theirs
     {
+        *kept = None;
         let gave = give_opened(tx, &c, owner, Some(thread), under, need, room.half, now)?;
         if gave < need {
             return Ok(None);
@@ -813,6 +835,7 @@ fn let_go_for(
     let _past =
         level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
+        *kept = None;
         gave += give_opened(
             tx,
             &c,
@@ -856,20 +879,22 @@ fn let_go_for(
     if own {
         // The owner's own comes before copies and before others' talk:
         // what waits past the newcomers' tenth first, as for anything.
+        *kept = None;
         past += give_waiting(tx, &c, past_tenth(d, sure, need.saturating_sub(gave)))?;
         gave += past;
         let mut left = need.saturating_sub(gave);
         copies(&mut left, &mut freed)?;
         need = left + gave;
         // Then what else newcomers hold past it, and the oldest of all.
-        let more = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips)?;
+        let more = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
         past += more;
         gave += more;
         let all = Tips { only: None, ..tips };
+        *kept = None;
         gave += all.give(tx, &c, need.saturating_sub(gave))?;
     } else if !level {
         if part == Part::Members {
-            past = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips)?;
+            past = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
             gave += past;
         }
         if d.all().saturating_sub(gave) + size <= room.half {
@@ -877,14 +902,17 @@ fn let_go_for(
             copies(&mut left, &mut freed)?;
             need = left + gave;
         }
-        gave += tips.give(tx, &c, need.saturating_sub(gave))?;
+        if gave < need {
+            *kept = None;
+            gave += tips.give(tx, &c, need - gave)?;
+        }
     } else {
         let arriving = Arriving {
             author,
             size,
             dated,
         };
-        past = Level::read(tx, &c, tips, Some(arriving))?.give(need)?;
+        past = Level::give(tx, &c, tips, Some(arriving), need, kept)?;
         gave += past;
     }
     if gave < need {
@@ -915,14 +943,18 @@ fn give_past_tenth(
     sure: u64,
     need: u64,
     tips: Tips,
+    kept: &mut Option<Holdings>,
 ) -> Result<u64> {
     if need == 0 {
         return Ok(0);
     }
     let over = past_tenth(&held(tx, community)?, sure, need);
     let mut gave = give_waiting(tx, community, over)?;
+    if gave > 0 {
+        *kept = None;
+    }
     if gave < over {
-        gave += Level::read(tx, community, tips, None)?.give(over - gave)?;
+        gave += Level::give(tx, community, tips, None, over - gave, kept)?;
     }
     Ok(gave)
 }
@@ -1197,9 +1229,11 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
                 r.get(6)?,
             ))
         })?;
+    // By what it deletes: SQLite picks the index on the scope, and reads
+    // every record of the community's discussion.
     let deletes: Vec<(String, i64, String)> = tx
         .prepare_cached(
-            "SELECT id, bytes, actor FROM community_records
+            "SELECT id, bytes, actor FROM community_records INDEXED BY community_records_by_target
              WHERE kind = 'delete' AND target = ?1 AND community = ?2 AND scope IS 'discussion'",
         )?
         .query_map(params![id, community], |r| {
@@ -1448,7 +1482,8 @@ impl GivesRoom for Discussion<'_> {
                 self.now,
             )?;
         }
-        let past = give_past_tenth(tx, community, sure, need.saturating_sub(removed), tips)?;
+        let need_past = need.saturating_sub(removed);
+        let past = give_past_tenth(tx, community, sure, need_past, tips, &mut None)?;
         if past > 0 {
             community_level::note_newcomers_short(tx, community)?;
         }
@@ -1879,16 +1914,7 @@ impl Db {
         community: &CommunityId,
         author: &iroh::PublicKey,
     ) -> Result<bool> {
-        Ok(self
-            .conn()
-            .prepare_cached(
-                "SELECT 1 FROM community_replies WHERE community = ?1 AND author = ?2 LIMIT 1",
-            )?
-            .query_row(params![community.to_string(), author.to_string()], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some())
+        community_level::heard(&self.conn(), &community.to_string(), &author.to_string())
     }
 
     /// Whether a listed reply by `author` dated `published_ms` would find

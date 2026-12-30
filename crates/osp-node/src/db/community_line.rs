@@ -57,6 +57,7 @@ use super::{
     community::{Came, Outcome, Ready, TakenUp, has_record, take_pending},
     community_budget::{Admission, Admitted, Freed, LetGo, Needed, TOMBSTONE_BYTES},
     community_discussion::{self, DiscussionRoom, Part, Wants, held},
+    community_level::Holdings,
     community_reading, community_replies, community_walk,
 };
 use crate::community::Received;
@@ -262,6 +263,8 @@ struct Taking<'a> {
     copies: Vec<LetGo>,
     /// What a tombstone takes until the delete it stands for is stored.
     marked: u64,
+    /// What newcomers hold, once it's read, for as long as it's known.
+    holdings: Option<Holdings>,
     /// What's stored of it so far, in that order.
     stored: Vec<SignedObject>,
 }
@@ -348,16 +351,17 @@ impl Taking<'_> {
     /// and whose declaration then finds none isn't held. The reply it's
     /// under doesn't go for it. Nor does a newer one of its author's, but
     /// for what's needed above another.
-    fn make_room(&mut self, link: &Link, lowest: bool, bytes: u64, beside: u64) -> Result<bool> {
+    fn make_room(
+        &mut self,
+        link: &Link,
+        part: Part,
+        lowest: bool,
+        bytes: u64,
+        beside: u64,
+    ) -> Result<bool> {
         let r = &link.facts;
         #[cfg(feature = "sim")]
         let _in = super::discussion_gone::taking_in(&r.id);
-        let members = self.line_for == LineFor::Member
-            || stands_on(self.tx, &link.obj, link.beside.is_some())? == StandsOn::Member;
-        let part = match members {
-            true => Part::Members,
-            false => Part::Newcomers,
-        };
         let (id, author) = (r.id.to_string(), r.author.to_string());
         let under = r.parent.map(|id| id.to_string());
         let older = community_reading::opened_in(self.tx, r)?;
@@ -373,18 +377,56 @@ impl Taking<'_> {
             free: self.free()?,
             ..self.room
         };
-        let made = community_discussion::make_room(
+        let made = community_discussion::make_room_by(
             self.tx,
             self.community,
             &wants,
             &room,
             self.admission.owner.as_deref(),
             self.now,
+            &mut self.holdings,
         )?;
         let fits = made.is_some();
         self.copies
             .extend(made.into_iter().flat_map(|gone| gone.copies));
         Ok(fits)
+    }
+
+    /// The part `link` takes its room in.
+    fn part_of(&self, link: &Link) -> Result<Part> {
+        let members = self.line_for == LineFor::Member
+            || stands_on(self.tx, &link.obj, link.beside.is_some())? == StandsOn::Member;
+        Ok(match members {
+            true => Part::Members,
+            false => Part::Newcomers,
+        })
+    }
+
+    /// `link` is stored in `part`: what newcomers hold follows it. One in
+    /// the members' part brings what it's under there with it. In a line
+    /// above a member's answer that's so of the topmost alone: the others
+    /// are under one that is there already.
+    fn follows(&mut self, link: &Link, part: Part, topmost: bool) -> Result<()> {
+        let r = &link.facts;
+        match part {
+            Part::Newcomers => {
+                let (_, text) = community_replies::part_and_text(self.tx, &r.id)?;
+                if let Some(holdings) = &mut self.holdings {
+                    holdings.came(&r.author.to_string(), json_bytes(&link.obj)? + text);
+                }
+            }
+            Part::Members if r.parent.is_none() => {}
+            Part::Members if self.line_for == LineFor::Member && !topmost => {}
+            Part::Members => self.holdings = None,
+        }
+        #[cfg(test)]
+        if let Some(holdings) = &self.holdings
+            && tests::FOLLOWED.with(std::cell::Cell::get)
+        {
+            let c = self.community.to_string();
+            assert_eq!(holdings.sums(), Holdings::read_again(self.tx, &c)?);
+        }
+        Ok(())
     }
 
     /// Puts one record of the line through the checking path, in the room
@@ -456,7 +498,8 @@ impl Taking<'_> {
             };
             let with_it = declaration.into_iter().chain(&link.delete);
             let beside = with_it.map(json_bytes).sum::<Result<u64>>()?;
-            if !self.make_room(link, at == 0, link.bytes()?, beside)? {
+            let part = self.part_of(link)?;
+            if !self.make_room(link, part, at == 0, link.bytes()?, beside)? {
                 let no_room = Received::NoRoom { essential: false };
                 return Ok(Err(LineCame::Refused(r.id, Ok(no_room))));
             }
@@ -499,6 +542,7 @@ impl Taking<'_> {
                 return Ok(Err(ends));
             }
             self.marked = 0;
+            self.follows(link, part, at + 1 == line.len())?;
         }
         Ok(Ok(()))
     }
@@ -659,6 +703,7 @@ impl Db {
                 before: held(&tx, &c)?.all(),
                 copies: Vec::new(),
                 marked: 0,
+                holdings: None,
                 stored: Vec::new(),
             };
             let line = match taking.line(lowest, sent)? {
@@ -734,7 +779,7 @@ impl Db {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::db) mod tests {
     use osp_proto::standing::{IssuerBasis, WALK_BATCH};
     use tempfile::TempDir;
 
@@ -749,6 +794,14 @@ mod tests {
         talk,
     };
     use crate::db::community_walk::tests::{key, voucher};
+
+    thread_local! {
+        /// Whether what newcomers hold, as a line follows it, is held
+        /// against the rows after each reply. Not where it's counted how
+        /// often the rows are read.
+        pub(in crate::db) static FOLLOWED: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(true) };
+    }
 
     const NOW: i64 = 9;
 
@@ -1363,6 +1416,65 @@ mod tests {
                 assert_eq!(marks, 0);
             }
         }
+    }
+
+    /// What newcomers hold is known through a line, also where a reply of it
+    /// moves a newcomer's from their part to the members' or back (the
+    /// check is in [`Taking::follows`]). Olga holds the most, and what a
+    /// line takes comes from her first.
+    ///
+    /// Nora answers Kim, who answered Ned: none of the three is here.
+    /// Kim's brings Ned's with it into the members' part. Then Kim answers
+    /// Zoe, and that takes more than newcomers hold past their tenth. The
+    /// members' oldest goes for it, which is Kim's answer to another of
+    /// Ned's, and his is a newcomer's again.
+    #[test]
+    fn a_line_follows_what_newcomers_hold_as_members_replies_come_and_go() {
+        let t = talk();
+        let (kim, ned, nora, zoe, olga) = (&t.w.kim, key(50), key(51), key(52), key(53));
+        let [kim_s, ned_s, nora_s, zoe_s, olga_s] =
+            [kim, &ned, &nora, &zoe, &olga].map(|k| declare(k, &t, at(1)));
+        let old = say(&ned, &t, None, &ned_s, None, "🌱", at(2));
+        let hers = say(kim, &t, Some(&old), &kim_s, founding(), "Yes", at(2) + 1);
+        let olgas: Vec<Said> = (0..12)
+            .map(|n| say(&olga, &t, None, &olga_s, None, "🌻", at(3) + n))
+            .collect();
+        let neds = say(&ned, &t, None, &ned_s, None, "🌱", at(4));
+        let kims = say(kim, &t, Some(&neds), &kim_s, founding(), "Lovely", at(5));
+        let noras = say(&nora, &t, Some(&kims), &nora_s, None, "🍅", at(6));
+        let zoes = say(&zoe, &t, None, &zoe_s, None, "🔥", at(6));
+        let answer = say(kim, &t, Some(&zoes), &kim_s, founding(), "So it is", at(7));
+        let here: Vec<(&Said, &SignedObject)> = [(&old, &ned_s), (&hers, &kim_s)]
+            .into_iter()
+            .chain(olgas.iter().map(|said| (said, &olga_s)))
+            .collect();
+        let f = Full::with(t, &here);
+        assert_eq!(part(&f.db, &old), "members");
+        // They hold four more than their tenth.
+        let full = room(10 * 8 * size(&olgas[0]), 0);
+        let evidence = [&nora_s, &zoe_s];
+        let line = [&neds, &kims, &noras];
+        let came = f.line_for(LineFor::Itself, &noras, &line, &evidence, full);
+        assert!(matches!(came, LineCame::Stored { .. }), "{came:?}");
+        for (said, of) in [
+            (&neds, "members"),
+            (&kims, "members"),
+            (&noras, "newcomers"),
+        ] {
+            assert_eq!(part(&f.db, said), of);
+        }
+        assert!(f.holds(&hers) && !f.holds(&olgas[0]));
+
+        let left = olgas.iter().filter(|said| f.holds(said)).count() as u64;
+        let full = room(10 * (left * size(&olgas[0]) + size(&noras) - 10), 0);
+        let line = [&zoes, &answer];
+        let came = f.line_for(LineFor::Member, &answer, &line, &evidence, full);
+        assert!(matches!(came, LineCame::Stored { .. }), "{came:?}");
+        assert!(!f.holds(&hers) && f.holds(&old), "the members' oldest");
+        for (said, of) in [(&old, "newcomers"), (&zoes, "members")] {
+            assert_eq!(part(&f.db, said), of);
+        }
+        f.db.discussion_bytes(&f.t.w.c).unwrap();
     }
 
     /// A line that has no room for all of it leaves nothing: Zoe's reply
