@@ -8,15 +8,16 @@
 //! reply and none of the 120.
 //!
 //! - **What Jo is told.** His node says since when it keeps replies, and
-//!   that earlier replies of this thread aren't kept on it: the thread
+//!   that earlier replies of this thread may not be here: the thread
 //!   began before that date. It doesn't say the community is behind.
 //! - **He opens the thread.** His node asks the peer for the thread's
 //!   list, whatever its records' dates, and takes the first 100. More are
-//!   to come, and it says so.
-//! - **He reads on.** The next page brings the other 20. The peer's list
-//!   was read to its end and all it named is held: his node no longer
-//!   says part of the thread isn't kept. It never says the thread is
-//!   complete.
+//!   to come, and it says so, and that 100 earlier replies were found.
+//! - **He reads on.** The next page brings the other 20, and 120 were
+//!   found. The peer's list was read to its end and all it named is
+//!   held. The line about earlier replies stays (amended 2026-12-29): the
+//!   node can't know that list was whole, and nothing says the thread is
+//!   complete. It let nothing go, so it counts nothing as missing.
 //! - **What the peer saw.** The pages were asked from an endpoint that
 //!   isn't one of his node's own, and isn't the one its pulls from that
 //!   peer came from. The peer's node kept nothing of it.
@@ -81,7 +82,9 @@ async fn an_older_thread_comes_a_page_at_a_time_through_its_own_viewing_endpoint
     assert_eq!(held[0].0, slugs);
     let told = reading(&jo, community, tomatoes).await;
     assert_eq!(told.since_ms, Some(between));
-    assert!(told.part_unkept && told.opened_ms.is_none() && !told.more);
+    assert!(told.earlier && told.opened_ms.is_none() && !told.more);
+    assert_eq!((told.missing, told.found), (0, 0));
+    assert!(told.look_for_more());
     let sub = match jo
         .handle(osp_proto::rpc::ClientRequest::CommunitySubscriptions)
         .await
@@ -105,13 +108,21 @@ async fn an_older_thread_comes_a_page_at_a_time_through_its_own_viewing_endpoint
     let before = alice.community_table_rows().unwrap();
     let (stored, not_kept, told) = open(&jo, community, tomatoes).await;
     assert_eq!((stored, not_kept), (100, 0));
-    assert!(told.part_unkept && told.more && told.opened_ms.is_some());
+    assert!(told.earlier && told.more && told.opened_ms.is_some());
+    assert_eq!((told.missing, told.found), (0, 100));
     assert_eq!(lines(&jo, community, tomatoes).await.len(), 101);
 
     // He reads on: the other 20, and the list's end.
-    let (stored, not_kept, told) = open(&jo, community, tomatoes).await;
-    assert_eq!((stored, not_kept), (20, 0));
-    assert!(!told.part_unkept && !told.more);
+    let looked = look(&jo, community, tomatoes).await;
+    assert_eq!(
+        (looked.replies, looked.recovered, looked.not_kept),
+        (20, 0, 0)
+    );
+    let told = looked.reading;
+    assert!(told.earlier && !told.more, "the line stays: {told:?}");
+    assert_eq!((told.missing, told.found), (0, 120));
+    assert!(!told.members_uncertain && !told.newcomers_uncertain);
+    assert!(told.look_for_more(), "and looking for more stays offered");
     assert_eq!(
         told.since_ms,
         Some(between),
@@ -138,7 +149,8 @@ async fn an_older_thread_comes_a_page_at_a_time_through_its_own_viewing_endpoint
     // Opening again asks again, and nothing new comes.
     let (stored, not_kept, told) = open(&jo, community, tomatoes).await;
     assert_eq!((stored, not_kept), (0, 0));
-    assert!(!told.part_unkept && !told.more);
+    assert!(told.earlier && !told.more);
+    assert_eq!((told.missing, told.found), (0, 120));
 
     // A post his node holds no placement of opens nothing.
     refused(

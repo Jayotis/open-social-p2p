@@ -697,6 +697,18 @@ async fn a_small_world() {
         "nodes whose room is still the copy's at its end"
     );
     assert!(n("horizon_on") > 0, "a horizon moved on as replies went");
+    // What those nodes say of the threads the replies went from (6.0h,
+    // amended 2026-12-29): some count what's missing, and with room
+    // this short at least one thread fell back to saying only that
+    // replies of a part may be.
+    assert!(
+        n("threads_say_missing") + n("threads_say_uncertain") > 0,
+        "no node says anything of a thread it let replies of go"
+    );
+    assert!(
+        n("threads_say_uncertain") > 0,
+        "no thread fell back: the entries' bound wasn't reached"
+    );
     assert_eq!(n("deletes_unplaced"), 0);
     // Every integrity mark holds in this copy too. Two of them were
     // exceptions here until the node was corrected (#642): nodes were
@@ -783,8 +795,10 @@ fn missed_or_met(judged: &Judged) -> Vec<&'static str> {
         .collect()
 }
 
-/// Adds to Kim's node's rows that it let a member's reply it holds go
-/// an hour before the end, for `why`.
+/// Adds to Kim's node's rows that it let a member's reply go an hour
+/// before the end, for `why`: one it holds at the end in the run, and
+/// no longer does. Its thread says what it said, which is nothing of a
+/// reply that went.
 fn plant_gone(dir: &Path, why: &str) {
     let records = lines(&dir.join("records.jsonl"));
     let days = lines(&dir.join(KIM));
@@ -796,13 +810,73 @@ fn plant_gone(dir: &Path, why: &str) {
         .iter()
         .flat_map(|t| t["replies"].as_array().unwrap())
         .find(|r| r[1].as_u64().unwrap() & LIVE != 0)
-        .unwrap();
+        .unwrap()
+        .clone();
+    change_lines(dir, KIM, |days| {
+        let last = days.last_mut().unwrap();
+        for t in last["communities"][0]["threads"].as_array_mut().unwrap() {
+            t["replies"].as_array_mut().unwrap().retain(|r| *r != held);
+        }
+        true
+    });
     let rec = &records[held[0].as_u64().unwrap() as usize];
     let row = json!({
         "community": rec["community"], "kind": "reply", "id": rec["id"],
         "part": "members", "author": rec["author"], "why": why,
         "count": 1, "bytes": rec["bytes"],
         "at_ms": last["at_ms"].as_i64().unwrap() - 3_600_000,
+    });
+    change_lines(dir, "nodes/film-kim/gone.jsonl", |rows| {
+        rows.push(row);
+        true
+    });
+}
+
+/// Adds to Kim's node's rows that it let a reply go an hour before the
+/// end as one its author had taken back, and takes from its last line
+/// the reply and the mark that it's deleted: the tombstone has gone for
+/// room since, and the node says nothing of the reply. `signed`: a reply
+/// its author did sign a delete of; otherwise one nobody deleted.
+fn plant_taken_back(dir: &Path, signed: bool) {
+    let records = lines(&dir.join("records.jsonl"));
+    let by_id = |id: &Value| records.iter().find(|r| r["id"] == *id);
+    let deleted: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "delete")
+        .filter_map(|d| by_id(&d["names"]).filter(|t| t["author"] == d["author"]))
+        .filter(|t| t["kind"] == "reply")
+        .collect();
+    let rec = match signed {
+        true => *deleted.first().expect("a reply its author took back"),
+        false => {
+            let days = lines(&dir.join(KIM));
+            let held = days.last().unwrap()["communities"][0]["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|t| t["replies"].as_array().unwrap())
+                .map(|r| &records[r[0].as_u64().unwrap() as usize])
+                .find(|r| !deleted.iter().any(|d| d["id"] == r["id"]))
+                .unwrap()
+                .clone();
+            &records[held["n"].as_u64().unwrap() as usize]
+        }
+    };
+    let n = rec["n"].clone();
+    let mut at_ms = 0;
+    change_lines(dir, KIM, |days| {
+        let last = days.last_mut().unwrap();
+        at_ms = last["at_ms"].as_i64().unwrap() - 3_600_000;
+        for t in last["communities"][0]["threads"].as_array_mut().unwrap() {
+            t["replies"].as_array_mut().unwrap().retain(|r| r[0] != n);
+            t["deleted"].as_array_mut().unwrap().retain(|d| *d != n);
+        }
+        true
+    });
+    let row = json!({
+        "community": rec["community"], "kind": "reply", "id": rec["id"],
+        "part": "members", "author": rec["author"], "why": "fit",
+        "count": 1, "bytes": rec["bytes"], "at_ms": at_ms, "taken_back": true,
     });
     change_lines(dir, "nodes/film-kim/gone.jsonl", |rows| {
         rows.push(row);
@@ -1246,6 +1320,23 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
                 "?credited_work_verified",
             ],
             Box::new(|dir| plant_tombstone(dir, false)),
+        ),
+        (
+            // Its author had taken it back: the node keeps a tombstone
+            // and no entry, and owes no word of it once the tombstone
+            // has gone for room too. Seen once in a little-room world,
+            // where the judge counted such a reply as one the node
+            // should have said was missing.
+            "a reply let go after its author took it back, and its tombstone gone since",
+            // It went as the community was fitted to its room, which is
+            // a member's reply going for no newcomer's.
+            &["+says_part_unkept", "+members_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_taken_back(dir, true)),
+        ),
+        (
+            "a reply let go as taken back by its author, who signed no delete of it",
+            &["says_part_unkept", "+members_not_let_go_for_newcomers"],
+            Box::new(|dir| plant_taken_back(dir, false)),
         ),
         (
             "copies of files let go for a newcomer's reply past the newcomers' tenth",

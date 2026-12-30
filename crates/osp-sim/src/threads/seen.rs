@@ -320,9 +320,40 @@ pub struct ThreadSeen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     pub closed: bool,
-    /// The node says earlier replies of it aren't kept here.
-    pub part_unkept: bool,
+    /// What the node says of the thread's missing parts (6.0h, amended
+    /// 2026-12-29); none in a run written before the amendment was
+    /// built, which has `part_unkept`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<Says>,
+    /// In a run written before the amendment was built: the node said
+    /// earlier replies of it aren't kept here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_unkept: Option<bool>,
     pub replies: Vec<ReplySeen>,
+}
+
+/// What a node says of a thread's missing parts: how many replies it
+/// knows are missing, and what it can't know.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Says {
+    /// Replies it held, let go for room and doesn't hold again.
+    pub missing: u32,
+    /// The thread began at or before the date it keeps replies since.
+    pub earlier: bool,
+    /// Members' replies of it went, and it no longer knows which.
+    pub members_uncertain: bool,
+    /// The same of newcomers'.
+    pub newcomers_uncertain: bool,
+}
+
+impl ThreadSeen {
+    /// Whether the node says anything of the thread's missing parts.
+    pub fn says_something(&self) -> bool {
+        self.part_unkept == Some(true)
+            || self.says.is_some_and(|s| {
+                s.missing > 0 || s.earlier || s.members_uncertain || s.newcomers_uncertain
+            })
+    }
 }
 
 fn short(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> blake3::Hash {
@@ -500,7 +531,7 @@ pub async fn threads_of(
         // the day leaves what the node holds as it was, and what it says
         // of the thread isn't. Left out, the judge read the day before's
         // answer for it.
-        let (shown, part_unkept) = match node
+        let (shown, says) = match node
             .handle(ClientRequest::CommunityThread {
                 community: *community,
                 post: *post,
@@ -512,11 +543,16 @@ pub async fn threads_of(
                     .into_iter()
                     .map(|r| (r.reply, (r.parent, r.standing, r.text.is_some())))
                     .collect::<HashMap<_, _>>(),
-                reading.part_unkept,
+                Says {
+                    missing: reading.missing,
+                    earlier: reading.earlier,
+                    members_uncertain: reading.members_uncertain,
+                    newcomers_uncertain: reading.newcomers_uncertain,
+                },
             ),
-            _ => (HashMap::new(), false),
+            _ => (HashMap::new(), Says::default()),
         };
-        let seen = format!("{all}{part_unkept}");
+        let seen = format!("{all}{says:?}");
         if last.get(post) == Some(&seen) {
             continue;
         }
@@ -596,7 +632,8 @@ pub async fn threads_of(
             deleted: numbers(&held.deleted),
             state,
             closed,
-            part_unkept,
+            says: Some(says),
+            part_unkept: None,
             replies,
         });
         last.insert(*post, seen);

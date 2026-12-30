@@ -68,6 +68,20 @@ What was built:
 - **Statements kept prepared, plans from their text** (rule 6).
 - **The scale test** (`crates/osp-sim/tests/scale_rounds.rs`): 20 members' generated history of 60 days against one of 240, a second node caught up from the first, 10 idle rounds counted at each once both are settled. At the node that holds the history: 5,012 steps a round on the short one, 5,019 on the long one. At the one that caught up: 5,140 and 5,170. Its list of statements allowed to grow is empty.
 
+### The week's files, found from the files (2026-12-29)
+
+**What was against the rule, and wasn't seen by the scale test.** The statements that ask which new posts' files a node lacks started "from the records of the last 48 hours" (above), a week since stage 4.6. That was in proportion to what's new while a community's records were posts. Stage 6 made replies and reactions community records, so the statements visited each of a week's replies to find the week's few files, five times a round. Stage 6.5's exploratory round measured it: 40,000 engine steps each time run on a node holding 2,400 replies of the last week, 235,000 after a flood, and nine tenths of a round ([the report, finding 3](../testing/p12-threads.md#the-two-statements-corrected-and-measured-again-2026-12-29)). The scale test's history has no replies, so it didn't show.
+
+**Corrected,** on the maintainer's authorization after the external review: a file's row carries its record's date and an index on it, and the three statements start from the week's files. What they select, the order, the authors' turns, the retries, the limit and every protection of this record are as they were; rule 4 holds, since the date is the record's own and no decision is kept.
+
+| On copies of homes the exploratory round left | Before | After |
+| --- | --- | --- |
+| A round alone, busy community at 45 days | 75.3 ms | 6.4 ms |
+| The same, a flooded node | 298.9 ms | 7.3 ms |
+| Engine steps of each statement, each time run | 40,000, and 235,000 flooded | 1,350, and 1,500 flooded |
+
+**Held by tests:** the three statements give the same rows in the same order read three ways, on rows made at random; they take the same steps beside 200 replies of the week and beside 20,000; and the migration tests hold each file's date to its record's on the databases from before. A test build checks the same as each database closes.
+
 Still against the rule, each to be fixed with its own test and measurement:
 
 | What | Grows with | Why it is left for now |

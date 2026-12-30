@@ -32,6 +32,9 @@
 //!   communities hold past the shares they'd have with it among them, as a
 //!   community short of its share does (§4.5, as built 2). Anything else
 //!   without room gets none.
+//! - **A peer an opened thread remembers having been read from** (ADR 0049,
+//!   6.4) is counted as discussion's, and takes its 32 bytes the way a
+//!   record of discussion does (`gate_talk`).
 //!
 //! A record waiting for one it depends on holds its room while it waits, and
 //! keeps it when it's stored. Nothing goes over.
@@ -104,7 +107,10 @@ pub(crate) struct RecordRoom {
     /// 2026-12-12).
     pub media: u64,
     /// All it holds, and of that what its discussion holds: with `room`,
-    /// what discussion's room is reckoned from (ADR 0049, 6.0d).
+    /// what discussion's room is reckoned from (ADR 0049, 6.0d). `held`
+    /// moves with the budget left, by every record and copy that comes or
+    /// goes between two rounds: a copy that went for one reply leaves its
+    /// room to the next.
     pub held: u64,
     pub discussion: u64,
     /// The files it would fetch and doesn't hold: room that isn't free
@@ -227,6 +233,37 @@ impl RecordRooms {
         Some(admission)
     }
 
+    /// Takes room for `size` bytes of `community`'s discussion: the room
+    /// its store may use for them (ADR 0049, 6.0d), and the bytes of them
+    /// the budget didn't have. None if the community hasn't been given
+    /// room.
+    fn reserve_talk(
+        &mut self,
+        community: &CommunityId,
+        size: u64,
+    ) -> Option<(DiscussionRoom, u64)> {
+        let r = *self.by.get(community)?;
+        // Reckoned from what the community may grow to, as its other
+        // records' room is: its share this round is no more than it holds
+        // and would fetch.
+        let room = DiscussionRoom {
+            half: r.discussion_half(),
+            // Less what its wanted files wait for: past its half a reply
+            // takes the place of discussion's own oldest.
+            free: {
+                let free = self.left.min(r.room.saturating_sub(r.held));
+                r.free_for_talk(free, free)
+            },
+            media_room: r.media,
+            woken: false,
+        };
+        let short = self.note(community, size, false);
+        if let Some(r) = self.by.get_mut(community) {
+            r.discussion += size;
+        }
+        Some((room, short))
+    }
+
     /// Notes room taken for a record, `copies` bytes of it from the
     /// community's copies, which count as gone until the record settles.
     fn admit(
@@ -241,6 +278,7 @@ impl RecordRooms {
             && let Some(r) = self.by.get_mut(community)
         {
             r.copies -= copies;
+            r.held = r.held.saturating_sub(copies);
             self.left += copies;
         }
         let media_room = self.by.get(community).map_or(0, |r| r.media);
@@ -273,9 +311,11 @@ impl RecordRooms {
         if gone >= promised {
             let more = gone - promised;
             r.copies = r.copies.saturating_sub(more);
+            r.held = r.held.saturating_sub(more);
             self.left += more;
         } else {
             r.copies += promised - gone;
+            r.held += promised - gone;
             self.left = self.left.saturating_sub(promised - gone);
         }
     }
@@ -286,6 +326,7 @@ impl RecordRooms {
     fn note(&mut self, community: &CommunityId, size: u64, essential: bool) -> u64 {
         if let Some(r) = self.by.get_mut(community) {
             r.records += size;
+            r.held += size;
             if essential {
                 r.essential += size;
             }
@@ -306,6 +347,7 @@ impl RecordRooms {
     fn unreserve(&mut self, community: &CommunityId, size: u64, essential: bool) {
         if let Some(r) = self.by.get_mut(community) {
             r.records = r.records.saturating_sub(size);
+            r.held = r.held.saturating_sub(size);
             if essential {
                 r.essential = r.essential.saturating_sub(size);
             }
@@ -316,16 +358,15 @@ impl RecordRooms {
     fn freed(&mut self, community: &CommunityId, bytes: u64) {
         if let Some(r) = self.by.get_mut(community) {
             r.records = r.records.saturating_sub(bytes);
+            r.held = r.held.saturating_sub(bytes);
         }
         self.left += bytes;
     }
 
-    /// Of what was freed, `bytes` were discussion's, given to a record
-    /// that isn't its own.
+    /// Of what was freed, `bytes` were discussion's.
     fn talk_gave(&mut self, community: &CommunityId, bytes: u64) {
         if let Some(r) = self.by.get_mut(community) {
             r.discussion = r.discussion.saturating_sub(bytes);
-            r.held = r.held.saturating_sub(bytes);
         }
     }
 
@@ -562,45 +603,8 @@ impl Core {
             CommunityBody::Delete(d) => self.db.community_is_reply(&d.object)?,
             _ => false,
         };
-        if talk {
-            let mut rooms = self
-                .community_room
-                .records
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = rooms.by.get(&community).copied() {
-                // Reckoned from what the community may grow to, as its
-                // other records' room is: its share this round is no more
-                // than it holds and would fetch.
-                let room = DiscussionRoom {
-                    half: r.discussion_half(),
-                    // Less what its wanted files wait for: past its half
-                    // a reply takes the place of discussion's own oldest.
-                    free: {
-                        let free = rooms.left.min(r.room.saturating_sub(r.held));
-                        r.free_for_talk(free, free)
-                    },
-                    media_room: r.media,
-                    woken: false,
-                };
-                let short = rooms.note(&community, size, false);
-                if let Some(r) = rooms.by.get_mut(&community) {
-                    r.held += size;
-                    r.discussion += size;
-                }
-                return Ok(Gate::Reserved {
-                    community,
-                    size,
-                    essential: false,
-                    admission: Admission {
-                        short,
-                        discussion: Some(room),
-                        owner: Some(self.signer.identity().to_string()),
-                        own,
-                        ..Admission::default()
-                    },
-                });
-            }
+        if talk && let Some(gate) = self.gate_talk(&community, size, own) {
+            return Ok(gate);
         }
         let (given, from_others) = {
             let mut rooms = self
@@ -653,6 +657,32 @@ impl Core {
                 community,
                 essential,
                 own,
+            },
+        })
+    }
+
+    /// Takes room for `size` bytes of `community`'s discussion, before
+    /// they're checked: a record's, the owner's own if `own`, or what a
+    /// thread she opened remembers of the peers it was read from. The
+    /// store makes the room by discussion's own rules. None if the
+    /// community hasn't been given room yet.
+    pub(crate) fn gate_talk(&self, community: &CommunityId, size: u64, own: bool) -> Option<Gate> {
+        let (room, short) = self
+            .community_room
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserve_talk(community, size)?;
+        Some(Gate::Reserved {
+            community: *community,
+            size,
+            essential: false,
+            admission: Admission {
+                short,
+                discussion: Some(room),
+                owner: Some(self.signer.identity().to_string()),
+                own,
+                ..Admission::default()
             },
         })
     }
@@ -785,11 +815,7 @@ impl Core {
                         let freed: u64 = admitted
                             .as_ref()
                             .map_or(0, |a| a.freed.iter().map(|(_, b)| b).sum());
-                        if let Some(r) = rooms.by.get_mut(community) {
-                            let back = if kept { freed } else { freed + size };
-                            r.held = r.held.saturating_sub(back);
-                            r.discussion = r.discussion.saturating_sub(back);
-                        }
+                        rooms.talk_gave(community, if kept { freed } else { freed + size });
                     }
                     for (c, promised) in &admission.copies {
                         let gone = copies
@@ -1379,6 +1405,55 @@ mod tests {
         assert_eq!(take(&mut r, &other, 51, true), None);
         assert_eq!(take(&mut r, &other, 50, true), Some(0));
         assert_eq!(r.left, 0);
+    }
+
+    /// What a copy leaves is room for what comes next, in the same round.
+    /// A community has 100,000 bytes and holds as many: 10,000 of records,
+    /// half of them talk, and the rest copies. A reply comes and a copy of
+    /// 30,000 goes for it. The next replies fit in what that left, and an
+    /// ordinary record too; then one that didn't come in gives its room
+    /// back, and talk that goes leaves its own.
+    ///
+    /// Before this the copy's bytes stayed in `held`, so nothing was free
+    /// for talk until the next round, and a copy went for every reply of a
+    /// pull.
+    #[test]
+    fn what_a_copy_leaves_is_free_for_the_talk_that_comes_next() {
+        let (c, mut r) = with_copies(100_000, 10_000, 0, 0, 90_000);
+        {
+            let room = r.by.get_mut(&c).unwrap();
+            room.held = 100_000;
+            room.discussion = 5_000;
+        }
+        let whole = |r: &RecordRooms| assert_eq!(r.by[&c].held + r.left, 100_000);
+        let (room, short) = r.reserve_talk(&c, 500).unwrap();
+        assert_eq!((room.free, short), (0, 500));
+        r.copies_settled(&c, 0, 30_000);
+        r.settled(short);
+        whole(&r);
+        assert_eq!((r.left, r.by[&c].copies), (29_500, 60_000));
+
+        let (room, short) = r.reserve_talk(&c, 500).unwrap();
+        assert_eq!((room.free, short), (29_500, 0));
+        whole(&r);
+        // An ordinary record takes from the same room, and one that needs
+        // more than there is counts on a copy, which goes whole.
+        assert!(r.reserve(&c, 9_000, false).unwrap().copies.is_empty());
+        whole(&r);
+        let a = r.reserve(&c, 25_000, false).unwrap();
+        assert_eq!(a.copies, vec![(c, 5_000)]);
+        whole(&r);
+        r.copies_settled(&c, 5_000, 20_000);
+        r.settled(a.short);
+        whole(&r);
+        assert_eq!(r.reserve_talk(&c, 100).unwrap().0.free, 15_000);
+        // The last didn't come in, and 400 bytes of talk went.
+        r.unreserve(&c, 100, false);
+        r.talk_gave(&c, 100);
+        r.freed(&c, 400);
+        r.talk_gave(&c, 400);
+        whole(&r);
+        assert_eq!((r.left, r.by[&c].discussion), (15_400, 5_600));
     }
 
     /// Records come before copies (ADR 0047, amended 2026-12-11): with

@@ -2078,6 +2078,15 @@ const MIGRATIONS: &[&str] = &[
     // counted with the newcomers', the owner's own replies' bytes, and
     // what has to be free before a horizon goes back.
     community_discussion::DISCUSSION_ROOM_STEP,
+    // A live record's files carry its date, with an index on it (ADR
+    // 0052): the views are dropped, so `Db::open` builds them again from
+    // the records.
+    community_distribution::NEW_FILES_STEP,
+    // What a node says of a thread it holds part of (ADR 0049, amended
+    // 2026-12-29): an entry for each reply let go for room, the reading
+    // rows made again with what a thread knows of its own missing parts,
+    // and the peers it was read from.
+    community_reading::MISSING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2113,13 +2122,15 @@ CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
 CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
     WHERE scope = 'content';
 CREATE TABLE community_media (
-    record    TEXT NOT NULL,
-    community TEXT NOT NULL,
-    blob      TEXT NOT NULL,
-    size      INTEGER NOT NULL,
+    record       TEXT NOT NULL,
+    community    TEXT NOT NULL,
+    blob         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    published_ms INTEGER NOT NULL,
     PRIMARY KEY (record, blob)
 );
 CREATE INDEX community_media_by_community ON community_media(community, blob);
+CREATE INDEX community_media_by_age ON community_media(community, published_ms);
 ";
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -2561,6 +2572,12 @@ impl Drop for Db {
             assert_eq!(
                 astray, 0,
                 "live rows differed from their records as the database closed"
+            );
+        }
+        if let Ok(astray) = community::files_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "files' rows differed from their records as the database closed"
             );
         }
     }
@@ -9607,11 +9624,11 @@ pub(crate) mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(SCHEMA).unwrap();
-            for sql in MIGRATIONS {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
-                .unwrap();
+            // With each migration's own step, as a node runs them: one
+            // of them makes the tag index, which two triggers name, and
+            // a later one renames a table, which SQLite refuses while a
+            // trigger names a table that isn't there.
+            run_migrations(&conn, MIGRATIONS, migration_step).unwrap();
             let actor = key.public().to_string();
             conn.execute(
                 "INSERT INTO objects (id, actor, kind, published_ms, received_ms, signed)
@@ -9798,6 +9815,7 @@ pub(crate) mod tests {
                      DROP TABLE community_reply_tombstones;
                      DROP TABLE community_closings;
                      DROP TABLE community_threads_read;
+                     DROP TABLE community_replies_gone;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",

@@ -1438,6 +1438,8 @@ impl World {
             Ok(ClientResponse::CommunityThreadOpened {
                 stored,
                 not_kept,
+                replies,
+                recovered,
                 reading,
             }) => self.did(Did::OpenedOlder {
                 node: self.name(node),
@@ -1445,7 +1447,13 @@ impl World {
                 post: post.to_string(),
                 stored,
                 not_kept,
-                part_unkept: reading.part_unkept,
+                part_unkept: false,
+                replies,
+                recovered,
+                missing: reading.missing,
+                uncertain: reading.earlier
+                    || reading.members_uncertain
+                    || reading.newcomers_uncertain,
                 more: reading.more,
                 at_ms: now(),
             }),

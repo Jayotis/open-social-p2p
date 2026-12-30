@@ -916,6 +916,7 @@ impl Db {
                     a.own,
                     older.as_deref(),
                     under.as_deref(),
+                    None,
                     now,
                 )?;
                 if made.is_none() {
@@ -2053,6 +2054,7 @@ impl Waiting<'_> {
                 a.own,
                 None,
                 under.as_deref(),
+                None,
                 self.arrived,
             )?;
             match made {
@@ -2737,8 +2739,12 @@ pub(super) fn add_media(
 ) -> Result<()> {
     for m in record.media() {
         tx.execute(
-            "INSERT OR IGNORE INTO community_media (record, community, blob, size)
-             VALUES (?1, ?2, ?3, ?4)",
+            // With its record's date, read from the record: a file's row
+            // without one is an error, not a row left out.
+            "INSERT INTO community_media (record, community, blob, size, published_ms)
+             VALUES (?1, ?2, ?3, ?4,
+                     (SELECT published_ms FROM community_records WHERE id = ?1))
+             ON CONFLICT (record, blob) DO NOTHING",
             params![
                 id.to_string(),
                 community.to_string(),
@@ -2834,6 +2840,23 @@ pub(super) fn live_rows_astray(conn: &Connection) -> rusqlite::Result<i64> {
          LEFT JOIN community_records r ON r.id = l.id
          WHERE r.id IS NULL OR r.community <> l.community
             OR r.published_ms <> l.published_ms",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// How many files' rows don't carry their record's date, or have no
+/// record. None ever should: a file's row takes its date from its record
+/// as it is written (`add_media`), and a record's date never changes. The
+/// queries for new posts' files start from that date
+/// (`community_distribution::NEW_FILES`), so a test build checks it as
+/// each database closes.
+#[cfg(debug_assertions)]
+pub(super) fn files_astray(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM community_media m
+         LEFT JOIN community_records r ON r.id = m.record
+         WHERE r.id IS NULL OR r.published_ms <> m.published_ms",
         [],
         |r| r.get(0),
     )
@@ -2973,7 +2996,10 @@ impl Db {
                 "community, actor, kind, name, published_ms",
             ),
             ("community_members", "community, member"),
-            ("community_media", "record, community, blob, size"),
+            (
+                "community_media",
+                "record, community, blob, size, published_ms",
+            ),
             (
                 "community_live",
                 "id, community, kind, scope, actor, published_ms, seq",

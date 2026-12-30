@@ -2970,16 +2970,14 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             }
         }
         ClientResponse::CommunityThreadOpened {
-            stored,
             not_kept,
+            replies,
+            recovered,
             reading,
+            ..
         } => {
-            println!("Fetched {stored} earlier records of that thread.");
-            if not_kept > 0 {
-                println!(
-                    "{not_kept} more weren't kept: no room for them, or they didn't pass your \
-                     node's checks."
-                );
+            for line in thread_looked_lines(replies, recovered, not_kept, &reading) {
+                println!("{line}");
             }
             for line in thread_reading_lines(&reading) {
                 println!("{line}");
@@ -3589,24 +3587,107 @@ fn utc_day(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// What a node keeps of one thread (ADR 0049, 6.0h), a line a fact. It
-/// never says a thread is complete.
+/// What a node keeps of one thread (ADR 0049, 6.0h, amended 2026-12-29),
+/// a line a fact: what it knows is missing, and what it can't know. It
+/// never says a thread is complete, and names no node it asked. The
+/// developer's stand-in for the app's words (6.6).
 fn thread_reading_lines(reading: &osp_proto::rpc::ThreadReading) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(since) = reading.since_ms {
         lines.push(format!("Your node keeps replies since {}.", utc_day(since)));
     }
-    if reading.more {
+    match reading.missing {
+        0 => {}
+        1 => lines.push("1 reply that was kept here went to make room.".to_string()),
+        n => lines.push(format!(
+            "{n} replies that were kept here went to make room."
+        )),
+    }
+    if let (true, Some(since)) = (reading.earlier, reading.since_ms) {
+        lines.push(format!(
+            "This thread began before {}. Earlier replies may not be here.",
+            utc_day(since)
+        ));
+        if reading.found > 0 {
+            lines.push(format!(
+                "{} found so far. There may be more.",
+                match reading.found {
+                    1 => "1 earlier reply".to_string(),
+                    n => format!("{n} earlier replies"),
+                }
+            ));
+        }
+    }
+    if reading.members_uncertain {
         lines.push(
-            "There are more earlier replies to fetch: osp community open <community> <post>"
+            "Some replies that were kept here went to make room, and may still be missing."
                 .to_string(),
         );
-    } else if reading.part_unkept {
+    }
+    if reading.newcomers_uncertain {
         lines.push(
-            "Earlier replies aren't kept on this node. To fetch them: osp community open \
-             <community> <post>"
+            "Some reactions and replies from newcomers went to make room, and may still be \
+             missing."
                 .to_string(),
         );
+    }
+    if reading.look_for_more() {
+        lines.push("To look for more: osp community open <community> <post>".to_string());
+    }
+    lines
+}
+
+/// What a look brought, in plain words: of the replies the node knew were
+/// missing, and of earlier ones. `replies` came, `recovered` of them
+/// among the missing, and `not_kept` were named and not held.
+fn thread_looked_lines(
+    replies: u32,
+    recovered: u32,
+    not_kept: u32,
+    reading: &osp_proto::rpc::ThreadReading,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    // What it knew was missing before the look.
+    let known = recovered + reading.missing;
+    if recovered > 0 && reading.missing == 0 {
+        lines.push(match recovered {
+            1 => "The 1 is back.".to_string(),
+            n => format!("All {n} are back."),
+        });
+    } else if recovered > 0 {
+        lines.push(format!(
+            "Found {recovered} of the {known}. {} still {} here.",
+            reading.missing,
+            if reading.missing == 1 {
+                "isn't"
+            } else {
+                "aren't"
+            }
+        ));
+    }
+    let earlier = replies.saturating_sub(recovered);
+    if earlier > 0 {
+        lines.push(format!(
+            "Found {}.",
+            match earlier {
+                1 => "1 earlier reply".to_string(),
+                n => format!("{n} earlier replies"),
+            }
+        ));
+    }
+    if replies == 0 && not_kept == 0 {
+        lines.push("Nothing more was found this time.".to_string());
+    }
+    if not_kept > 0 {
+        lines.push(format!(
+            "{} found and not kept: this community's room is full, or {} didn't pass your \
+             node's checks.",
+            match not_kept {
+                1 => "1 was".to_string(),
+                n => format!("{n} were"),
+            },
+            if not_kept == 1 { "it" } else { "they" }
+        ));
     }
     lines
 }
@@ -4376,6 +4457,115 @@ mod tests {
     use osp_proto::rpc::ResharedBy;
 
     use super::*;
+
+    /// What an owner reads of a thread her node holds part of (ADR 0049,
+    /// 6.0h, amended 2026-12-29): what's known missing and what's
+    /// uncertain are told apart, nothing says a thread is complete, and
+    /// no line names or counts a node that was asked.
+    #[test]
+    fn a_threads_lines_tell_known_missing_from_uncertain_and_never_say_complete() {
+        use osp_proto::rpc::ThreadReading;
+        // 16 November 2026, 00:00 UTC.
+        let since = Some(1_794_787_200_000);
+        let offer = "To look for more: osp community open <community> <post>";
+
+        // Nothing to say: nothing is said, and that isn't "complete".
+        assert!(thread_reading_lines(&ThreadReading::default()).is_empty());
+
+        // Known missing.
+        let told = ThreadReading {
+            since_ms: since,
+            missing: 12,
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_reading_lines(&told),
+            [
+                "Your node keeps replies since 2026-11-16.",
+                "12 replies that were kept here went to make room.",
+                offer
+            ]
+        );
+        // Uncertain earlier history, and what looking brought.
+        let told = ThreadReading {
+            since_ms: since,
+            earlier: true,
+            found: 120,
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_reading_lines(&told),
+            [
+                "Your node keeps replies since 2026-11-16.",
+                "This thread began before 2026-11-16. Earlier replies may not be here.",
+                "120 earlier replies found so far. There may be more.",
+                offer
+            ]
+        );
+        // Uncertain, each part by itself.
+        let told = ThreadReading {
+            members_uncertain: true,
+            newcomers_uncertain: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_reading_lines(&told),
+            [
+                "Some replies that were kept here went to make room, and may still be missing.",
+                "Some reactions and replies from newcomers went to make room, and may still be \
+                 missing.",
+                offer
+            ]
+        );
+
+        // After a look.
+        let left = |missing| ThreadReading {
+            missing,
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_looked_lines(9, 9, 0, &left(3)),
+            ["Found 9 of the 12. 3 still aren't here."]
+        );
+        assert_eq!(
+            thread_looked_lines(12, 12, 0, &left(0)),
+            ["All 12 are back."]
+        );
+        assert_eq!(
+            thread_looked_lines(14, 0, 0, &left(0)),
+            ["Found 14 earlier replies."]
+        );
+        assert_eq!(
+            thread_looked_lines(0, 0, 0, &left(31)),
+            ["Nothing more was found this time."]
+        );
+        assert_eq!(
+            thread_looked_lines(0, 0, 5, &left(31)),
+            [
+                "5 were found and not kept: this community's room is full, or they didn't pass \
+              your node's checks."
+            ]
+        );
+        // Every line an owner can be shown, with everything at once.
+        let everything = ThreadReading {
+            since_ms: since,
+            missing: 3,
+            earlier: true,
+            found: 14,
+            members_uncertain: true,
+            newcomers_uncertain: true,
+            opened_ms: since,
+            more: true,
+        };
+        let mut lines = thread_reading_lines(&everything);
+        lines.extend(thread_looked_lines(23, 9, 5, &everything));
+        for line in lines {
+            let lower = line.to_lowercase();
+            for word in ["peer", "list", "page", "node asked", "complete", "whole"] {
+                assert!(!lower.contains(word), "{word:?} in {line:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_path_reads_as_sentences() {

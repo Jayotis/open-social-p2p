@@ -66,6 +66,9 @@ use osp_proto::{
 use replies::*;
 
 const KB: u64 = 1000;
+/// What a node keeps for a reply it let go for room, counted in the same
+/// room (ADR 0049, 6.0h, amended 2026-12-29).
+const ENTRY: u64 = 160;
 
 /// Room for everything these tests say, and to spare.
 const PLENTY: u64 = 2000 * KB;
@@ -460,10 +463,12 @@ async fn a_record_with_no_room_is_tried_again_when_theres_more(dir: &Path) {
     hears(&jo, community, &[&alice, &alice]).await;
 
     // Six replies by the members, and room for two of them and 500
-    // bytes: the newest two stay, and they could go for another record.
+    // bytes, with what the node keeps for each of the four that go, to
+    // know them missing (ADR 0049, 6.0h, amended 2026-12-29): the newest
+    // two stay, and they could go for another record.
     let members = [&alice, &kim, &jimmy];
     let (mut said, one, beside) = members_say(&members, &jo, community, tomatoes, 2).await;
-    let room = beside + 2 * one + 500;
+    let room = beside + 2 * one + 500 + 4 * ENTRY;
     jo.set_community_quota(room).await.unwrap();
     rounds(&jo, 1).await;
     let holds = async |said: &[ObjectId]| among(&thread(&jo, community, tomatoes).await, said);
@@ -639,11 +644,12 @@ async fn newcomers_have_their_tenth_and_no_more(dir: &Path) {
     }
     hears(&alice, community, &[&nora]).await;
 
-    // Room on Jo's node for eleven of the members' replies, and less
-    // than an emoji more. Members borrow what nobody else wants: the files'
+    // Room on Jo's node for eleven of the members' replies, with what
+    // the node keeps for each of the four that go, and less than an
+    // emoji more. Members borrow what nobody else wants: the files'
     // half, and the newcomers' tenth of discussion's, which holds two
     // emoji and not three.
-    let room = beside + 11 * one + small / 3;
+    let room = beside + 11 * one + 4 * ENTRY + small / 3;
     let sure = (room - quiet) / 2 / 10;
     assert!(
         2 * small <= sure && sure < 3 * small,

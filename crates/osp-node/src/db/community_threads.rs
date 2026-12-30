@@ -846,6 +846,27 @@ pub(super) fn closed_at(
     Ok(!links.is_empty() && closing::closed_at(&closing::chain(&links), t))
 }
 
+/// How many of `dates` in `thread` aren't out: the chain read once for
+/// all of them. For the entries of replies a node let go (6.0h, amended
+/// 2026-12-29): one dated where the thread was closed isn't counted as
+/// missing while the chain says so.
+pub(super) fn not_closed_out(
+    conn: &Connection,
+    community: &CommunityId,
+    thread: &ThreadId,
+    dates: &[i64],
+) -> Result<u64> {
+    let links = closings(conn, &community.to_string(), &thread.to_string())?;
+    if links.is_empty() {
+        return Ok(dates.len() as u64);
+    }
+    let chain = closing::chain(&links);
+    Ok(dates
+        .iter()
+        .filter(|t| !closing::closed_at(&chain, **t))
+        .count() as u64)
+}
+
 /// Checks a closure or a reopening against the link it names, which is
 /// here: of the other kind, dated before it, and of the same thread.
 pub(super) fn check_closing(
