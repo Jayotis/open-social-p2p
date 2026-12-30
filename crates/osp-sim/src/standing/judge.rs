@@ -171,7 +171,7 @@ impl Cause {
     }
 }
 
-/// Why a day the rules allow wasn't credited, or, for the last two, why
+/// Why a day the rules allow wasn't credited, or, for the last three, why
 /// none was due.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
@@ -193,9 +193,6 @@ pub enum Reason {
     Declined,
     /// The kept assignment names someone the world doesn't.
     AnotherWorker,
-    /// Every item came in an answer that also held a refused record: the
-    /// node counts such an answer for nothing.
-    AnswerHadRefused,
     /// Every item waited for others and was taken up later: the node notes
     /// no work for those.
     TakenUpFromWaiting,
@@ -205,6 +202,9 @@ pub enum Reason {
     Unbound,
     /// An assignment naming the worker was kept and nothing credited.
     Unexplained,
+    /// Correct refusal: every item came in an answer that also held a
+    /// refused record, which counts for nothing (ADR 0048, 5.1b).
+    AnswerHadRefused,
     /// Correct refusal: every item was the worker's own.
     OwnContent,
     /// Correct refusal: the endpoint was blocked, or the receiver took the
@@ -225,12 +225,10 @@ impl Reason {
                 "resource or scheduling finding"
             }
             Reason::AnotherWorker => "integrity finding",
-            Reason::AnswerHadRefused | Reason::TakenUpFromWaiting => {
-                "the node's choice, stricter than the rules"
-            }
+            Reason::TakenUpFromWaiting => "the node's choice, stricter than the rules",
             Reason::Unbound => "documented temporary limitation",
             Reason::Unexplained => "defect to find",
-            Reason::OwnContent | Reason::Blocked => "correct refusal",
+            Reason::AnswerHadRefused | Reason::OwnContent | Reason::Blocked => "correct refusal",
         }
     }
 
@@ -256,7 +254,10 @@ impl Reason {
 
     /// A correct refusal, not missed credit.
     pub fn refusal(&self) -> bool {
-        matches!(self, Reason::OwnContent | Reason::Blocked)
+        matches!(
+            self,
+            Reason::AnswerHadRefused | Reason::OwnContent | Reason::Blocked
+        )
     }
 }
 
@@ -369,9 +370,14 @@ pub enum State {
 
 impl Item {
     /// Work the rules allow for the server's identity, if not its own:
-    /// asked for, lacked and checked, and a record whose carrying is
-    /// work.
+    /// asked for, lacked and checked, a record whose carrying is work, in
+    /// an answer no record of which was refused (ADR 0048, 5.1b).
     pub fn qualifies(&self) -> bool {
+        self.needed() && !self.answer_refused
+    }
+
+    /// The same, whatever else came in its answer.
+    fn needed(&self) -> bool {
         self.asked && self.state == State::Stored && self.work
     }
 }
@@ -888,7 +894,7 @@ fn check(
 
 /// Who sent a record that isn't stored yet, whether it was asked for, and
 /// the answer it came in, by the receiver's session and request.
-type InHand = (EndpointId, bool, Option<(usize, u64)>);
+type NotYet = (EndpointId, bool, Option<(usize, u64)>);
 
 fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: FixedWorker) {
     let name = &world.nodes[r].name;
@@ -896,11 +902,18 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     let mut session = 0usize;
     let mut asked: HashMap<(usize, u64), (EndpointId, BTreeSet<String>)> = HashMap::new();
     let mut refused_answers: BTreeSet<(usize, u64)> = BTreeSet::new();
-    let mut waiting: HashMap<String, (EndpointId, bool)> = HashMap::new();
+    // What waits in the store for what it names: as it was left waiting,
+    // and as it came again while it did. It may be refused once that's
+    // here, and those answers count for nothing from then on, whatever
+    // else of them was stored and credited before.
+    let mut waiting: HashMap<String, Vec<NotYet>> = HashMap::new();
+    // Refused as it was woken, in the moment it was left waiting: the log
+    // says that first, and that it came after.
+    let mut woken_first: HashSet<(String, EndpointId)> = HashSet::new();
     // What came and wasn't stored for want of room, or of what it lacked
     // with none to wait in: from whom, whether it was asked for, and in
     // which answer. It may be looked at again and stored in the same page.
-    let mut in_hand: HashMap<String, InHand> = HashMap::new();
+    let mut in_hand: HashMap<String, NotYet> = HashMap::new();
     let mut files: HashMap<(String, String), bool> = HashMap::new();
     let mut evidence: HashMap<String, SignedObject> = HashMap::new();
     let mut history: HashMap<(String, String, i64), History> = HashMap::new();
@@ -959,18 +972,27 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                                 || world.beside.get(&id).is_some_and(|of| ids.contains(of)))
                     })
                 });
+                let answer = request.map(|q| (session, q));
+                let not_yet = (*peer, was_asked, answer);
                 let state = match came_as {
                     CameAs::Stored { .. } => State::Stored,
-                    CameAs::Had => State::Had,
+                    CameAs::Had => {
+                        if let Some(copies) = waiting.get_mut(&id) {
+                            copies.push(not_yet);
+                        }
+                        State::Had
+                    }
                     CameAs::Refused(_) => State::Refused,
                     CameAs::Waiting => {
-                        waiting.insert(id.clone(), (*peer, was_asked));
+                        if woken_first.remove(&(id.clone(), *peer)) {
+                            refused_answers.extend(answer);
+                        }
+                        waiting.insert(id.clone(), vec![not_yet]);
                         in_hand.remove(&id);
                         State::Other
                     }
                     CameAs::InHand | CameAs::NoRoom { .. } => {
-                        let answer = request.map(|q| (session, q));
-                        in_hand.insert(id.clone(), (*peer, was_asked, answer));
+                        in_hand.insert(id.clone(), not_yet);
                         State::Other
                     }
                     _ => State::Other,
@@ -984,7 +1006,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
                 let established = work && world.establishes(&id);
-                item_answer.push(request.map(|q| (session, q)));
+                item_answer.push(answer);
                 j.items.push(Item {
                     receiver: r,
                     community: community.to_string(),
@@ -1013,11 +1035,21 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 ..
             } => {
                 let id = id.to_string();
-                let was_asked = waiting.get(&id).is_some_and(|(p, a)| p == from && *a);
+                let copies = waiting.get(&id).filter(|copies| copies[0].0 == *from);
+                let known = copies.map(|copies| copies[0]);
+                let was_asked = known.is_some_and(|(_, asked, _)| asked);
+                if let CameAs::Refused(_) = came_as {
+                    match copies {
+                        Some(copies) => {
+                            refused_answers.extend(copies.iter().filter_map(|c| c.2));
+                        }
+                        None => _ = woken_first.insert((id.clone(), *from)),
+                    }
+                }
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
                 let established = work && world.establishes(&id);
-                item_answer.push(None);
+                item_answer.push(known.and_then(|(.., answer)| answer));
                 j.items.push(Item {
                     receiver: r,
                     community: community.to_string(),
@@ -1042,8 +1074,8 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
             }
             // Looked at again in the page it came in, and stored: a node
             // counts it as one stored at once. One that waited in the store
-            // and that a round looked at again isn't in hand, and a node
-            // counts none of those.
+            // isn't in hand, and a node counts none of those. Looked at
+            // again by a round or with a reply under it, it may be refused.
             StandingEvent::Retried {
                 id,
                 community: Some(community),
@@ -1057,6 +1089,12 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let Some((_, was_asked, answer)) =
                     in_hand.get(&id).filter(|(peer, ..)| peer == from).copied()
                 else {
+                    if let CameAs::Refused(_) = came_as
+                        && let Some(copies) = waiting.get(&id)
+                        && copies[0].0 == *from
+                    {
+                        refused_answers.extend(copies.iter().filter_map(|c| c.2));
+                    }
                     continue;
                 };
                 match came_as {
@@ -1067,7 +1105,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     }
                     CameAs::Waiting => {
                         in_hand.remove(&id);
-                        waiting.insert(id, (*from, was_asked));
+                        waiting.insert(id, vec![(*from, was_asked, answer)]);
                         continue;
                     }
                     _ => continue,
@@ -1505,9 +1543,11 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
         }
     }
 
-    // Pass 3: each day the rules allow, credited or not.
+    // Pass 3: each day the rules allow, credited or not. And each that
+    // rests on answers with a refused record alone, which is a correct
+    // refusal.
     let mut days: BTreeMap<(String, usize, i64), Vec<&Item>> = BTreeMap::new();
-    for it in items.iter().filter(|it| it.qualifies()) {
+    for it in items.iter().filter(|it| it.needed()) {
         let Some(server) = it.server else {
             j.missed.push(Missed {
                 receiver: r,
@@ -1598,9 +1638,11 @@ fn credit_cause<'k>(
     }
     let lacked: Vec<&&&Item> = asked.iter().copied().filter(|it| it.qualifies()).collect();
     if lacked.is_empty() {
-        // Lacked and stored, and none of it a record whose carrying is
-        // work.
-        return fails(if asked.iter().any(|it| it.state == State::Stored) {
+        // Lacked and stored: in answers that held a refused record, or
+        // none of it a record whose carrying is work.
+        return fails(if asked.iter().any(|it| it.needed()) {
+            Cause::FailedCheck
+        } else if asked.iter().any(|it| it.state == State::Stored) {
             Cause::NoMember
         } else if asked.iter().any(|it| it.state == State::Had) {
             Cause::AlreadyHeld
@@ -1702,7 +1744,7 @@ fn missed_reason<'k>(
         .filter(|it| !it.woke && !it.answer_refused)
         .collect();
     let Some(it) = noted.first() else {
-        return if open.iter().any(|it| it.answer_refused) {
+        return if open.iter().all(|it| it.answer_refused) {
             Reason::AnswerHadRefused
         } else {
             Reason::TakenUpFromWaiting
@@ -2084,6 +2126,34 @@ mod tests {
         assert_eq!(refused, [Reason::AnswerHadRefused]);
     }
 
+    /// Such an answer beside a good one, whose only record waited: a node
+    /// notes no work for that one, though the rules allow the day. It's
+    /// missed credit, and no correct refusal.
+    #[test]
+    fn a_day_that_rests_on_a_good_answer_too_is_missed_and_not_refused() {
+        let mut e = vec![asked_both(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.push(other_came(0, CameAs::Refused("bad".into())));
+        let third = ObjectId::of(b"a third record");
+        let mut ask = asked(1);
+        if let StandingEvent::Asked { ids, .. } = &mut ask {
+            *ids = vec![third];
+        }
+        let mut waits = other_came(1, CameAs::Waiting);
+        if let StandingEvent::Came { id, .. } = &mut waits {
+            *id = third;
+        }
+        let mut woke = other_woke(CameAs::Stored { woke: 0 }, T + 2);
+        if let StandingEvent::Woke { id, .. } = &mut woke {
+            *id = third;
+        }
+        e.extend([ask, waits, woke]);
+        e.extend(taken(2, true));
+        let j = judged("Alice", e);
+        let reasons: Vec<Reason> = j.missed.iter().map(|m| m.reason.clone()).collect();
+        assert_eq!(reasons, [Reason::TakenUpFromWaiting]);
+        assert!(!reasons[0].refusal());
+    }
+
     #[test]
     fn each_cause_is_told_apart() {
         // Sent unasked.
@@ -2117,6 +2187,239 @@ mod tests {
         let mut e = honest();
         e.push(credited(2, true, T + 2));
         assert_eq!(causes(&judged("Alice", e)), [Cause::Twice]);
+    }
+
+    /// How a record of an answer is refused: when it comes, or only once
+    /// what it lacks is here, after others of its answer were stored.
+    fn refusals() -> Vec<(&'static str, Vec<StandingEvent>)> {
+        let bad = || CameAs::Refused("bad".into());
+        vec![
+            ("as it came", vec![other_came(0, bad())]),
+            (
+                "from hand",
+                vec![other_came(0, CameAs::InHand), other_again(bad(), T + 2)],
+            ),
+            (
+                "woken by what it waited for",
+                vec![other_came(0, CameAs::Waiting), other_woke(bad(), T + 2)],
+            ),
+            (
+                "woken before the log says that it came",
+                vec![other_woke(bad(), T), other_came(0, CameAs::Waiting)],
+            ),
+            (
+                "from hand, having waited",
+                vec![
+                    other_came(0, CameAs::InHand),
+                    other_again(CameAs::Waiting, T + 1),
+                    other_woke(bad(), T + 2),
+                ],
+            ),
+            (
+                "by a round, the day after",
+                vec![
+                    other_came(0, CameAs::Waiting),
+                    other_again(CameAs::Waiting, T + 2),
+                    other_again(bad(), T + DAY_MS),
+                ],
+            ),
+        ]
+    }
+
+    fn other() -> ObjectId {
+        ObjectId::of(b"another record")
+    }
+
+    /// Kim's node asks Bob's endpoint for the post and another record.
+    fn asked_both(request: u64) -> StandingEvent {
+        StandingEvent::Asked {
+            request,
+            community: community(),
+            peer: bob(),
+            ids: vec![post(), other()],
+            at_ms: T,
+            asked_as: None,
+        }
+    }
+
+    fn other_came(request: u64, came_as: CameAs) -> StandingEvent {
+        StandingEvent::Came {
+            request: Some(request),
+            peer: bob(),
+            id: other(),
+            community: Some(community()),
+            kind: Some("reply".into()),
+            author: key(1).public(),
+            came_as,
+            at_ms: T,
+        }
+    }
+
+    fn other_woke(came_as: CameAs, at_ms: i64) -> StandingEvent {
+        StandingEvent::Woke {
+            id: other(),
+            community: Some(community()),
+            kind: Some("reply".into()),
+            author: key(1).public(),
+            from: Some(bob()),
+            arrived_ms: T,
+            came_as,
+            at_ms,
+        }
+    }
+
+    fn other_again(came_as: CameAs, at_ms: i64) -> StandingEvent {
+        StandingEvent::Retried {
+            id: other(),
+            community: Some(community()),
+            kind: Some("reply".into()),
+            author: key(1).public(),
+            from: Some(bob()),
+            arrived_ms: T,
+            came_as,
+            at_ms,
+        }
+    }
+
+    /// An answer with any record refused counts for nothing (ADR 0048,
+    /// 5.1b). A node that credits a day on such an answer alone is wrong,
+    /// however late the record was refused: as it came, from hand, woken
+    /// by what it waited for, or by a round the day after. With one thing
+    /// from another answer that day, the day is allowed.
+    #[test]
+    fn a_day_resting_on_an_answer_with_a_refused_record_is_wrongly_credited() {
+        let stored = || CameAs::Stored { woke: 0 };
+        let day = |then: Vec<StandingEvent>| {
+            let mut e = vec![asked_both(0), came(Some(0), stored())];
+            e.extend(taken(2, true));
+            e.push(credited(2, true, T + 1));
+            e.extend(then);
+            judged("Alice", e)
+        };
+        for (how, refused) in refusals() {
+            let j = day(refused.clone());
+            assert_eq!(causes(&j), [Cause::FailedCheck], "{how}");
+            assert!(j.allowed.is_empty(), "{how}");
+            // A second answer that day, with nothing wrong in it.
+            let third = ObjectId::of(b"a third record");
+            let good = StandingEvent::Asked {
+                request: 1,
+                community: community(),
+                peer: bob(),
+                ids: vec![third],
+                at_ms: T,
+                asked_as: None,
+            };
+            let came_well = StandingEvent::Came {
+                request: Some(1),
+                peer: bob(),
+                id: third,
+                community: Some(community()),
+                kind: Some("reply".into()),
+                author: key(1).public(),
+                came_as: stored(),
+                at_ms: T,
+            };
+            let mut e = vec![asked_both(0), came(Some(0), stored()), good, came_well];
+            e.extend(taken(2, true));
+            e.push(credited(2, true, T + 1));
+            e.extend(refused);
+            let j = judged("Alice", e);
+            assert!(j.wrong.is_empty(), "{how}: {:?}", j.wrong);
+            assert_eq!(j.allowed.len(), 1, "{how}");
+            assert!(j.missed.is_empty(), "{how}: {:?}", j.missed);
+        }
+        // Another record of the answer waited as well and was stored. That's
+        // no answer of its own.
+        let bad = || CameAs::Refused("bad".into());
+        let third = |came_as| {
+            let mut came = other_came(0, came_as);
+            if let StandingEvent::Came { id, .. } = &mut came {
+                *id = ObjectId::of(b"a third record");
+            }
+            came
+        };
+        let mut woke = other_woke(stored(), T + 2);
+        if let StandingEvent::Woke { id, .. } = &mut woke {
+            *id = ObjectId::of(b"a third record");
+        }
+        let mut ask = asked_both(0);
+        if let StandingEvent::Asked { ids, .. } = &mut ask {
+            ids.push(ObjectId::of(b"a third record"));
+        }
+        let waited = other_came(0, CameAs::Waiting);
+        let mut e = vec![ask, came(Some(0), stored()), third(CameAs::Waiting), waited];
+        e.extend(taken(2, true));
+        e.extend([woke, other_woke(bad(), T + 2), credited(2, true, T + 3)]);
+        assert_eq!(causes(&judged("Alice", e)), [Cause::FailedCheck]);
+        // The record came in an earlier answer, and again in this one while
+        // it waited: it's refused in both.
+        let earlier = vec![asked_both(1), other_came(1, CameAs::Waiting)];
+        let mut e = [earlier, vec![asked_both(0), came(Some(0), stored())]].concat();
+        e.push(other_came(0, CameAs::Had));
+        e.extend(taken(2, true));
+        e.extend([credited(2, true, T + 1), other_woke(bad(), T + 2)]);
+        assert_eq!(causes(&judged("Alice", e)), [Cause::FailedCheck]);
+        // Refused in no answer of that day's: it takes nothing from it.
+        let mut elsewhere = vec![asked(1), asked_both(1)];
+        elsewhere.push(other_came(1, CameAs::Refused("bad".into())));
+        for then in [
+            vec![other_came(0, CameAs::Waiting), other_woke(stored(), T + 2)],
+            vec![other_came(0, CameAs::Waiting)],
+            vec![other_came(0, CameAs::InHand)],
+            elsewhere,
+        ] {
+            let j = day(then.clone());
+            assert!(j.wrong.is_empty(), "{then:?}: {:?}", j.wrong);
+            assert_eq!(j.allowed.len(), 1, "{then:?}");
+        }
+    }
+
+    /// Requests are numbered from 0 again each time a node starts. A
+    /// record that waited through a restart and is refused after it makes
+    /// the answer it came in worth nothing, and not the one that has its
+    /// number now.
+    #[test]
+    fn a_record_refused_after_a_restart_is_of_the_answer_it_came_in() {
+        let restarted = |first: Vec<StandingEvent>, second: Vec<StandingEvent>| {
+            let mut e = first;
+            e.push(StandingEvent::Stopped { at_ms: T + 1 });
+            e.push(StandingEvent::Started { at_ms: T + 1 });
+            e.extend(second);
+            e.extend(taken(2, true));
+            e.push(credited(2, true, T + 3));
+            e.push(other_woke(CameAs::Refused("bad".into()), T + 4));
+            judged("Alice", e)
+        };
+        let stored = || CameAs::Stored { woke: 0 };
+        let waits = || other_came(0, CameAs::Waiting);
+        let j = restarted(
+            vec![asked_both(0), came(Some(0), stored()), waits()],
+            Vec::new(),
+        );
+        assert_eq!(causes(&j), [Cause::FailedCheck]);
+        let j = restarted(
+            vec![asked_both(0), waits()],
+            vec![asked(0), came(Some(0), stored())],
+        );
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+    }
+
+    /// Never credited, a day that rests on such an answer alone isn't
+    /// missed: it's a correct refusal, listed with why.
+    #[test]
+    fn an_answer_with_a_refused_record_that_earned_nothing_is_a_correct_refusal() {
+        for (how, refused) in refusals() {
+            let mut e = vec![asked_both(0), came(Some(0), CameAs::Stored { woke: 0 })];
+            e.extend(taken(2, true));
+            e.extend(refused);
+            let j = judged("Alice", e);
+            let reasons: Vec<Reason> = j.missed.iter().map(|m| m.reason.clone()).collect();
+            assert_eq!(reasons, [Reason::AnswerHadRefused], "{how}");
+            assert!(reasons[0].refusal(), "{how}");
+            assert_eq!(reasons[0].read_as(), "correct refusal");
+        }
     }
 
     /// Stage 6.5's rule (ADR 0049, 6.0i), for a world that says which
