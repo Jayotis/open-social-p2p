@@ -412,6 +412,8 @@ Checked with a script against Unicode's own test list for Emoji 15.1: all 5,034 
 
 So nodes that hold the same records hold the same thread, whatever order the records came in and whenever each arrived. A node reads the chain again when a link arrives. What it holds that's now out, it lets go. When a link lets in replies that were out, it lists the community's discussion again from its horizon, so those it passed by are offered again.
 
+*Amended 2026-12-29: after a reopening it lists each peer's discussion again only from the reopening's date, less what a clock may run ahead ([below](#amendment-after-a-reopening-a-node-asks-for-what-the-reopening-lets-in-2026-12-29)). Not built yet.*
+
 The first draft cut by when a node had held the closure for 72 hours, which made nodes disagree for good by when the closure reached them. The cost of the new rule is that the cut trusts signed dates, which can be set back: see [stated limits](#stated-limits). It's accepted as the first implementation ([choice 4](#choices-decided)), and acting on deliberate abuse is stage 10's.
 
 ### 6.4 Reading
@@ -1065,7 +1067,7 @@ The external review read `taking_at` and asked for a test: a withdrawn placement
 - **Carrying a carried delete is nobody's work** (change 12). Carrying the author's own delete of her placement is, as carrying the placement is.
 - **A delete that came before its placement and waited out its 20 minutes was never checked.** The node can't tell what a carried delete's proof is about until it holds the placement.
 - **Closures and reopenings of a thread are one chain, whoever signed each.** A reply let go for a closure goes with what's under it. A closure isn't removed when the thread's placements are.
-- **A reopening starts the node's lists of the community's discussion again,** from every peer. *(A targeted reading is [proposed](#proposed-after-a-reopening-a-node-asks-for-what-the-reopening-lets-in-2026-12-29), 2026-12-29, and not built.)* Where a closure reaches a node before its reopening does, the node lets go of what was said after the closure and fetches it again after the reopening. Nodes hold the same replies once they've listed.
+- **A reopening starts the node's lists of the community's discussion again,** from every peer. *([Amended 2026-12-29](#amendment-after-a-reopening-a-node-asks-for-what-the-reopening-lets-in-2026-12-29): a node will ask only for what the reopening lets in. Not built yet.)* Where a closure reaches a node before its reopening does, the node lets go of what was said after the closure and fetches it again after the reopening. Nodes hold the same replies once they've listed.
 - **The owner is told "that thread is closed"** before her node signs a reply every node would let go.
 - **A deleted post's tombstone is a member's or a newcomer's by its author's standing on that node then,** as a reply's is, and is counted in that part.
 
@@ -1606,9 +1608,9 @@ On the simulated network (`community_reply_day.rs`): Jo sends three emoji and se
 - **A node that joins before it has read an author's standing** may pass by her member's replies of a day of which it already holds ten that aren't a member's. It takes them when its lists start over. It needs a day with ten replies before membership and more after, read by a node in its first rounds: not seen, and not built for.
 - **A restricted identity** is read as never a member by the list's check, as before.
 
-### Proposed: after a reopening, a node asks for what the reopening lets in (2026-12-29)
+### Amendment: after a reopening, a node asks for what the reopening lets in (2026-12-29)
 
-**Proposed, for external review. Design only:** nothing here is built, and [6.3 as built](#63-deletion-withdrawal-and-closing-2026-12-27) describes the node as it is. The maintainer asked for it on 2026-12-29: "Investigate and propose a targeted solution to the excessive discussion-list traffic following thread reopening. Design only."
+**Accepted by the maintainer on 2026-12-29, after the external review of #649,** "subject to the exact ten-minute clock-boundary correction", which is made in [step 2 below](#proposed-one-more-reading-of-each-list-dated-from-the-reopening) and in the tests. **Not built yet:** [6.3 as built](#63-deletion-withdrawal-and-closing-2026-12-27) describes the node as it is until the implementation merges. The maintainer asked for the design on 2026-12-29: "Investigate and propose a targeted solution to the excessive discussion-list traffic following thread reopening. Design only."
 
 #### What a node does today, and what it costs
 
@@ -1639,7 +1641,10 @@ Answers to such a reply are dated no earlier than it, so they're dated from the 
 #### Proposed: one more reading of each list, dated from the reopening
 
 1. **The node keeps its place in every peer's list.** A reopening no longer starts them over.
-2. **It notes a date for the community:** the reopening's signed date, less the 10 minutes a clock may run ahead (6.0e), and no earlier than its horizon. A peer may have dated a reply up to that much before its signed date (6.0f).
+2. **It notes a date for the community:** the reopening's signed date, less the 10 minutes a clock may run ahead (6.0e), less one millisecond, and no earlier than its horizon. A peer may have dated a reply up to the whole 10 minutes before its signed date (6.0f).
+
+   *Corrected on review: the millisecond.* Say a thread's reopening is dated 12:00:00.000. A reply signed at exactly 12:00:00.000 is in (6.3: "from the reopening on"). Its author's clock may be exactly 10 minutes ahead of a peer's, the most a node takes, and a peer that stores the reply then dates it 11:50:00.000, by its own clock. A list gives only what is dated **after** the date it's asked with. Asked with 11:50:00.000 it leaves that reply out, and a node that passed it by while the thread was closed never gets it. Asked with 11:49:59.999, it gives it. No reply that is in carries an earlier date: a node checks a reply's signed date and dates it by the same reading of its clock.
+
 3. **It reads each peer's list of discussion once more from its start, asking only for what's dated after that date.** That is `ids` with `since`, the request that exists (6.0f): the peer lists replies dated after it, and deletes of them. The reading stops at the place the node's own cursor for that peer had when the reopening came. Past that place the ordinary cursor goes on as if nothing had happened.
 4. **What the list names is treated as in any pull:** fetched if the node lacks it, with the path above it, inside the pull's 10 pages. What it holds is passed by.
 5. **What the node keeps for it:** the date, and for each peer how far this reading got and where it ends. One small row a peer, gone when the reading ends. A second reopening meanwhile takes the earlier of the two dates and begins the readings again.
@@ -1676,7 +1681,8 @@ With real nodes on the simulated network:
 | A reply declined is got back | Kim's node holds the closure. Jo's node has the reopening, and he answers; Jimmy answers him. Kim's node is offered both and declines them. The reopening comes: within two rounds her node holds both |
 | A reply let go is got back | The closure reaches Kim's node after Jo's answer, dated after the reopening, was stored there. Her node lets it go. The reopening comes, and it's back |
 | Nothing older is listed again, the regression | Kim's peers hold 300 replies older than the reopening. After it her node is listed none of them. On the code as it is, it is listed all 300 from each peer |
-| A clock ahead | Jo's reply is signed 5 minutes ahead and a peer stored it with a date before the reopening's. Kim's node still gets it |
+| A clock ahead, at the boundary | Jo's reply is signed at the reopening's very date by a clock exactly 10 minutes ahead of a peer's, so the peer dated it exactly 10 minutes before the reopening. Kim's node gets it. Asked for without step 2's millisecond, it isn't listed. One signed 5 minutes ahead is got as well |
+| The other side of the boundary | A reply a peer dated 10 minutes and 1 millisecond before the reopening isn't listed |
 | A reopening dated back | It lists from its date, and no further back than the horizon |
 | The ordinary cursor | A reply that arrives at a peer during the reading is listed once, by the ordinary cursor |
 | The peer's work | Serving a dated list from a long one, counted in steps (ADR 0052) |
