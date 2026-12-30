@@ -1148,6 +1148,8 @@ impl Db {
             )?;
         }
         tx.commit()?;
+        #[cfg(feature = "sim")]
+        self.note_stored(&id, obj);
         Ok((Received::Stored { woke: 0 }, freed))
     }
 

@@ -1,6 +1,6 @@
 //! What a node holds and shows at a day's end, read through the node's
 //! own answers and its list of live records, and the register of every
-//! record seen (`records.jsonl`).
+//! record a node of the run stored (`records.jsonl`).
 //!
 //! **Agreement is judged between nodes that hold the same relevant
 //! evidence** (the plan's aim 2). So a node's line carries, for each
@@ -20,13 +20,16 @@
 //! of it, changed since its last line: the judge carries a thread
 //! forward from the last line it has.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use iroh::EndpointId;
-use osp_node::Node;
+use osp_node::{Node, StoredRecords};
 use osp_proto::{
-    ObjectId, Payload,
+    ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, thread_id},
     placement::Authority,
     rpc::{ClientRequest, ClientResponse, PostState},
@@ -77,21 +80,45 @@ pub struct Rec {
     pub bytes: u32,
 }
 
-/// Every record seen, by ID, and the post each thread starts from.
+/// Every record a node of the run stored, by ID, and the post each
+/// thread starts from.
+///
+/// A record is entered as a line first names it, read from the node that
+/// holds it ([`Register::of`]), or else from what the nodes hand over as
+/// they store it ([`Register::stored`], entered with every
+/// [`Register::flush`]). Without the second a record that came and went
+/// between two day's ends was never entered: a receipt that gave its
+/// place to one with a lower ID, on every node that had it. A credited
+/// day may rest on that receipt alone, and the judge of credited work
+/// (`credited`) then has nothing to say what stood behind it.
 pub struct Register {
     out: Lines,
     by_id: HashMap<ObjectId, Rec>,
     /// A thread's name to its post.
     posts: HashMap<String, ObjectId>,
+    stored: Arc<StoredRecords>,
 }
 
 impl Register {
     pub fn create(path: &std::path::Path) -> Result<Self> {
+        Self::fed_by(path, Arc::default())
+    }
+
+    /// The same, for nodes that were given `stored` before the register
+    /// was made (`SimSettings::stored_records`).
+    pub fn fed_by(path: &std::path::Path, stored: Arc<StoredRecords>) -> Result<Self> {
         Ok(Self {
             out: Lines::create(path)?,
             by_id: HashMap::new(),
             posts: HashMap::new(),
+            stored,
         })
+    }
+
+    /// Where the run's nodes hand over each record they store: the
+    /// `SimSettings::stored_records` of every one of them.
+    pub fn stored(&self) -> Arc<StoredRecords> {
+        self.stored.clone()
     }
 
     /// A register that begins with what `records.jsonl` at `from` holds,
@@ -121,7 +148,12 @@ impl Register {
         self.by_id.get(id)
     }
 
+    /// Enters what the nodes stored since the last call and isn't here
+    /// yet, and writes everything out.
     pub fn flush(&mut self) -> Result<()> {
+        for obj in self.stored.take() {
+            self.enter(&obj.id(), &obj)?;
+        }
         self.out.flush()
     }
 
@@ -132,8 +164,17 @@ impl Register {
             let Some(obj) = node.community_record(id)? else {
                 return Ok(None);
             };
+            self.enter(id, &obj)?;
+        }
+        Ok(self.by_id.get(id))
+    }
+
+    /// Writes the community record `obj` to the register, if it's new
+    /// there.
+    fn enter(&mut self, id: &ObjectId, obj: &SignedObject) -> Result<()> {
+        if !self.by_id.contains_key(id) {
             let Ok(Payload::Community(record)) = obj.stored_payload() else {
-                return Ok(None);
+                return Ok(());
             };
             let mut rec = Rec {
                 n: self.by_id.len() as u32,
@@ -194,7 +235,7 @@ impl Register {
             self.note_thread(&rec);
             self.by_id.insert(*id, rec);
         }
-        Ok(self.by_id.get(id))
+        Ok(())
     }
 
     /// The post whose thread `rec` belongs to, if the register can tell:

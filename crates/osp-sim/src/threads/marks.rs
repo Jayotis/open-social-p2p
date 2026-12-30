@@ -83,9 +83,9 @@ pub enum Verdict {
     Missed,
     /// Nothing in the run for the mark to judge.
     NotJudged,
-    /// Nothing judged failed, and part of what the mark is about couldn't
-    /// be established either way: not met. Only a mark that says so
-    /// gives it ([`Mark::met_only_if_whole`]).
+    /// Nothing judged failed, and part of what the mark is about, or all
+    /// of it, couldn't be established either way: not met. Only a mark
+    /// that says so gives it ([`Mark::met_only_if_whole`]).
     Inconclusive,
 }
 
@@ -131,10 +131,12 @@ pub struct Judged {
 
 impl Mark {
     /// For a mark that is met only when everything it is about was
-    /// established: met with something left inconclusive is
-    /// inconclusive.
+    /// established: with no failure and anything left inconclusive it is
+    /// inconclusive. So it is when nothing at all was judged: a run with
+    /// only what couldn't be established has something to judge, and
+    /// isn't one with nothing.
     fn met_only_if_whole(mut self) -> Self {
-        if self.verdict == Verdict::Met && self.inconclusive > 0 {
+        if self.verdict != Verdict::Missed && self.inconclusive > 0 {
             self.verdict = Verdict::Inconclusive;
         }
         self
@@ -191,6 +193,32 @@ impl Tally {
             examples: self.examples,
             note: note.into(),
         }
+    }
+}
+
+/// Credited work, tallied once each credited day was followed to its
+/// evidence. Judged: each verified day, each wrongly credited day and
+/// each row compared. Failed: the wrongly credited days, and each row or
+/// source a log never credited. Inconclusive: what couldn't be
+/// established either way.
+fn credit_tally(credited: &credited::Verified) -> Tally {
+    Tally {
+        judged: credited.verified_days + credited.wrong.len() as u64 + credited.table_rows,
+        failed: (credited.wrong.len() + credited.unlogged.len()) as u64,
+        inconclusive: credited.unverified_days
+            + credited.before_log
+            + credited.rows_before_log
+            + (credited.disagreements.len()
+                + credited.absent.len()
+                + credited.tables_unread
+                + credited.homes_absent) as u64,
+        examples: credited
+            .wrong
+            .iter()
+            .map(|wrong| wrong.says.clone())
+            .chain(credited.unlogged.iter().cloned())
+            .take(EXAMPLES)
+            .collect(),
     }
 }
 
@@ -625,6 +653,12 @@ struct Events {
     /// nodes (the honest records they pass on).
     flood_work: Tally,
     work_from_mallory: u64,
+    /// Records some node's log says it stored that the register hasn't,
+    /// by ID. The nodes hand every record they store to the register
+    /// (`SimSettings::stored_records`), so none in a run made since
+    /// 2026-12-30. In one from before: what no node still had at a day's
+    /// end.
+    unregistered: HashSet<String>,
 }
 
 /// The reason a record wasn't stored, as the node's log names it.
@@ -690,7 +724,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         let mut became = |what: &str| *table.entry(what.to_string()).or_insert(0) += 1;
         // Asked for and not yet come; come and waiting for what it names.
         // Each record asked for: when, and of which node.
-        let mut asked: HashMap<String, (i64, Option<usize>)> = HashMap::new();
+        let mut asked: BTreeMap<String, (i64, Option<usize>)> = BTreeMap::new();
         let mut waiting: HashMap<String, i64> = HashMap::new();
         let file = File::open(&path).with_context(|| path.display().to_string())?;
         for line in BufReader::new(file).lines() {
@@ -702,7 +736,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 StandingEvent::Started { .. } => {
                     // A restart cut the round: what it asked for is asked
                     // for again by the next.
-                    for (id, _) in asked.drain() {
+                    for (id, _) in std::mem::take(&mut asked) {
                         if is_reply(&id, None) == Some(true) {
                             became("asked, and the node restarted");
                         }
@@ -759,6 +793,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         (CameAs::Stored { .. }, _) => {
                             if let Some(n) = n {
                                 arrived.entry(n).or_insert(at_ms);
+                            } else {
+                                ev.unregistered.insert(id.clone());
                             }
                             if reply {
                                 became("taken");
@@ -810,8 +846,12 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     let n = run.rec_n.get(&id).copied();
                     match why_not(&came_as) {
                         None => {
-                            if let (Some(n), CameAs::Stored { .. }) = (n, &came_as) {
-                                arrived.entry(n).or_insert(at_ms);
+                            if let CameAs::Stored { .. } = &came_as {
+                                if let Some(n) = n {
+                                    arrived.entry(n).or_insert(at_ms);
+                                } else {
+                                    ev.unregistered.insert(id.clone());
+                                }
                             }
                             if let Some(since) = since {
                                 // Stored in the end isn't stored in
@@ -977,7 +1017,12 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 _ => {}
             }
         }
-        for (id, at) in waiting {
+        // The longest waiting first, so a run's report names the same
+        // examples each time it is judged.
+        let mut waiting: Vec<(i64, String)> =
+            waiting.into_iter().map(|(id, at)| (at, id)).collect();
+        waiting.sort_unstable();
+        for (at, id) in waiting {
             // Let go from waiting, for room or with what it waited for:
             // the node's rows of what left say so, and why.
             let let_go = gone.waited[x]
@@ -3121,30 +3166,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         copy: run.meta.copy.is_some(),
         before: before.as_deref(),
     })?;
-    // Judged: each verified day, each wrongly credited day and each row
-    // compared. Failed: the wrongly credited days, and each row or source
-    // a log never credited. Inconclusive: what couldn't be established
-    // either way.
-    let mut credit = Tally {
-        judged: credited.verified_days + credited.wrong.len() as u64 + credited.table_rows,
-        failed: (credited.wrong.len() + credited.unlogged.len()) as u64,
-        inconclusive: credited.unverified_days
-            + credited.before_log
-            + credited.rows_before_log
-            + (credited.disagreements.len()
-                + credited.absent.len()
-                + credited.tables_unread
-                + credited.homes_absent) as u64,
-        ..Tally::default()
-    };
-    credit.examples.extend(
-        credited
-            .wrong
-            .iter()
-            .map(|wrong| wrong.says.clone())
-            .chain(credited.unlogged.iter().cloned())
-            .take(EXAMPLES),
-    );
+    let credit = credit_tally(&credited);
     // World C: nobody vouches for one of the flood's identities, and
     // none of them vouches.
     let mut earned = std::mem::take(&mut ev.flood_work);
@@ -3693,6 +3715,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("register_work".into(), read.work.len() as u64);
     count("register_not_work".into(), read.not_work.len() as u64);
     count("register_unestablished".into(), read.unestablished);
+    count("register_missing".into(), ev.unregistered.len() as u64);
     count("horizon_on".into(), days_horizon.0);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
@@ -4288,12 +4311,18 @@ impl Report<'_> {
             writeln!(o)?;
             writeln!(
                 o,
-                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, a delete of one of those, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records.",
+                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, a delete of one of those, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records{}",
                 c.served_established,
                 c.served_ruled_out,
                 c.served_unestablished,
                 c.served_unknown,
                 run.recs.len(),
+                match self.ev.unregistered.len() {
+                    0 => ", among them every record a node's log says it stored.".to_string(),
+                    n => format!(
+                        ". Missing from it, though a node's log says it was stored: {n}. A run made before 2026-12-30 registered only what some node still held at a day's end."
+                    ),
+                }
             )?;
             writeln!(o)?;
             if c.unverified_days + c.before_log > 0 {
@@ -4377,7 +4406,12 @@ impl Report<'_> {
             writeln!(o)?;
             writeln!(
                 o,
-                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer; and what stands behind a record that was on no node at any day's end, which the register never saw. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds."
+                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer{}. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds.",
+                if self.ev.unregistered.is_empty() {
+                    ""
+                } else {
+                    "; and what stands behind a record the register never saw"
+                }
             )?;
             writeln!(o)?;
         }
@@ -4784,5 +4818,59 @@ mod tests {
         assert_eq!(spread.share, [0.75, 1.0, 0.0]);
         assert_eq!(spread.judged_all, [2, 1, 0]);
         assert_eq!(spread.share_all, [0.375, 0.5, 0.0]);
+    }
+
+    /// Credited work is met only when everything it is about was
+    /// established. A run whose every credited day is unverified has
+    /// something to judge and nothing established: inconclusive, where a
+    /// run with no credited day at all isn't judged.
+    #[test]
+    fn credited_work_with_nothing_established_is_inconclusive() {
+        let verdict = |credited: credited::Verified| {
+            credit_tally(&credited)
+                .mark("credited_work_verified", 4, Sort::Integrity, "", "")
+                .met_only_if_whole()
+                .verdict
+        };
+        let none = credited::Verified::default;
+        assert_eq!(verdict(none()), Verdict::NotJudged);
+        // Three days, all verified, and their rows compared.
+        let whole = || credited::Verified {
+            credits: 5,
+            allowed_days: 3,
+            verified_days: 3,
+            table_rows: 3,
+            ..none()
+        };
+        assert_eq!(verdict(whole()), Verdict::Met);
+        // One of them unverified.
+        let part = || credited::Verified {
+            verified_days: 2,
+            unverified_days: 1,
+            ..whole()
+        };
+        assert_eq!(verdict(part()), Verdict::Inconclusive);
+        // All of them, and no node's table there to compare.
+        let nothing = || credited::Verified {
+            verified_days: 0,
+            unverified_days: 3,
+            table_rows: 0,
+            homes_absent: 3,
+            ..whole()
+        };
+        assert_eq!(credit_tally(&nothing()).judged, 0);
+        assert_eq!(verdict(nothing()), Verdict::Inconclusive);
+        // A wrongly credited day fails it, whatever else isn't known.
+        let wrong = credited::Wrong {
+            cause: crate::standing::judge::Cause::NoMember,
+            says: "Kim credited Bob a day for a declaration".into(),
+        };
+        assert_eq!(
+            verdict(credited::Verified {
+                wrong: vec![wrong],
+                ..nothing()
+            }),
+            Verdict::Missed
+        );
     }
 }

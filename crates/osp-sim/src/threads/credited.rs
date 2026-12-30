@@ -32,6 +32,14 @@
 //! harness didn't have written. Such a day isn't called wrong and isn't
 //! called verified.
 //!
+//! **The register holds every record a node stored,** those that were
+//! gone again within the hour included (`SimSettings::stored_records`).
+//! Until 2026-12-30 it held what some node still had at a day's end, and
+//! a day that rested on a receipt which gave its place to a lower ID was
+//! unverified for that alone (`tests/threads_short_lived.rs`). A run made
+//! before that keeps those days unverified: nothing it left behind says
+//! what the receipt was.
+//!
 //! **A copy's first day.** A copy's own logs begin as it starts, after
 //! the last round its world ran before it was kept, which is on the
 //! copy's first UTC day. With its world's folder (`Described::before`)

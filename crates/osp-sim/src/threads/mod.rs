@@ -14,9 +14,11 @@
 //!   it was in the community when it joined, and when;
 //! - `harness.jsonl`: what each owner did and when (`Did`), with what
 //!   couldn't be done and why;
-//! - `records.jsonl`: every community record some node held at a day's
-//!   end or the harness saw signed, once: its kind, author, date and what
-//!   it names (`seen::Rec`). The other files name records by ID;
+//! - `records.jsonl`: every community record a node of the run stored,
+//!   once, those that were gone again by the day's end included: its
+//!   kind, author, date and what it names (`seen::Rec`). The other files
+//!   name records by ID. A run made before 2026-12-30 has in it only
+//!   what some node still held at a day's end;
 //! - `nodes/<name>/events.jsonl`: the node's event log
 //!   (`osp_node::community::Logged`), taken each hour and at shutdown:
 //!   what it asked peers for and passed by, what came and what became of

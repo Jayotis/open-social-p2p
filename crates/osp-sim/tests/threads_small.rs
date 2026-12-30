@@ -269,6 +269,9 @@ async fn a_small_world() {
     assert_eq!(n("credit_tables_unread"), 0);
     assert!(judged.report.contains("## Credited work, verified"));
 
+    // The register is whole: whatever a node's log says it stored is in
+    // it.
+    assert_eq!(n("register_missing"), 0);
     // Each credited day has one of three verdicts, and none is wrong.
     assert_eq!(n("credited_days_wrong"), 0);
     assert!(n("credited_days_verified") > 0);
@@ -281,8 +284,8 @@ async fn a_small_world() {
 
     // Each mark's verdict. Credited work is met only when every credited
     // day is verified and every table compared: a day that rests only on
-    // a record that was on no node at a day's end, which the register
-    // never saw, is unverified, and the mark then inconclusive.
+    // what neither the register nor the harness's files name (a post's
+    // thumbnail) is unverified, and the mark then inconclusive.
     let honest = verdicts(&judged);
     let mut expected: BTreeMap<String, Verdict> =
         VERDICTS.iter().map(|(k, v)| (k.to_string(), *v)).collect();
@@ -420,6 +423,46 @@ async fn a_small_world() {
         n("deletes_reached_by_tombstone") + 1
     );
 
+    // A receipt that Kim's node says it stored and the register hasn't:
+    // one is missing from it, and the report says so.
+    let _ = std::fs::remove_dir_all(&files);
+    copy_files(&world, &files);
+    change_lines(&files, "nodes/film-kim/events.jsonl", |events| {
+        let stored = events
+            .iter_mut()
+            .filter_map(|e| e.pointer_mut("/event/Came"))
+            .find(|came| came["kind"] == "receipt" && came["came_as"].get("Stored").is_some());
+        stored.is_some_and(|came| {
+            came["id"] = json!("ff".repeat(32));
+            true
+        })
+    });
+    let missing = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(count(&missing, "register_missing"), 1);
+    assert!(
+        missing
+            .report
+            .contains("Missing from it, though a node's log says it was stored: 1.")
+    );
+
+    // The same files judged twice give the same report, down to what a
+    // mark names as examples: by Kim's log none of the replies the node
+    // asked for came, more of them than a mark names.
+    let _ = std::fs::remove_dir_all(&files);
+    copy_files(&world, &files);
+    change_lines(&files, "nodes/film-kim/events.jsonl", |events| {
+        events.retain(|e| {
+            e.pointer("/event/Came/kind")
+                .is_none_or(|kind| kind != "reply")
+        });
+        true
+    });
+    let once = marks::judge(&files, Options::default()).unwrap();
+    let taken = once.mark("offered_is_taken").unwrap();
+    assert!(taken.failed > taken.examples.len() as u64, "{taken:?}");
+    let twice = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(once.report, twice.report);
+
     // A visitor's identity in a subscriber's home is found.
     let lee = nodes(&world)
         .into_iter()
@@ -542,6 +585,7 @@ async fn a_small_world() {
         "her delete, carried by a newcomer's node, and the day's own"
     );
     assert_integrity(&judged, &[]);
+    assert_eq!(n("register_missing"), 0);
     seen.extend(missed_or_met(&judged));
     // The copy took over what the world's owners took back, deleted and
     // resigned before its day, and counts none of those replies as one
@@ -632,6 +676,8 @@ async fn a_small_world() {
         "the room of every subscriber there at the day's start was set"
     );
     assert!(n("gone_rows") > 0, "something was let go for room");
+    // What went for room is in the register with the rest.
+    assert_eq!(n("register_missing"), 0);
     // The room stays as set to the end, through the day's restart.
     let squeezed = std::fs::read_dir(little.join("nodes"))
         .unwrap()

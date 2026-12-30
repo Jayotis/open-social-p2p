@@ -107,6 +107,10 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     // Some of it is held on subscribers' nodes, and the judge saw it
     // there.
     assert!(n("flood_held_most") > 0);
+    // Every record a node stored is in the register, Mallory's nodes'
+    // among them, and those that came and went between two looks at what
+    // the nodes hold.
+    assert_eq!(n("register_missing"), 0);
     // The marks that read the flood were reached.
     for key in [
         "pulls_bounded",
@@ -322,6 +326,7 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     for key in ["pulls_bounded", "flood_day_limit", "flood_earns_nothing"] {
         assert_eq!(control.mark(key).unwrap().verdict, Verdict::NotJudged);
     }
+    assert_eq!(c("register_missing"), 0);
     // The file's mark is measured in the control as it is with them.
     assert!(control.mark("delivery_file").unwrap().judged > 0);
     assert_eq!(
@@ -377,6 +382,7 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
         missed(&judged, Sort::Integrity),
         missed(&judged, Sort::Delivery)
     );
+    assert_eq!(n("register_missing"), 0);
     assert!(n("flood_held_most") > 0);
     assert!(
         n("gone_newcomers_replies") > 0,

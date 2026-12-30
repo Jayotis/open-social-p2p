@@ -109,6 +109,8 @@ async fn talk_laid_over_the_growth_world_is_written_and_judged() {
         "every reply made is a record the harness saw"
     );
     assert_eq!(n(&judged, "did_noted"), 0);
+    // The register has every record the other world's nodes stored.
+    assert_eq!(n(&judged, "register_missing"), 0);
     no_integrity_miss(&judged);
     // Credited work is followed to its evidence here too, and the tables
     // are read from the homes stage 4.6's world keeps a folder up.
@@ -171,6 +173,7 @@ async fn talk_laid_over_the_growth_world_is_written_and_judged() {
         n(&judged, "records_fixture_note") > growth::FOUNDING_MEMBERS as u64,
         "the members' notes and Alice's files' are in the register"
     );
+    assert_eq!(n(&judged, "register_missing"), 0);
     no_integrity_miss(&judged);
     // The members' notes are counted apart from Alice's files'
     // announcements, each in its own row, and the notes by how many

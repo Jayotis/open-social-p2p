@@ -39,7 +39,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
-use osp_node::{Node, SimSettings, community::Received, simnet::SimNet};
+use osp_node::{Node, SimSettings, StoredRecords, community::Received, simnet::SimNet};
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityId, FixtureFounding},
@@ -314,6 +314,7 @@ impl World {
             sim: SimSettings {
                 community_disk_floor: 0,
                 record_standing_events: true,
+                stored_records: Some(register.stored()),
                 own_community_rounds: false,
                 ..SimSettings::default()
             },
@@ -2744,6 +2745,10 @@ pub struct OverSettings {
     /// How many of the other world's nodes its founding record names,
     /// Alice the first.
     pub founding: usize,
+    /// Where the other world's nodes hand over each record they store,
+    /// from their start (`SimSettings::stored_records`): for this one's
+    /// register.
+    pub stored: Arc<StoredRecords>,
 }
 
 /// Text posts placed a day, in world D's run with talk for its replies
@@ -2808,7 +2813,7 @@ impl Over {
             keep_days: Vec::new(),
             hostile: None,
         };
-        let register = Register::create(&s.dir.join("records.jsonl"))?;
+        let register = Register::fed_by(&s.dir.join("records.jsonl"), s.stored.clone())?;
         let mut w = World::new(&settings, &s.dir, t0, register)?;
         w.state.communities.push(Com {
             name: name.into(),
@@ -2983,6 +2988,7 @@ impl Over {
         Ok(Ending {
             dir: self.w.dir.clone(),
             meta: self.meta,
+            register: self.w.register,
             logs: self
                 .w
                 .nodes
@@ -2998,6 +3004,8 @@ impl Over {
 pub struct Ending {
     dir: PathBuf,
     meta: Meta,
+    /// Takes what a node stored between the last hour and its stop.
+    register: Register,
     logs: Vec<(String, Lines)>,
 }
 
@@ -3013,7 +3021,8 @@ impl Ending {
     }
 
     /// The talk's report, written beside its files.
-    pub fn report(self) -> Result<String> {
+    pub fn report(mut self) -> Result<String> {
+        self.register.flush()?;
         write_meta(&self.dir, &self.meta)?;
         drop(self.logs);
         let report = marks::report(&self.dir)?;
