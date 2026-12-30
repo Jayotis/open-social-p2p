@@ -45,7 +45,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     community::Received,
-    db::{community_standing::Refreshed, community_walk::WalkStep, now_ms},
+    db::{
+        community_standing::Refreshed, community_threads::CLOSED, community_walk::WalkStep, now_ms,
+    },
     node::Core,
 };
 
@@ -65,8 +67,13 @@ pub enum CameAs {
     /// Not kept: a voucher nothing here needs.
     Unneeded,
     /// Not held, with nothing wrong with it: a reply past its author's
-    /// day or dated ahead (ADR 0049, 6.0e).
+    /// day or dated ahead (ADR 0049, 6.0e), or a placement without its
+    /// post.
     NotHeld,
+    /// Not held: a reply whose thread was closed at its date (6.3). It's
+    /// in again once a reopening dated no later than it comes. A log from
+    /// before 2026-12-30 has `NotHeld` for it.
+    Closed,
     /// Refused by the checking path, with why.
     Refused(String),
 }
@@ -979,6 +986,7 @@ pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
             essential: *essential,
         },
         Ok(Received::Unneeded) => CameAs::Unneeded,
+        Ok(Received::NotHeld { why }) if *why == CLOSED => CameAs::Closed,
         Ok(Received::NotHeld { .. }) => CameAs::NotHeld,
         Err(e) => CameAs::Refused(format!("{e:#}")),
     }

@@ -18,7 +18,7 @@
 //! (`NOT_JUDGED`), as the plan's marks name it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     fs::File,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -45,6 +45,8 @@ use crate::{
     hosting::{quantile, show},
     standing::{RunDay, check_stream, read_lines},
 };
+
+mod reopened;
 
 /// A reply offered must be held, or its reason logged, within this.
 const TAKEN_WITHIN_MS: i64 = 2 * ROUND_MS;
@@ -493,9 +495,15 @@ impl Run {
     /// Whether `x` is a subscriber of `community` (by ID) who was there
     /// and reachable from `from_ms` to `to_ms`.
     fn there(&self, x: usize, community: &str, from_ms: i64, to_ms: i64) -> bool {
+        self.community.get(community) == Some(&self.nodes[x].community)
+            && self.on(x, from_ms, to_ms)
+    }
+
+    /// Whether `x` is a subscriber who was in its community and reachable
+    /// from `from_ms` to `to_ms`.
+    fn on(&self, x: usize, from_ms: i64, to_ms: i64) -> bool {
         let n = &self.nodes[x];
         n.role != Role::Visitor
-            && self.community.get(community) == Some(&n.community)
             && n.joined_ms <= from_ms
             && self.left.get(&x).is_none_or(|&at| at > to_ms)
             && !self
@@ -631,6 +639,12 @@ impl Run {
 struct Events {
     /// When each node first stored each record, by the record's number.
     arrived: Vec<HashMap<u32, i64>>,
+    /// When it stored one again, each time: it had let it go since.
+    again: Vec<HashMap<u32, Vec<i64>>>,
+    /// When each node first declined each reply because its thread was
+    /// closed at its date. None in a run whose log doesn't tell those
+    /// apart (`Meta::files`).
+    declined: Vec<HashMap<u32, i64>>,
     /// When each node was first offered each record: asked for it, passed
     /// it by, or had it come.
     offered: Vec<HashMap<u32, i64>>,
@@ -654,11 +668,26 @@ struct Events {
     flood_work: Tally,
     work_from_mallory: u64,
     /// Records some node's log says it stored that the register hasn't,
-    /// by ID. The nodes hand every record they store to the register
-    /// (`SimSettings::stored_records`), so none in a run made since
-    /// 2026-12-30. In one from before: what no node still had at a day's
-    /// end.
-    unregistered: HashSet<String>,
+    /// by ID, with the first node to say so and when. The nodes hand every
+    /// record they store to the register (`SimSettings::stored_records`),
+    /// so none in a run made since 2026-12-30. In one from before: what no
+    /// node still had at a day's end.
+    unregistered: BTreeMap<String, (usize, i64)>,
+}
+
+/// Notes that a node stored record `n`: its first time, or again.
+fn note_stored(
+    arrived: &mut HashMap<u32, i64>,
+    again: &mut HashMap<u32, Vec<i64>>,
+    n: u32,
+    at_ms: i64,
+) {
+    match arrived.entry(n) {
+        Entry::Vacant(first) => {
+            first.insert(at_ms);
+        }
+        Entry::Occupied(_) => again.entry(n).or_default().push(at_ms),
+    }
 }
 
 /// The reason a record wasn't stored, as the node's log names it.
@@ -670,6 +699,7 @@ fn why_not(came_as: &CameAs) -> Option<String> {
         CameAs::NoRoom { essential: false } => "no room".into(),
         CameAs::Unneeded => "not needed".into(),
         CameAs::NotHeld => "not held: past its author's day, or dated ahead".into(),
+        CameAs::Closed => "not held: its thread was closed at its date".into(),
         CameAs::Refused(why) => format!("refused: {}", why.split(':').next().unwrap_or(why)),
     })
 }
@@ -693,6 +723,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
     for x in 0..run.nodes.len() {
         let path = run.node_dir(x).join("events.jsonl");
         let mut arrived: HashMap<u32, i64> = HashMap::new();
+        let mut again: HashMap<u32, Vec<i64>> = HashMap::new();
+        let mut declined: HashMap<u32, i64> = HashMap::new();
         let mut offered: HashMap<u32, i64> = HashMap::new();
         let mut reason: HashMap<u32, String> = HashMap::new();
         let mut entombed: HashMap<u32, i64> = HashMap::new();
@@ -700,6 +732,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         if !path.exists() {
             whole.fail(|| format!("{} has no event log", run.name(x)));
             ev.arrived.push(arrived);
+            ev.again.push(again);
+            ev.declined.push(declined);
             ev.offered.push(offered);
             ev.reason.push(reason);
             ev.entombed.push(entombed);
@@ -792,9 +826,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     match (&came_as, why_not(&came_as)) {
                         (CameAs::Stored { .. }, _) => {
                             if let Some(n) = n {
-                                arrived.entry(n).or_insert(at_ms);
+                                note_stored(&mut arrived, &mut again, n, at_ms);
                             } else {
-                                ev.unregistered.insert(id.clone());
+                                ev.unregistered.entry(id.clone()).or_insert((x, at_ms));
                             }
                             if reply {
                                 became("taken");
@@ -817,6 +851,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         (_, Some(why)) => {
                             if let Some(n) = n {
                                 reason.insert(n, why.clone());
+                                if came_as == CameAs::Closed {
+                                    declined.entry(n).or_insert(at_ms);
+                                }
                             }
                             if reply {
                                 became(&why);
@@ -848,9 +885,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         None => {
                             if let CameAs::Stored { .. } = &came_as {
                                 if let Some(n) = n {
-                                    arrived.entry(n).or_insert(at_ms);
+                                    note_stored(&mut arrived, &mut again, n, at_ms);
                                 } else {
-                                    ev.unregistered.insert(id.clone());
+                                    ev.unregistered.entry(id.clone()).or_insert((x, at_ms));
                                 }
                             }
                             if let Some(since) = since {
@@ -893,6 +930,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         Some(why) => {
                             if let Some(n) = n {
                                 reason.insert(n, why.clone());
+                                if came_as == CameAs::Closed {
+                                    declined.entry(n).or_insert(at_ms);
+                                }
                             }
                             if reply {
                                 became(&why);
@@ -1051,6 +1091,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
             }
         }
         ev.arrived.push(arrived);
+        ev.again.push(again);
+        ev.declined.push(declined);
         ev.offered.push(offered);
         ev.reason.push(reason);
         ev.entombed.push(entombed);
@@ -1219,6 +1261,9 @@ struct Gone {
     /// For each node, the receipts that left it, by number, and when
     /// each first did.
     receipts: Vec<HashMap<u32, i64>>,
+    /// A node and a reply it let go because its thread was closed at its
+    /// date, and every time it did.
+    closed: HashMap<(usize, u32), Vec<i64>>,
     /// For each node, the replies it let go with their author's delete
     /// held, where the world's records bear that out: the author had
     /// signed a delete of the reply by then.
@@ -1232,6 +1277,7 @@ fn read_gone(run: &Run) -> Result<Gone> {
         times: vec![HashMap::new(); run.nodes.len()],
         waited: vec![HashMap::new(); run.nodes.len()],
         receipts: vec![HashMap::new(); run.nodes.len()],
+        closed: HashMap::new(),
         taken_back: vec![HashSet::new(); run.nodes.len()],
         rows: Vec::new(),
     };
@@ -1258,6 +1304,9 @@ fn read_gone(run: &Run) -> Result<Gone> {
             {
                 gone.reply[x].insert(n, (row.why, row.at_ms));
                 gone.times[x].entry(n).or_default().push(row.at_ms);
+                if row.why == GoneWhy::Closed {
+                    gone.closed.entry((x, n)).or_default().push(row.at_ms);
+                }
                 if row.taken_back
                     && deleted_by_author
                         .get(&n)
@@ -1429,6 +1478,8 @@ struct Days {
     /// World C: what the nodes held of the flood at each day's end.
     flood_days: Vec<FloodDay>,
     costs: Vec<DayCost>,
+    /// What each subscriber's pulls received each day.
+    received: Vec<reopened::Received>,
     /// Why replies left nodes' live records, counted.
     left_why: BTreeMap<String, u64>,
     /// The first day's end each node said each placement confirmed.
@@ -1592,6 +1643,11 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             cost.round_ms_max = cost.round_ms_max.max(line.round_ms_max);
             cost.pulled(&line.pulled);
             cost.received.add(&line.received);
+            d.received.push(reopened::Received {
+                node: x,
+                day,
+                pulls: line.received,
+            });
             cost.db.push(line.db_bytes as f64);
             cost.home.push(line.home_bytes as f64);
             cost.events_bytes += line.event_bytes;
@@ -3052,6 +3108,24 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let files = files(&run, &ev, &bad_days);
     let words = words(&run);
     let first_vouchers = first_vouchers(&run.nodes, &run.recs, run.end_ms);
+    let reopened = reopened::read(&run, &ev, &gone, &days.received);
+    // The register holds each record a node's log says it stored: what
+    // credited work, and every mark that names a record, are read from.
+    let mut registered = Tally::default();
+    if run.meta.files >= 1 {
+        let known: HashSet<u32> = ev.arrived.iter().flat_map(HashMap::keys).copied().collect();
+        registered.judged = known.len() as u64;
+        for (id, (x, at)) in &ev.unregistered {
+            registered.fail(|| {
+                format!(
+                    "{} stored record {} at {}, and the register hasn't it",
+                    run.name(*x),
+                    Run::short(id),
+                    run.when(*at)
+                )
+            });
+        }
+    }
 
     // What went, by the rows.
     let mut room = Tally::default();
@@ -3325,6 +3399,13 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "Every node's event log is whole: numbered without a gap, each session begun and ended.",
             format!("{} lines couldn't be read.", ev.bad_lines),
+        ),
+        registered.mark(
+            "register_whole",
+            0,
+            Sort::Integrity,
+            "Every record a node's log says it stored is in the run's register.",
+            "Not judged in a run made before the nodes handed over each record as they stored it (2026-12-30): its register has what some node still held at a day's end.",
         ),
         delivery(Class::Reaction).mark(
             "delivery_reaction",
@@ -3796,6 +3877,16 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     ] {
         count(format!("received_{name}"), n);
     }
+    for (name, n) in [
+        ("lists", received.reopened_lists),
+        ("list_bytes", received.reopened_list_bytes),
+        ("listed", received.reopened_listed),
+    ] {
+        count(format!("received_reopened_{name}"), n);
+    }
+    for (name, n) in reopened.counts() {
+        count(name, n);
+    }
     count("credits_judged".into(), credited.credits);
     count("credited_days_allowed".into(), credited.allowed_days);
     count("credited_days_verified".into(), credited.verified_days);
@@ -3870,6 +3961,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         hours: &hours,
         bad_days: &bad_days,
         flood_days: &flood_days,
+        reopened: &reopened,
         credited: &credited,
     }
     .write()?;
@@ -3927,6 +4019,7 @@ struct Report<'a> {
     hours: &'a Hours,
     bad_days: &'a BTreeSet<i64>,
     flood_days: &'a [FloodDay],
+    reopened: &'a reopened::Reopened,
     credited: &'a credited::Verified,
 }
 
@@ -4738,6 +4831,8 @@ impl Report<'_> {
                 .join(", "),
         )?;
         writeln!(o)?;
+
+        self.reopened.write(run, &mut o)?;
 
         writeln!(o, "## Not judged here")?;
         writeln!(o)?;

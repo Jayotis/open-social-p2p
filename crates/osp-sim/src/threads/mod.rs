@@ -567,10 +567,24 @@ pub enum Did {
     },
 }
 
+/// What a run's files hold has grown since the first run was made. Each
+/// run says which of these it was made with (`Meta::files`), and the judge
+/// doesn't hold an older one to what its files couldn't say.
+///
+/// - 0: before 2026-12-30, or a run that doesn't say.
+/// - 1: every record is registered as a node stores it
+///   (`SimSettings::stored_records`), so the register is to be whole; and
+///   a node's log tells a reply declined because its thread was closed
+///   from the others it doesn't hold (`CameAs::Closed`).
+pub const FILES: u32 = 1;
+
 /// A run, as `meta.json` holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
     pub settings: Settings,
+    /// `FILES`, as it was when the run was made.
+    #[serde(default)]
+    pub files: u32,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// For a copy: the day it starts at, the days it ran and what it

@@ -81,7 +81,7 @@ pub(super) const REOPENING: &str = "thread_reopening";
 /// can check, is passed by with.
 pub(super) const NO_POST: &str = "it came without its post, and nothing this node holds says why";
 /// What a reply dated while its thread was closed isn't held for.
-pub(super) const CLOSED: &str = "its thread was closed at its date";
+pub(crate) const CLOSED: &str = "its thread was closed at its date";
 
 /// The migration for stage 6.3.
 ///

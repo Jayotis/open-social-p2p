@@ -44,7 +44,11 @@ mod discussion;
 mod replies;
 
 use discussion::{DAY, HOUR, Liar, Lie, MINUTE, Page, media, now, pass, sign, start, write};
-use osp_node::{Node, community::Received, simnet::SimNet};
+use osp_node::{
+    GoneWhy, Node,
+    community::{CameAs, Received, StandingEvent},
+    simnet::SimNet,
+};
 use osp_proto::{
     CommunityBody, CommunityId, ObjectId, Payload, SecretKey, SignedObject,
     closing::{ThreadClosure, ThreadReopening},
@@ -231,24 +235,64 @@ async fn a_node_that_hears_of_a_reopening_late_gets_what_it_missed_and_nothing_o
     let left = jo.says(&jimmy, talk, None, "Any left?", now());
     pass(MINUTE);
     let plenty = gail.says(&jimmy, talk, Some(left), "Plenty.", now());
+    kim.take_standing_events();
+    kim.take_discussion_gone().unwrap();
     let read = reads(&kim, community, &[&jimmys, &jimmys]).await;
     assert_eq!(listed(&read[0]), [left, plenty]);
     assert_eq!(listed(&read[1]), []);
     assert!(!kim_holds(left).await && !kim_holds(plenty).await);
     assert_eq!(thread(&kim, community, tomatoes).await.len(), 300);
+    // Her node says why, for the simulator's judge: Jo's was dated while
+    // the thread was closed, by what it knew, in the list and again as
+    // what Gail's is under. Gail's waited for it, and went with it.
+    let declined: Vec<ObjectId> = kim
+        .take_standing_events()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            StandingEvent::Came {
+                id,
+                came_as: CameAs::Closed,
+                ..
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(declined, [left, left]);
+    let went = kim.take_discussion_gone().unwrap();
+    let went: Vec<_> = went
+        .iter()
+        .map(|g| (g.kind.as_str(), g.id.clone(), g.why))
+        .collect();
+    assert_eq!(
+        went,
+        [("waiting", Some(plenty.to_string()), GoneWhy::Waited)]
+    );
 
     // The reopening comes with Alice's lists. Her node has neither reply,
     // and Jimmy's has both. Neither lists one of the 300.
+    let before = kim.take_pull_received();
+    assert_eq!((before.reopened_lists, before.reopened_list_bytes), (0, 0));
     let read = reads(&kim, community, &both).await;
     let since = opened - AHEAD_MS - 1;
     read_once_more(&read[0], since, &[]);
     read_once_more(&read[1], since, &[left, plenty]);
     assert!(kim_holds(left).await && kim_holds(plenty).await);
+    // As the simulator counts it: of the two pages from each peer, one
+    // was read for the reopening, and the two list the two replies.
+    let cost = kim.take_pull_received();
+    assert_eq!((cost.discussion_lists, cost.reopened_lists), (4, 2));
+    assert_eq!(cost.reopened_listed, 2);
+    assert!(
+        (1..cost.discussion_list_bytes).contains(&cost.reopened_list_bytes),
+        "{cost:?}"
+    );
     // That was once.
     for pages in reads(&kim, community, &both).await {
         assert_eq!(pages.len(), 1, "{pages:?}");
         assert!(pages[0].after > 0 && pages[0].listed.is_empty());
     }
+    let cost = kim.take_pull_received();
+    assert_eq!((cost.discussion_lists, cost.reopened_lists), (2, 0));
 
     // A day later the same again. This time Kim's node has Jo's answer
     // before it hears of either. The closure and the reopening come in

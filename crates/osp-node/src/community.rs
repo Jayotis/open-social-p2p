@@ -142,6 +142,15 @@ pub struct PullReceived {
     /// Of those records the replies, and their bytes as signed.
     pub replies: u64,
     pub reply_bytes: u64,
+    /// Of the discussion scope's pages, the ones read once more because a
+    /// thread was reopened (`Pull::read_reopened`), their bytes, and the
+    /// records they listed. In nothing counted before 2026-12-30.
+    #[serde(default)]
+    pub reopened_lists: u64,
+    #[serde(default)]
+    pub reopened_list_bytes: u64,
+    #[serde(default)]
+    pub reopened_listed: u64,
 }
 
 #[cfg(feature = "sim")]
@@ -149,6 +158,9 @@ impl PullReceived {
     pub fn add(&mut self, other: &PullReceived) {
         self.discussion_lists += other.discussion_lists;
         self.discussion_list_bytes += other.discussion_list_bytes;
+        self.reopened_lists += other.reopened_lists;
+        self.reopened_list_bytes += other.reopened_list_bytes;
+        self.reopened_listed += other.reopened_listed;
         self.other_lists += other.other_lists;
         self.other_list_bytes += other.other_list_bytes;
         self.paths += other.paths;
@@ -160,6 +172,16 @@ impl PullReceived {
         self.records += other.records;
         self.replies += other.replies;
         self.reply_bytes += other.reply_bytes;
+    }
+
+    /// A page read once more because a thread was reopened. It's noted
+    /// with the scope's other pages too, as it was asked for (`note`).
+    fn note_reopened(&mut self, answer: &CommunityResponse, bytes: u32) {
+        self.reopened_lists += 1;
+        self.reopened_list_bytes += u64::from(bytes);
+        if let CommunityResponse::Ids { records, .. } = answer {
+            self.reopened_listed += records.len() as u64;
+        }
     }
 
     /// One answer of `bytes` bytes to `req`.
@@ -3263,11 +3285,19 @@ impl Pull<'_> {
                 epoch: again.epoch.clone(),
                 since_ms: Some(since),
             };
+            let (answer, _bytes) = self.ask_and_size(&req).await?;
+            // For `osp-sim`: what the reopening itself cost on the wire.
+            #[cfg(feature = "sim")]
+            self.core
+                .pull_received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .note_reopened(&answer, _bytes);
             let CommunityResponse::Ids {
                 epoch,
                 mut records,
                 more,
-            } = self.ask(&req).await?
+            } = answer
             else {
                 bail!("it answered `ids` with something else");
             };
@@ -4146,16 +4176,21 @@ impl Pull<'_> {
     /// One request, if the subscription hasn't been paused or ended since
     /// the pull began.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
+        Ok(self.ask_and_size(req).await?.0)
+    }
+
+    /// The same, with the answer's size as it came.
+    async fn ask_and_size(&self, req: &CommunityRequest) -> Result<(CommunityResponse, u32)> {
         ensure!(!self.core.interrupted(self.community, self.run)?, STOPPED);
-        let (answer, _bytes) = ask_sized(self.conn, req).await?;
+        let (answer, bytes) = ask_sized(self.conn, req).await?;
         // For `osp-sim`: what the answer cost on the wire.
         #[cfg(feature = "sim")]
         self.core
             .pull_received
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .note(req, &answer, _bytes);
-        Ok(answer)
+            .note(req, &answer, bytes);
+        Ok((answer, bytes))
     }
 }
 
