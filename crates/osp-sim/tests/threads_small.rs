@@ -66,6 +66,12 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("left_for_a_reason", Verdict::Met),
     ("members_not_let_go_for_newcomers", Verdict::NotJudged),
     ("files_not_let_go_for_newcomers", Verdict::NotJudged),
+    // The small hostile world with less room judges it, and shows it its
+    // faults.
+    (
+        "newcomers_not_stored_again_without_room",
+        Verdict::NotJudged,
+    ),
     ("never_behind", Verdict::Met),
     ("says_part_unkept", Verdict::NotJudged),
     ("confirmed_needs_two", Verdict::Met),

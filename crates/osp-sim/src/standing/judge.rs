@@ -886,6 +886,10 @@ fn check(
     Ok(())
 }
 
+/// Who sent a record that isn't stored yet, whether it was asked for, and
+/// the answer it came in, by the receiver's session and request.
+type InHand = (EndpointId, bool, Option<(usize, u64)>);
+
 fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: FixedWorker) {
     let name = &world.nodes[r].name;
     // Pass 1: the facts, as the receiver logged them.
@@ -893,6 +897,10 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     let mut asked: HashMap<(usize, u64), (EndpointId, BTreeSet<String>)> = HashMap::new();
     let mut refused_answers: BTreeSet<(usize, u64)> = BTreeSet::new();
     let mut waiting: HashMap<String, (EndpointId, bool)> = HashMap::new();
+    // What came and wasn't stored for want of room, or of what it lacked
+    // with none to wait in: from whom, whether it was asked for, and in
+    // which answer. It may be looked at again and stored in the same page.
+    let mut in_hand: HashMap<String, InHand> = HashMap::new();
     let mut files: HashMap<(String, String), bool> = HashMap::new();
     let mut evidence: HashMap<String, SignedObject> = HashMap::new();
     let mut history: HashMap<(String, String, i64), History> = HashMap::new();
@@ -957,6 +965,12 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     CameAs::Refused(_) => State::Refused,
                     CameAs::Waiting => {
                         waiting.insert(id.clone(), (*peer, was_asked));
+                        in_hand.remove(&id);
+                        State::Other
+                    }
+                    CameAs::InHand | CameAs::NoRoom { .. } => {
+                        let answer = request.map(|q| (session, q));
+                        in_hand.insert(id.clone(), (*peer, was_asked, answer));
                         State::Other
                     }
                     _ => State::Other,
@@ -1022,6 +1036,60 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     },
                     answer_refused: false,
                     woke: true,
+                    work,
+                    established,
+                });
+            }
+            // Looked at again in the page it came in, and stored: a node
+            // counts it as one stored at once. One that waited in the store
+            // and that a round looked at again isn't in hand, and a node
+            // counts none of those.
+            StandingEvent::Retried {
+                id,
+                community: Some(community),
+                author,
+                from: Some(from),
+                came_as,
+                at_ms,
+                ..
+            } => {
+                let id = id.to_string();
+                let Some((_, was_asked, answer)) =
+                    in_hand.get(&id).filter(|(peer, ..)| peer == from).copied()
+                else {
+                    continue;
+                };
+                match came_as {
+                    CameAs::Stored { .. } => {}
+                    CameAs::Refused(_) => {
+                        refused_answers.extend(answer);
+                        continue;
+                    }
+                    CameAs::Waiting => {
+                        in_hand.remove(&id);
+                        waiting.insert(id, (*from, was_asked));
+                        continue;
+                    }
+                    _ => continue,
+                }
+                let authors = author_of(&id, &[*author], j);
+                let work = !world.not_work.contains(&id);
+                let established = work && world.establishes(&id);
+                item_answer.push(answer);
+                j.items.push(Item {
+                    receiver: r,
+                    community: community.to_string(),
+                    endpoint: *from,
+                    server: world.node_of(from),
+                    day: osp_proto::work::day_of(*at_ms),
+                    at_ms: *at_ms,
+                    authors,
+                    what: id,
+                    file: false,
+                    asked: was_asked,
+                    state: State::Stored,
+                    answer_refused: false,
+                    woke: false,
                     work,
                     established,
                 });
@@ -1936,6 +2004,84 @@ mod tests {
         assert_eq!(j.allowed.len(), 1);
         assert!(j.missed.is_empty(), "{:?}", j.missed);
         assert!(j.disagreements.is_empty(), "{:?}", j.disagreements);
+    }
+
+    /// A reply that had no free room to wait in is kept in hand first and
+    /// stored a moment later (ADR 0049, 6.0d, amended 2026-12-30). The log
+    /// has it as come and in hand, and then as looked at again and stored,
+    /// with no request beside it. It counts as one stored at once does, and
+    /// so does one that found no room and was stored under another. One
+    /// that isn't stored after all doesn't. Nor does one that waited in the
+    /// store and that a round stored: a node counts none that waits.
+    ///
+    /// Not credited, it's a day missed, unless another record of its answer
+    /// was refused.
+    #[test]
+    fn a_reply_that_was_in_hand_counts_from_when_it_is_stored() {
+        let other = ObjectId::of(b"another record");
+        let served = |first: CameAs, then: CameAs, beside: CameAs| {
+            let ask = StandingEvent::Asked {
+                request: 0,
+                community: community(),
+                peer: bob(),
+                ids: vec![post(), other],
+                at_ms: T,
+                asked_as: None,
+            };
+            let beside = StandingEvent::Came {
+                request: Some(0),
+                peer: bob(),
+                id: other,
+                community: Some(community()),
+                kind: Some("reply".into()),
+                author: key(1).public(),
+                came_as: beside,
+                at_ms: T,
+            };
+            let again = StandingEvent::Retried {
+                id: post(),
+                community: Some(community()),
+                kind: Some("reply".into()),
+                author: key(1).public(),
+                from: Some(bob()),
+                arrived_ms: T + 1,
+                came_as: then,
+                at_ms: T + 1,
+            };
+            let mut e = vec![ask, came(Some(0), first), beside, again];
+            e.extend(taken(2, true));
+            e
+        };
+        let day = |first, then| {
+            let mut e = served(first, then, CameAs::Had);
+            e.push(credited(2, true, T + 2));
+            judged("Alice", e)
+        };
+        let stored = || CameAs::Stored { woke: 0 };
+        let no_room = || CameAs::NoRoom { essential: false };
+        for first in [CameAs::InHand, no_room()] {
+            let j = day(first, stored());
+            assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+            assert_eq!(j.allowed.len(), 1);
+            assert!(j.disagreements.is_empty(), "{:?}", j.disagreements);
+        }
+        for then in [no_room(), CameAs::Waiting, CameAs::Refused("bad".into())] {
+            assert_eq!(causes(&day(CameAs::InHand, then)), [Cause::AlreadyHeld]);
+        }
+        let waited = day(CameAs::Waiting, stored());
+        assert_eq!(causes(&waited), [Cause::AlreadyHeld]);
+
+        let lost = |beside| {
+            let j = judged("Alice", served(CameAs::InHand, stored(), beside));
+            assert!(j.wrong.is_empty() && j.allowed.is_empty());
+            j.missed
+                .iter()
+                .map(|m| m.reason.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lost(CameAs::Had), [Reason::Unexplained]);
+        let refused = lost(CameAs::Refused("bad".into()));
+        assert_eq!(refused, [Reason::AnswerHadRefused]);
     }
 
     #[test]
