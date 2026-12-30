@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    Change, CopyOf, DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, ROUNDS_A_DAY,
+    Change, CopyOf, DAY_MS, Did, FILES, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, ROUNDS_A_DAY,
     ROUNDS_AN_HOUR, Role, Settings, Talk,
     hostile::{self, Flood, Mallory},
     marks::{self, BEFORE},
@@ -1996,13 +1996,18 @@ impl World {
             }
             for (close, reopen) in &talk.closings {
                 if *close == day {
-                    at(
-                        rng,
-                        Act::Close {
-                            community,
-                            reopen_day: *reopen,
-                        },
-                    );
+                    let act = Act::Close {
+                        community,
+                        reopen_day: *reopen,
+                    };
+                    // On the first day in its second half: before that
+                    // no thread may stand yet.
+                    if day == 0 {
+                        let half = ROUNDS_A_DAY as usize / 2;
+                        first.push(((half + rng.below(half)) as i64, act));
+                    } else {
+                        at(rng, act);
+                    }
                 }
             }
             // A founder recognizes a Writer the day before, in its
@@ -2285,6 +2290,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut w = World::new(s, &s.dir, t0, register)?;
     let mut meta = Meta {
         settings: s.clone(),
+        files: FILES,
         t0_ms: t0,
         copy: None,
         copy_from: None,
@@ -2401,6 +2407,7 @@ pub async fn run_copy(
     }
     let mut meta = Meta {
         settings: s.clone(),
+        files: FILES,
         t0_ms: t0,
         copy: Some(CopyOf {
             from_day: day,
@@ -2832,6 +2839,7 @@ impl Over {
         });
         let meta = Meta {
             settings,
+            files: FILES,
             t0_ms: t0,
             copy: None,
             copy_from: None,

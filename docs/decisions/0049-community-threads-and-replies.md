@@ -1762,7 +1762,7 @@ With real nodes on the simulated network:
 | The ordinary cursor | A reply that arrives at a peer during the reading is listed once, by the ordinary cursor |
 | The peer's work | Serving a dated list from a long one, counted in steps (ADR 0052) |
 
-In the harness (`osp-sim`): the formal world reports discussion's lists received on the days a thread is reopened beside an ordinary day's.
+In the harness (`osp-sim`): the formal world reports discussion's lists received on the days a thread is reopened beside an ordinary day's. *(Built 2026-12-30, for every world: [as built](#as-built-2026-12-30).)*
 
 #### As built (2026-12-30)
 
@@ -1791,7 +1791,7 @@ The five steps above are what the node does, and the protocol is unchanged. The 
 
 In the store (`community_reopened.rs`): the cursors stay and the date and end are noted; two reopenings are read for together from the earlier date; a page read while a thread was reopened counts for nothing; what a reading or a page read again refuses for room is counted once; whatever starts a list over ends its reading; a list asked for from its start gives the same records as one read whole, on rows made at random; and the peer's work is the same behind 200 older replies and behind 20,000, and for a first page with 2,000 to list and with 20,000.
 
-**Not in this change:** the harness's line. It belongs with the threads judge and harness (#651), and follows once that is in main.
+**In the harness, since (2026-12-30).** The threads judge reports what a node received of discussion's lists on each day a thread was reopened, beside the day after and an ordinary day's, the part that was read once more, and what the reopening let in. [Measured](../testing/p12-threads.md#what-a-reopening-costs-measured-2026-12-30): in world A, from before this amendment, a node received 62 MiB of lists on the day of the last reopening against 1.6 on an ordinary day. In a small pair of runs with the amendment and without it, a node's day with a reopening went from 1,663 KiB to 675, of which 13 were read for the reopening. An event log tells a reply declined because its thread was closed from the others a node doesn't hold, in a simulator's build only.
 
 ## Stated limits
 
