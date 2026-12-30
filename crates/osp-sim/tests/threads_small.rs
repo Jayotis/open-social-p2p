@@ -446,22 +446,45 @@ async fn a_small_world() {
     );
 
     // The same files judged twice give the same report, down to what a
-    // mark names as examples: by Kim's log none of the replies the node
-    // asked for came, more of them than a mark names.
-    let _ = std::fs::remove_dir_all(&files);
-    copy_files(&world, &files);
-    change_lines(&files, "nodes/film-kim/events.jsonl", |events| {
-        events.retain(|e| {
-            e.pointer("/event/Came/kind")
-                .is_none_or(|kind| kind != "reply")
+    // mark names as examples. By Kim's log every reply that came waited,
+    // to the run's end; and then, all of them were asked for at once and
+    // none came. Each time that's more than a mark names.
+    for waited in [true, false] {
+        let _ = std::fs::remove_dir_all(&files);
+        copy_files(&world, &files);
+        change_lines(&files, "nodes/film-kim/events.jsonl", |events| {
+            let is_reply = |e: &Value| {
+                e.pointer("/event/Came/kind")
+                    .is_some_and(|kind| kind == "reply")
+            };
+            if waited {
+                for e in events.iter_mut().filter(|e| is_reply(e)) {
+                    e["event"]["Came"]["came_as"] = json!("Waiting");
+                }
+                let settles = ["Woke", "Retried", "WaitedOut"];
+                events.retain(|e| settles.iter().all(|kind| e["event"].get(kind).is_none()));
+                return true;
+            }
+            let replies: Vec<Value> = events
+                .iter()
+                .filter(|e| is_reply(e))
+                .map(|e| e["event"]["Came"]["id"].clone())
+                .collect();
+            events.retain(|e| !is_reply(e));
+            let asked = events
+                .iter_mut()
+                .find_map(|e| e.pointer_mut("/event/Asked/ids"));
+            asked.is_some_and(|ids| {
+                *ids = replies.into();
+                true
+            })
         });
-        true
-    });
-    let once = marks::judge(&files, Options::default()).unwrap();
-    let taken = once.mark("offered_is_taken").unwrap();
-    assert!(taken.failed > taken.examples.len() as u64, "{taken:?}");
-    let twice = marks::judge(&files, Options::default()).unwrap();
-    assert_eq!(once.report, twice.report);
+        let once = marks::judge(&files, Options::default()).unwrap();
+        let taken = once.mark("offered_is_taken").unwrap();
+        assert!(taken.failed > taken.examples.len() as u64, "{taken:?}");
+        let twice = marks::judge(&files, Options::default()).unwrap();
+        assert_eq!(once.report, twice.report, "waited: {waited}");
+    }
 
     // A visitor's identity in a subscriber's home is found.
     let lee = nodes(&world)
