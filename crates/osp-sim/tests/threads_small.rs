@@ -51,6 +51,7 @@ fn a_small_world_of_threads_counts_what_it_says() {
 /// in two days of seven nodes for it to judge.
 const VERDICTS: &[(&str, Verdict)] = &[
     ("log_whole", Verdict::Met),
+    ("register_whole", Verdict::Met),
     ("delivery_reaction", Verdict::Met),
     ("delivery_newcomer_text", Verdict::NotJudged),
     ("words_need_standing", Verdict::Met),
@@ -115,7 +116,9 @@ async fn a_small_world() {
             replies: 40,
             reactions: 3,
             taken_back_in_1000: 250,
-            closings: vec![(1, None)],
+            // One closed on the first day and opened again on the
+            // second, and one closed on the second for good.
+            closings: vec![(0, Some(1)), (1, None)],
             delete_days: vec![1],
             withdraw_days: vec![1],
             ..Talk::film(days)
@@ -190,7 +193,8 @@ async fn a_small_world() {
         ("did_took_back", 3),
         ("did_signed", 5),
         ("did_sponsored", 1),
-        ("did_closed", 1),
+        ("did_closed", 2),
+        ("did_reopened", 1),
         ("did_withdrew", 1),
         ("did_deleted_post", 1),
         ("did_recognized", 1),
@@ -257,6 +261,29 @@ async fn a_small_world() {
         n("received_replies") >= n("did_replied"),
         "each reply written was fetched by a node at least"
     );
+
+    // A thread was reopened. Every node there heard of it and read its
+    // peers' lists once more from its date, which came to a part of what
+    // the day's lists cost, and named fewer records than one peer's list
+    // holds.
+    assert_eq!((n("reopened"), n("reopened_days")), (1, 1));
+    for what in [
+        "received_reopened_lists",
+        "received_reopened_list_bytes",
+        "reopened_day_list_bytes_a_node",
+        "reopened_again_bytes_most",
+    ] {
+        assert!(n(what) > 0, "{what}");
+    }
+    // No ordinary day stands beside it: on the only other one the nodes
+    // came after midnight. The judge's own tests have some.
+    assert_eq!(n("reopened_ordinary_day_list_bytes_a_node"), 0);
+    assert!(n("received_reopened_lists") >= 6 * 5, "each from each");
+    assert!(n("received_reopened_list_bytes") < n("received_discussion_list_bytes") / 4);
+    assert!(n("reopened_again_listed_most") < n("did_replied") / 2);
+    assert_eq!(n("reopened_lacking"), 0);
+    assert!(judged.report.contains("## After a thread was reopened"));
+    assert!(judged.report.contains("| Film | 1 | 1 |"));
 
     // Credited work was followed to its evidence, and each subscriber's
     // table of credited days read from its home against its log.
@@ -443,6 +470,25 @@ async fn a_small_world() {
         missing
             .report
             .contains("Missing from it, though a node's log says it was stored: 1.")
+    );
+    // A formal run isn't accepted with it: the register's mark is missed.
+    let mark = missing.mark("register_whole").unwrap();
+    assert_eq!((mark.verdict, mark.failed), (Verdict::Missed, 1));
+    assert!(mark.examples[0].contains("Film-Kim stored record ffffffff"));
+    // A run made before the nodes handed their records over doesn't say
+    // so in its files. What is missing is counted, and nothing judged.
+    let mut meta: Value =
+        serde_json::from_slice(&std::fs::read(files.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(
+        meta.as_object_mut().unwrap().remove("files"),
+        Some(json!(1))
+    );
+    std::fs::write(files.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let older = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(count(&older, "register_missing"), 1);
+    assert_eq!(
+        older.mark("register_whole").unwrap().verdict,
+        Verdict::NotJudged
     );
 
     // The same files judged twice give the same report, down to what a
@@ -1634,10 +1680,12 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             }),
         ),
         (
+            // The record it came as is one nobody registered.
             "a reply asked for that never came",
             &[
                 "offered_is_taken",
                 "delivery_member_reply",
+                "register_whole",
                 "?credited_work_verified",
             ],
             Box::new(|dir| {
