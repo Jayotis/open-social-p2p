@@ -541,7 +541,8 @@ pub(super) fn check(
 
 /// Keeps what the node decided of the stored reply `r`, whose record is
 /// `bytes` long. A member's reply brings the newcomers' replies above it
-/// into the members' part with it (6.0d).
+/// into the members' part with it (6.0d), unless its author took it back
+/// before it came.
 pub(super) fn stored(
     tx: &Transaction,
     r: &ReplyFacts,
@@ -575,7 +576,7 @@ pub(super) fn stored(
         opened,
         own,
     ])?;
-    if let (Part::Members, Some(parent)) = (part, &r.parent) {
+    if let (Part::Members, Some(_), Some(parent)) = (part, text, &r.parent) {
         community_discussion::bring_up(tx, parent)?;
     }
     // Hers never goes, so what it answers doesn't either.
@@ -612,13 +613,21 @@ pub(super) fn drop_unnamed_evidence(tx: &Transaction, community: &str, now: i64)
 }
 
 /// Its author took the reply `id` back: the text and the salt go, and the
-/// record stays (6.0b).
+/// record stays (6.0b). A member's keeps no newcomer's reply above it with
+/// the members' any more (6.0d).
 pub(super) fn take_back(tx: &Connection, id: &ObjectId, author: &str) -> Result<()> {
-    tx.prepare_cached(
-        "UPDATE community_replies SET salt = NULL, text = NULL, text_bytes = 0
-         WHERE id = ?1 AND author = ?2",
-    )?
-    .execute(params![id.to_string(), author])?;
+    let above: Option<(bool, Option<String>)> = tx
+        .prepare_cached(
+            "UPDATE community_replies SET salt = NULL, text = NULL, text_bytes = 0
+             WHERE id = ?1 AND author = ?2 RETURNING standing = 'member', parent",
+        )?
+        .query_row(params![id.to_string(), author], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((true, Some(parent))) = above {
+        community_discussion::bring_down(tx, &parent)?;
+    }
     Ok(())
 }
 

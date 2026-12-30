@@ -10,8 +10,9 @@
 //! **Two parts.** A reply whose basis showed a recognized member is in the
 //! members' part, and any other in the newcomers', for as long as it's
 //! held. When a member answers a newcomer, the newcomers' replies above
-//! that answer count with the members' from then on: the answer can't be
-//! kept without them.
+//! that answer count with the members' while it's held: the answer can't
+//! be kept without them. When it goes, or its author takes it back, they
+//! are newcomers' again.
 //!
 //! **Who gives way** ([`make_room`]). Discussion and files share what a
 //! community has left after its records, split at half. Room that nothing
@@ -1142,9 +1143,15 @@ fn let_go(tx: &Transaction, community: &str, id: &str, now: i64) -> Result<Gone>
     remove_record(tx, community, id)?;
     #[cfg(feature = "sim")]
     super::discussion_gone::reply(tx, community, id, &part, &author, bytes, taken_back, now)?;
-    // One of the owner's kept the replies above it.
-    if own && let Some(parent) = &parent {
-        keep_no_more(tx, parent)?;
+    if let Some(parent) = &parent {
+        // One of the owner's kept the replies above it.
+        if own {
+            keep_no_more(tx, parent)?;
+        }
+        // And one in the members' part kept them there.
+        if part == "members" {
+            bring_down(tx, parent)?;
+        }
     }
     Ok(Gone {
         bytes,
@@ -1376,20 +1383,70 @@ impl GivesRoom for Discussion<'_> {
 
 /// A member's reply just stored under `parent`: the newcomers' replies
 /// above it, up to the top or to one already in the members' part, count
-/// with the members' from now on (6.0d).
+/// with the members' for as long as it's held (6.0d). A member's that was
+/// taken back is passed on the way: it's in the members' part and keeps
+/// nothing there by itself.
 pub(super) fn bring_up(tx: &Transaction, parent: &ObjectId) -> Result<()> {
     let mut next = Some(parent.to_string());
     while let Some(id) = next.take() {
         next = tx
             .prepare_cached(
                 "UPDATE community_replies SET part = 'members'
-                 WHERE id = ?1 AND part <> 'members' RETURNING parent",
+                 WHERE id = ?1 AND (part <> 'members' OR (standing = 'member' AND salt IS NULL))
+                 RETURNING parent",
             )?
             .query_row(params![id], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
     }
     Ok(())
+}
+
+/// A reply under `parent` that kept it with the members' went, or was
+/// taken back: the newcomers' replies above it count with the newcomers'
+/// again, up to the first that another reply still keeps there (6.0d), or
+/// to a member's own. One of a member's that was taken back is passed on
+/// the way, as in [`bring_up`]. It's called for a member's reply, and for
+/// a newcomer's that was in the members' part.
+pub(super) fn bring_down(tx: &Connection, parent: &str) -> Result<()> {
+    let mut next = Some(parent.to_owned());
+    while let Some(id) = next.take() {
+        if kept_up(tx, &id)? {
+            break;
+        }
+        next = tx
+            .prepare_cached(
+                "UPDATE community_replies
+                 SET part = CASE standing WHEN 'member' THEN 'members' ELSE 'newcomers' END
+                 WHERE id = ?1 AND part = 'members' AND (standing <> 'member' OR salt IS NULL)
+                 RETURNING parent",
+            )?
+            .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
+    }
+    Ok(())
+}
+
+/// Whether a reply held under `id` keeps it with the members': a
+/// member's, or a newcomer's that is there itself for one under it. A
+/// member's that was taken back only passes on what is under it.
+fn kept_up(tx: &Connection, id: &str) -> Result<bool> {
+    let mut look = vec![id.to_owned()];
+    while let Some(id) = look.pop() {
+        let mut under = tx.prepare_cached(
+            "SELECT id, standing = 'member' AND salt IS NULL FROM community_replies
+             WHERE parent = ?1 AND part = 'members'",
+        )?;
+        let mut rows = under.query(params![id])?;
+        while let Some(row) = rows.next()? {
+            match row.get(1)? {
+                true => look.push(row.get(0)?),
+                false => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// One of the owner's replies was just stored under `parent`: the
@@ -3041,6 +3098,98 @@ pub(in crate::db) mod tests {
         for x in &said[..2] {
             assert!(db.community_stored(&x.0.id()).unwrap(), "the first two");
         }
+        db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// 6.0d, as written: a newcomer's reply above a member's answer
+    /// counts with the members' for as long as that answer is here. Kim
+    /// answers Ned, under what Nora said, and both count with the
+    /// members'. When Kim takes her answer back, or it goes for room,
+    /// they're newcomers' again. They kept a member's place for as long
+    /// as they were held.
+    #[test]
+    fn what_a_members_answer_brought_up_goes_back_with_it() {
+        let t = talk();
+        let (kim, ned, nora) = (&t.w.kim, key(50), key(51));
+        let [kim_s, ned_s, nora_s] = [kim, &ned, &nora].map(|k| declare(k, &t, at(1)));
+        let now = at(9);
+        let noras = say(&nora, &t, None, &nora_s, None, "🌱", at(2));
+        let neds = say(&ned, &t, Some(&noras), &ned_s, None, "🍅", at(3));
+        let answer = say(kim, &t, Some(&neds), &kim_s, founding(), "Lovely", at(4));
+        let fill = || {
+            let (dir, db) = listening(&t);
+            hear_with(&db, &noras, &nora_s, now).unwrap();
+            hear_with(&db, &neds, &ned_s, now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+            hear_with(&db, &answer, &kim_s, now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["members"; 2]);
+            (dir, db)
+        };
+
+        // Kim takes it back: the record stays, with nothing in it.
+        let (_d1, db) = fill();
+        let gone = take_back(kim, &t, &answer, at(5));
+        from_peer(&db, &gone, now).unwrap();
+        assert!(held(&db, &answer.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+        db.discussion_bytes(&t.w.c).unwrap();
+
+        // It goes for room.
+        let (_d2, db) = fill();
+        assert!(give(&db, &t, None, 1, now) > 0);
+        assert!(!held(&db, &answer.0) && held(&db, &neds.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+        db.discussion_bytes(&t.w.c).unwrap();
+
+        // Alice answered Nora too: what Nora wrote stays with the
+        // members', and Ned's under it goes back alone.
+        let alice = &t.w.alice;
+        let alice_s = declare(alice, &t, at(1));
+        let hers = say(
+            alice,
+            &t,
+            Some(&noras),
+            &alice_s,
+            founding(),
+            "Hello",
+            at(4),
+        );
+        let (_d3, db) = fill();
+        hear_with(&db, &hers, &alice_s, now).unwrap();
+        from_peer(&db, &gone, now).unwrap();
+        assert_eq!(
+            [&noras, &neds].map(|s| part(&db, s)),
+            ["members", "newcomers"]
+        );
+
+        // Alice answered under Kim's, which Kim took back: hers keeps the
+        // whole line, whichever came first, until she takes it back too.
+        let under = say(alice, &t, Some(&answer), &alice_s, founding(), "Yes", at(5));
+        let gone = take_back(kim, &t, &answer, at(6));
+        for alice_first in [true, false] {
+            let (_d4, db) = fill();
+            if alice_first {
+                hear_with(&db, &under, &alice_s, now).unwrap();
+            }
+            from_peer(&db, &gone, now).unwrap();
+            if !alice_first {
+                assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+                hear_with(&db, &under, &alice_s, now).unwrap();
+            }
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["members"; 2]);
+            from_peer(&db, &take_back(alice, &t, &under, at(7)), now).unwrap();
+            assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
+            db.discussion_bytes(&t.w.c).unwrap();
+        }
+
+        // Taken back before it came: it brings nobody's with it.
+        let (_d5, db) = listening(&t);
+        hear_with(&db, &noras, &nora_s, now).unwrap();
+        hear_with(&db, &neds, &ned_s, now).unwrap();
+        from_peer(&db, &gone, now).unwrap();
+        hear_with(&db, &answer, &kim_s, now).unwrap();
+        assert!(held(&db, &answer.0));
+        assert_eq!([&noras, &neds].map(|s| part(&db, s)), ["newcomers"; 2]);
         db.discussion_bytes(&t.w.c).unwrap();
     }
 }
