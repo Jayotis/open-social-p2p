@@ -435,6 +435,8 @@ mod tests {
             state,
             answer_refused: false,
             woke: false,
+            work: true,
+            established: true,
         }
     }
 

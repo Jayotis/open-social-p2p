@@ -109,6 +109,18 @@ async fn a_reply_taken_back_is_never_shown_and_a_lists_word_hides_nothing() {
     let listed = hears(&jo, community, &[&bob]).await;
     assert_eq!(listed.tombstones, 1, "{listed:?}");
     assert_eq!(rows(&jo, "community_reply_tombstones"), 1);
+    // The node's log, which a build for the simulator keeps, says the
+    // delete reached it as a tombstone: of Kim's second reply, from
+    // Bob's node. What Mallory's node listed left no such line.
+    let entombed: Vec<_> = jo
+        .take_standing_events()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            osp_node::community::StandingEvent::Entombed { peer, of, .. } => Some((peer, of)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entombed, [(media(&bob).await, regret)]);
     assert!(lines(&jo, community, tomatoes).await.is_empty());
 
     // Alice's node hasn't heard, and gives both replies with their texts

@@ -67,6 +67,8 @@ mod reply_backup;
 mod sent_replies;
 #[cfg(feature = "sim")]
 pub(crate) mod statements;
+#[cfg(feature = "sim")]
+pub(crate) mod stored_records;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
@@ -2546,6 +2548,9 @@ pub struct Db {
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
+    /// `SimSettings::stored_records`.
+    #[cfg(feature = "sim")]
+    stored: std::sync::OnceLock<std::sync::Arc<stored_records::StoredRecords>>,
 }
 
 /// In a test build, every database is checked as it closes: the totals
@@ -2625,6 +2630,8 @@ impl Db {
             fixture_posters: Default::default(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
+            #[cfg(feature = "sim")]
+            stored: Default::default(),
         })
     }
 

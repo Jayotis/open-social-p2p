@@ -456,15 +456,15 @@ Four things differ from the plan as written. The maintainer accepted the first, 
 3. **Credited work is read from the nodes' own logs,** not by stage 5.6's judge, which follows each credited day to its evidence and needs its own world's description. Acceptable for exploration; not for a formal acceptance ([before formal acceptance](#before-formal-acceptance)).
 4. **World C has no copies:** a copy doesn't start Mallory's nodes again.
 
-**The third small world** (`osp-sim/tests/threads_hostile.rs`) is world C at CI's size: seven subscribers' nodes for three test days, two of Mallory's with a tenth of each flood on the second day, and its control, about three and a half minutes. It checks that Mallory's nodes are met and asked, that the flood is counted as the harness made it (1,800 reactions), that the three marks that read it are reached and each notices a fault planted for it (an eleventh page, more than ten of one identity's day, a voucher for one of the flood's identities), that the three marks for every world each notice theirs, that the file's mark is measured with Mallory's nodes and in the control and notices a file that came seven hours late, that what the pulls received was taken, that the control has none of the flood and misses no integrity mark, and that the comparison is made.
+**The third small world** (`osp-sim/tests/threads_hostile.rs`) is world C at CI's size: seven subscribers' nodes for three test days, two of Mallory's with a tenth of each flood on the second day, and its control, about three and a half minutes. It checks that Mallory's nodes are met and asked, that the flood is counted as the harness made it (1,800 reactions), that the three marks that read it are reached and each notices a fault planted for it (an eleventh page, more than ten of one identity's day, a voucher for one of the flood's identities), that the three marks for every world each notice theirs, that the file's mark is measured with Mallory's nodes and in the control and notices a file that came seven hours late, that what the pulls received was taken, that the control has none of the flood and misses no integrity mark, and that the comparison is made. Since 2026-12-29 it also plants a day credited from one of Mallory's nodes, which the flood's mark and the mark for credited work both miss, and runs the world once more for two days with 1 MiB a node and a twentieth of each flood ([world C with less room](#world-c-with-less-room)), about a minute and a half more.
 
 **The second small world** (`osp-sim/tests/threads_over.rs`) is stage 4.6's world at 12 subscribers for two test days, once with talk and once as the control, about a minute and a half. It checks that the layer writes what it says (4 placements a day, words from members and reactions from newcomers, each reply a record; in the control no reply, the same posts placed on the same days at the same sizes, and one note a member, counted apart from stage 4.6's announcements), that both reports are written and no integrity mark is missed, and that stage 4.6's own report and saved figures are still made.
 
 **The small world** (`threads_small.rs`) is one community of seven subscribers' nodes and a visitor's for two test days, then two one-day copies (the founders' nodes off for 4 hours; little room): about a minute and a half on a desktop, on the runners the standing worlds use. It checks the harness, not the node:
 
 - every count against the records: replies written and reply records, placements signed and placement records, what was taken back and delete records;
-- each of the 34 marks' verdicts in the honest world: 25 met and 9 with nothing to judge there (three of them world C's);
-- for each mark, a change made to a copy of the run's files that the mark must notice and no other mark may: 22 changes: 21 with one fault each (a deleted reply's words shown, a reply kept that is dated inside a closure, a placement called confirmed on one receipt, a placement the members' nodes held that nobody witnessed, copies of files let go for a newcomer's reply past the tenth, a file that came seven hours late, a line missing from an event log, a visitor's identity in a subscriber's home, and so on), and one that no mark may notice (receipts that a node's notes say left it before it is first seen calling their placement confirmed);
+- each of the 35 marks' verdicts in the honest world: 26 met and 9 with nothing to judge there (three of them world C's);
+- for each mark, a change made to a copy of the run's files that the mark must notice and no other mark may: 32 changes. 28 plant one fault each (a deleted reply's words shown, a reply kept that is dated inside a closure, a placement called confirmed on one receipt, a placement the members' nodes held that nobody witnessed, copies of files let go for a newcomer's reply past the tenth, a file that came seven hours late, a line missing from an event log, a delete a node passed by and kept no tombstone from, a day credited from an endpoint the node asked nothing of, and so on); two give a mark something to judge that is in order (a delete that reached a node as a tombstone, copies of files let go for a newcomer's reply inside the tenth); and two no mark may notice (receipts that a node's notes say left it before it is first seen calling their placement confirmed, a reply that waited and a round stored). Nine of the changes alter what a node's log says came or what the register says of a reply's basis: a credited day may rest on that very record, so the mark for credited work may miss there too, and is left out of the comparison for those nine. With a home copied beside the files, a day in a node's table that its log never credited is found;
 - the figures reported beside the marks: with room for every record the shares over all the subscribers there are the marks' own; in the little-room copy they are lower; each community's newcomers and first vouchers add up; what the pulls received was taken;
 - that every mark was reached but two no world this small can reach, a newcomer's words (a voucher takes days) and a reply let go outside a closure's dates, and world C's three, which the third small world reaches.
 
@@ -516,6 +516,138 @@ Every other mark is as it was: 26 met, 6 with nothing to judge, 2 missed. The sa
 
 One limit, as counted: a pull of a peer that is switched off stops on a wait too. In the small world's copy with the founders' nodes off that was 20 of 8,890 pulls (0.2%), since a peer that didn't answer isn't asked again for an hour; the small world itself had none in 17,319. A world with many nodes off at once could pass 2% for that reason, and its report gives the day's figures to tell.
 
+#### The report's other findings, corrected (2026-12-29)
+
+The exploratory report listed five more corrections to the judge and the harness, and required credited work to be verified apart from the nodes' word. The maintainer authorized them after the external review (2026-12-29). All are in `osp-sim` but two lines a node logs for the simulator's build; none changes a target, and no saved run's verdict is rewritten.
+
+1. **A pull of a node the harness switched off isn't the machine falling behind.** The 2% is a check on the machine. A pull of a peer that is off, or that left its community, can only wait out its time. Each node's round now names the peers its pulls timed out of (`Pulled::timed_out_of`; nothing a node does is changed), the harness counts those it had off at that round, and the judge leaves them out of both sides of the share. The report gives them in a column of their own. A run from before has none, and its share has both in it, as its report says. The judge's test (`the_machine_kept_up_unless_two_in_a_hundred_pulls_timed_out`) adds the copy's case: a tenth of a day's pulls timed out, all but a few of nodes that were off, keeps the day; the same share of nodes that were on doesn't.
+2. **A delete has reached a node that holds its tombstone.** A node that had let a reply go, and then met the reply's signed delete, keeps a tombstone and not the delete: there is nothing left for it to delete. The judge counted that node as never reached. The node's log (simulator only) now has a line for it (`Entombed`), and the judge takes the delete as arrived there at that moment, and says how many times it was the tombstone. Planted in the small world both ways: the tombstone kept leaves the delete's two marks met, and the same node with no tombstone misses both.
+3. **A node that has every reply back** is no longer judged by the rule the report found wrong: the amendment to ADR 0049 replaces the rule, and the judge's mark is amended with its implementation (its own change). Nothing is added for it here.
+4. **A copy knows what its world took back.** A copy's harness began with no memory of the days before it, so its judge read every reply taken back earlier, and every reply under a post deleted earlier, as one no node holds: 237 in world A's copies. A copy now takes over what its world took back, deleted and resigned before its first day (`before.jsonl`, beside its own log), the judge reads both, and the mean share of nodes holding a reply is counted over the nodes still there. A copy made before this has no such file and is judged as before. Agreement between nodes is judged among the nodes still there as well: the copy that lost a fifth has 12,876 threads judged where the report had 12,906, all in agreement both times.
+5. **The copy that loses nodes takes five of 24.** The plan has a fifth of each community's nodes go; a fifth of 24 is 4.8, and the harness took four, a sixth. It takes the next whole node now (`fifth_of`): five of each community, ten of 48, where the exploratory copy lost eight.
+6. **Credited work is verified apart from the nodes' word** (a new integrity mark, `credited_work_verified`, in every world). [Below](#credited-work-verified).
+7. **World C with less room, and its control,** for the two marks the plan's world C never reached. [Below](#world-c-with-less-room).
+
+##### Credited work, verified
+
+The plan's mark is that no day's work is credited for a record no recognized member's standing is behind. The judge read it from what each node logged as work noted and days credited, which is the node's own account of what it decided. It now follows each credited day to its evidence with stage 5.6's judge of crediting (`standing::judge`), which never asks a node whether work qualifies:
+
+- **The facts are the receiver's:** what it asked for of which endpoint, what came and what became of it, and the signed assignment it kept, whose signature and binding the judge checks again.
+- **The description of the world is the harness's:** its nodes and their endpoints, who signed each record and wrote each file, when each node was there, and what stands behind each record.
+- **One rule is added for this stage:** a day whose every record asked for, lacked and stored from its endpoint is one no member stands behind is wrongly credited ("records no member stands behind"). Stage 5.6's eight causes apply as they are: work not requested, an item already held, the server's own posts, data that failed a check, the wrong identity, an unbound endpoint, a blocked endpoint, a day credited twice. One of Mallory's nodes is in no list of the world's nodes, so a day credited through it names an identity the world doesn't.
+
+A day the rules allow that was never credited is participation, reported with stage 5.6's reasons and never a failure of this mark.
+
+**Corrected after the external review (2026-12-30).** The first version of this judge, of 2026-12-29, gave "the rules allow it" as its only good verdict, and three things it read generously could make a day pass that it hadn't established: a record the register never saw counted as one that can be work; a voucher the register never saw counted as another issuer's, and a reply that named two issuers counted as a member's without either issuer's own standing being looked at, with founding standing read as lasting the run; and a copy's first day, with the tables of a node that had left or had no log, was left out without the mark saying so. Each is closed below. The first readings are kept, and the corrected ones are given beside them.
+
+**What stands behind a record is read from the register by the protocol's own rules** (`osp_proto::standing`: the walk of a voucher's basis and what a basis shows), never from what a node made of the record:
+
+| A record or a file | Established as work when | Never work when |
+| --- | --- | --- |
+| A reply | its own basis shows its author a recognized member at its date: founding standing then (30 days from the founding record's date, and the member's stagger), or vouchers for the author from two issuers, each admitted in its period, valid then, and walked back to founding standing through the register | it has no basis, or its basis shows less with every voucher it names known |
+| A declaration of participation | | always |
+| A delete | what it deletes is established as work | it deletes a reply that is never work, or it is a carried delete signed by another key than its object's |
+| A voucher | its walk finds it valid and its period admits it | |
+| A receipt | its basis shows its signer a member | |
+| A placement, or any other record | its signer, or for a placement the sponsor it names, is a recognized member at its date | |
+| A community's founding record | the harness founded that community | |
+| A file | the harness had it written | |
+| Anything Mallory's nodes held | | always |
+
+Whatever is in neither column is **unestablished**: a reply that names a voucher the register never saw and hasn't two issuers without it, a delete of something the register doesn't know, a voucher whose walk doesn't end in founding standing, a record the register never saw at all. The register takes every record a node stores, [as it stores it](#the-register-takes-each-record-as-its-stored). In a run made before 2026-12-30 it took what was on a node at a day's end, so what it never saw there is a record that came and went within a day.
+
+**Each credited day gets one of three verdicts:**
+
+- **Verified:** the rules allow the day, and something it rests on (asked for of the endpoint, lacked, stored, not the worker's own, not from a blocked endpoint) is established as work.
+- **Wrongly credited:** a rule forbids it. This fails the mark.
+- **Unverified:** no rule forbids it, and everything it rests on is unestablished. It isn't called wrong, and it isn't called verified.
+
+**Every node's tables are compared with its log, both ways** (`community_work_days` and its sources, read from the node's home so that nothing is written beside a saved run's files). A day or a source in a table that no logged credit put there fails the mark. A day or a source the log credited and never removed that the table lacks is a disagreement. Every node of the run is compared: one with no log, a visitor's among them, with an empty table, and one that left its community as any other, since a node keeps the days it credited there until they age out. A home that isn't under the run's folder, or that has a write-ahead log beside its database, is counted and not passed over. Of a node's database only the days and their sources are read: assignments, blocks and what waits are judged from the log.
+
+**A copy is judged from its world's first line.** A copy takes its world's homes as they were kept, and starts a log of its own. The world's last round before the keep is already on the copy's first UTC day, and only the world's log has it. Shown on world A's copies: Gail's node in Film credited Nia a day in that round, and the world's log has the asking, the credit and the answer taken within 3 milliseconds, 87 seconds before the homes were kept; the copy's log has only the same day credited again for a later answer, with no assignment in sight. So the judge reads each node's log as the world's up to where the world was kept (every line before the session its node began after the keep) and then the copy's own. The copy's files name the world's folder (`copy_from` in `meta.json`), and `osp-threads report --copy-of` names it for a copy made before this or moved since. Every credit from the copy's first moment on is judged, its first day included, and every row of its tables is compared. **Without the world's folder** the judge says so: a day credited on the first day that the copy's log alone doesn't allow is unverified, and the rows of that day and earlier are compared with nothing and counted.
+
+**The mark** is met only when nothing is left open. Judged: the verified days, the wrongly credited days and the rows compared. Failed: each wrongly credited day once, and each row or source a log never credited. Inconclusive: the unverified days, the rows and homes not compared, and each disagreement between a log and its table. With no failure and something inconclusive the mark's verdict is **inconclusive**, a fourth verdict that only this mark gives: not met. That holds when nothing at all was established, too: a run whose every credited day is unverified, with no table to compare, is inconclusive. Until 2026-12-30 the judge called such a run one with nothing to judge ("not judged"), which passes over it.
+
+**What it doesn't establish,** as in stage 5.6: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer. The register's walk reads no withdrawal of membership and no restriction: these worlds make none.
+
+**The saved exploratory worlds: the first readings, of 2026-12-29** (their files read and nothing rewritten; kept as they were given, in `marks.json` beside each saved report):
+
+| Saved world | Credits judged | Credited days the rules allow | Wrong | Tables read, and their rows | In a table and never logged | The mark |
+| --- | --- | --- | --- | --- | --- | --- |
+| World A, 45 days | 330,738 | 31,967 | 0 | 54, 24,861 rows | 0 | met |
+| Its copy with the founders off | 12,382, 125 of them on its first day | 959 | 0 | 46, 10,939 | 0 | met |
+| Its copy that lost a fifth | 20,707, 204 on its first day | 1,738 | 0 | 44, 15,989 | 0 | met |
+| Its copy with little room | 46,281, 262 on its first day | 4,314 | 0 | 52, 19,984 | 0 | met |
+| World C | 39,309 | 2,444 | 0 | 20, 2,444 | 0 | met |
+| Its control | 39,844 | 2,563 | 0 | 20, 2,563 | 0 | met |
+
+**The corrected readings, of 2026-12-30** (the same saved files, read again and nothing rewritten or run again; each copy judged from world A's first line; written to a folder of their own):
+
+| Saved world | Credits judged | Verified days | Wrongly credited | Unverified days | Tables compared, and their rows | In a table and never logged | In a log and not in its table | The mark |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| World A, 45 days | 330,738 | 31,647 | 0 | 320 (1.0%) | 54, 24,861 | 0 | 0 | inconclusive |
+| Its copy with the founders off | 12,391 | 961 | 0 | 12 (1.2%) | 46, 10,939 | 0 | 0 | inconclusive |
+| Its copy that lost a fifth | 20,718 | 1,728 | 0 | 23 (1.3%) | 52, 18,519 | 0 | 0 | inconclusive |
+| Its copy with little room | 46,292 | 4,243 | 0 | 87 (2.0%) | 52, 19,984 | 0 | 0 | inconclusive |
+| World C | 39,309 | 2,444 | 0 | 0 | 20, 2,444 | 0 | 0 | met |
+| Its control | 39,844 | 2,559 | 0 | 4 (0.2%) | 20, 2,563 | 0 | 0 | inconclusive |
+
+- **No day is wrongly credited in any of the six,** and no table holds a day or a source its log never credited. Of 44,028 credited days the rules allow, 43,582 are verified and 446 (1.0%) are unverified.
+- **Five of the six are inconclusive, where the first readings said met.** The first readings counted the 446 unverified days among the allowed. Nothing shows one of them wrong, and nothing the judge can read shows it right.
+- **Each unverified day rests only on records the register never saw:** records that came to a node and went again within a day, so that no day's end found them on any node. In the five worlds that have unverified days every such record is a receipt (52,830 arrivals of them in world A). The register itself holds no record left unestablished in any of the six: no reply that names a voucher it lacks, and no voucher whose walk doesn't settle. A formal run closes this by having the harness register each record as a node stores it. *(Built since, [below](#the-register-takes-each-record-as-its-stored); these readings stay as they are.)*
+- **Each copy is judged from world A's first line:** no credit of a copy's first day is left over and no table row is older than its log. The first readings left 125, 204 and 262 credits of the copies' first day unjudged; they are judged now, and the three copies count 14, 13 and 16 more credited days.
+- **The copy that lost a fifth: 52 tables and 18,519 rows, against 44 and 15,989.** The first judge passed over the eight nodes that left their community, taking their tables for dropped. A node that leaves keeps the days it credited until they age out, and these eight hold 2,530 rows, each of which its log credited.
+- **World C** has no unverified day: every record a credited day rests on there was still on a node at a day's end. 2,697 node-days from Mallory's nodes were credited to nobody, as before.
+- **No other mark's verdict or counts changed** in any of the six against the first readings' judging.
+
+**Planted,** in the small world: a day credited from an endpoint its node asked nothing of, a day credited to an identity no assignment named, and a day in a node's table that its log never credited, each missed by this mark alone; a day in the table of the visitor's node, which has no log; a write-ahead log beside a home's database, which leaves the mark inconclusive; and every copy of the run's files without its homes is inconclusive for this mark where it isn't missed. The small world's copies are judged from the world's first line, without the world's folder (which the judge then says), and with it named again. In the hostile small world: a day credited from one of Mallory's nodes, missed by this mark and by the flood's. In the judge's own tests: the three verdicts, each from a run's files; a day resting only on a newcomer's reaction; a day resting only on what the world can't establish, and the same day with an established record beside it; the register read by the protocol's rules, with founding standing that has ended, a voucher never seen, vouchers not yet valid or expired, a voucher by someone with no standing, and standing that reaches founding through another's voucher; the tables compared both ways; a copy's first day with and without its world's log; a delete that comes beside its record; and a world judged a log at a time.
+
+##### The register takes each record as it's stored
+
+A placement keeps four receipts, one a witness, the lowest IDs. So a receipt often comes, is credited as work, and gives its place to another within the hour, and by the day's end no node has it. The harness read its register from what the nodes held at each day's end, and all 446 unverified days above rest on receipts it never saw. **The review asked for the records to be registered as they are stored (2026-12-30), and that is built:**
+
+- **A node of a simulator's build hands the harness each community record it stores,** the first time any node of the world stores it, once its transaction is committed (`SimSettings::stored_records`). A record that is refused, that waits, or whose storing is undone isn't handed over. Only a build with the `sim` feature has the code, and a node does nothing differently with it. Worlds A, C and D, their controls and every copy use it.
+- **The judge says whether the register is whole:** it counts the records a node's log says it stored that the register hasn't (`register_missing` in `marks.json`, and a sentence in the report). In a run made from now on it must be none, and the three small worlds with their copies hold that in CI.
+- **What a day rests on is established as before,** by the record's own basis. A record isn't taken for work because a node stored it.
+
+**The regression, with real nodes** (`osp-sim`'s `threads_short_lived`): after midnight a founding member's receipt comes to Bob's node. It's all Kim's node gets from Bob's that day, and Kim's node credits Bob the day. Then four receipts with lower IDs come to both, and no node holds the first. By a register read at the day's end Bob's day is unverified. By one that took each record as it was stored it's verified, and nothing else in the two judgings differs. On the node's side, `community_stored_records` holds that every record is handed over once, one let go since included, and a refused or waiting one never.
+
+**The saved exploratory worlds keep their readings.** Their nodes' logs say which receipts came, and nothing they left says who signed them. Judged again as the judge is now, the six worlds give every reading and verdict above unchanged, and one new count, the records a node's log says it stored that the register lacks:
+
+| Saved world | Missing from the register | What they are | Receipts it has |
+| --- | --- | --- | --- |
+| World A, 45 days | 3,685 | receipts | 2,145 |
+| Its copy with the founders off | 135 | receipts | 1,064 |
+| Its copy that lost a fifth | 211 | receipts | 1,567 |
+| Its copy with little room | 356 | receipts | 1,663 |
+| World C | 417 | 386 receipts and 31 declarations | 337 |
+| Its control | 466 | receipts | 322 |
+
+A formal run's register will have them.
+
+**A run judged twice gives the same report.** Comparing the two judgings showed that the judge named a different eight examples of one mark each time, among replies that began to wait in the same minute. It takes them in order now. No count and no verdict came from that order.
+
+**What stays unestablished:** a file the harness didn't have written. A post's thumbnail is one, since its author's node makes it, and a day that rested on a thumbnail alone would be unverified. None of the 446 does.
+
+##### World C with less room
+
+The plan's world C never reached the newcomers' tenth: its flood left 13.6 MiB on a node where the tenth was 20, and with 400 MiB a node nothing had to give way. `osp-threads c --little-room` (and `--control` with it) is the same world, seed, talk and flood with **64 MiB a node for the community** (`Settings::world_c_little_room`). From the first world C's own figures:
+
+| | Plan's world C | With less room |
+| --- | --- | --- |
+| A node's room for the community | 400 MiB | 64 MiB |
+| Discussion's half, and the newcomers' tenth of it | 200 and 20 MiB | 32 and 3.2 MiB, about 3,500 of the flood's reactions |
+| The crowd's day (the fourth) lists | 10,000 reactions, 9.0 MiB | the same: nearly three times the tenth |
+| Records and files a node held at the fourth day's end | 61.6 MiB | under the room still |
+| At the fifth day's end, before the last flood | 74.6 MiB | over the room: something gives way |
+| The control, at the fifth day's end | 65.0 MiB | over the room by a megabyte, and by 12 a day later |
+
+So the newcomers pass their tenth in free room on the crowd's day, the room fills the day after, and the last flood (5,000 reactions) comes to nodes that are full. That is where the two marks have something to judge: what goes for a newcomer's reply past the tenth must be a newcomer's reply. The control fills on the same day, so the pair still differs only by Mallory's nodes. Members' own talk stays far inside its half (about 3 MiB of 32), so nothing of the plan's other marks is squeezed by the setting itself. **Not run:** this is a configuration for the formal round and the maintainer's word; no formal simulation was authorized. 
+
+**The hostile small world runs the same kind of world once more at CI's size:** two days, 1 MiB a node, a twentieth of the flood (900 reactions listed, about 0.8 MiB). In one run 552 newcomers' replies went for room, 227 of them past the tenth for another newcomer's reply and 93 for a member's reply inside it; nothing of a member's and no copy of a file went for a newcomer's reply past the tenth, and every integrity and delivery mark was met. It adds about a minute and a half to that test.
+
+**What that check found, and it isn't changed here.** Past the tenth a newcomer's reply takes the place of another newcomer's, as the rule says. The one that went is still listed by the node's peers, so the node fetches it again, and it takes the place of the next. In the run above 148 of the 552 were a reply that had gone before, one of them six times, and Mallory's nodes sent 4,987 records (4.3 MiB) for the 900 they listed. An earlier trial with twice the flood over three days had 23,085 replies go, 14,094 of them again, one 13 times, and 23,463 records sent (20.6 MiB) for 1,800 listed. Members' replies and files were never touched, and every node kept inside its room and its round. So a full node takes in more than the flood, and all of the excess is the node's own asking. **How much more, corrected (2026-12-30):** this said "several times the flood's own size", which set what Mallory's nodes sent to all the nodes together against the flood's size once. Read from the nodes' own logs of a kept run of this check (the same configuration; 5,007 records sent), each node received each flood record 1.05 times on average: 6,530 arrivals for 6,220 pairs of node and record, 310 of them a record the node had received before. Mallory's nodes sent about the flood once to each node they reached. The earlier trial's figures would be about twice the flood a node if spread evenly; its files weren't kept, so that can't be checked. The cost grows with the number of peers that list the flood and with how far the flood exceeds the room. It bears on what a formal run of this world costs, and on whether a newcomer's reply that went past the tenth should be asked for again while the room is as it was: the maintainer approved that aim (2026-12-30), and its design is apart from this change.
+
 **The storage rule the marks follow,** as the maintainer stated it (2026-12-28): newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected.
 
 #### The newcomers' tenth: a mark a node test holds
@@ -527,7 +659,7 @@ A run's files say what left a node and why. They don't say what its newcomers he
 
 #### Before formal acceptance
 
-- **Credited work is verified independently.** The judge reads what each node logged of work noted and days credited, which is the node's own account. The maintainer accepted that for exploration (2026-12-28). Before a formal acceptance, the plan's mark, no day's work credited for a record no member stands behind, is to be established by something that doesn't take the node's word: stage 5.6's judge, which follows each credited day to its evidence, run on these worlds' files where its world's description can be written for them, and a check of its own where it can't.
+- **Credited work is verified independently.** The judge reads what each node logged of work noted and days credited, which is the node's own account. The maintainer accepted that for exploration (2026-12-28). Before a formal acceptance, the plan's mark, no day's work credited for a record no member stands behind, is to be established by something that doesn't take the node's word: stage 5.6's judge, which follows each credited day to its evidence, run on these worlds' files where its world's description can be written for them, and a check of its own where it can't. **Built (2026-12-29), and corrected after the external review (2026-12-30):** the mark `credited_work_verified`, [above](#credited-work-verified). It is judged in every world from now on, and a formal acceptance reads it. It is met only when every credited day is verified and every node's tables are compared; a day that rests only on what the judge can't establish leaves it inconclusive. **The receipts that left the exploratory readings inconclusive are registered from 2026-12-30 on** ([above](#the-register-takes-each-record-as-its-stored)).
 - **The newcomers' tenth** is held on a node by a node test (above).
 
 **Accepted by the maintainer as built (2026-12-28):** Alice as founder in both of world D's runs; Alice alone placing its posts; the control's notes written by members only; test 4's hostile endpoint reused for Mallory's nodes; the correction to a node's database at shutdown; essential bytes reported beside the control's, not marked. Stage 5.6's world copies its homes after stopping its nodes in the same way and hasn't shown the fault: that stays in the backlog.
@@ -868,13 +1000,13 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 **Before the formal round, each needing the maintainer's word:**
 
 1. **The log line and the two judge defects the external reviewer confirmed,** in their own change ([#646](https://github.com/Jayotis/open-social-p2p/pull/646), decided 2026-12-29): the node's event log gets a line when a round looks again at a record that waited, whatever becomes of it; in the judge, a reply a round leaves waiting stays waiting; and the shown-post mark is judged for confirmed placements, with the 72 hours of an unconfirmed one judged by a mark of its own.
-2. **The other corrections to the judge and the harness** in the table: the timeouts of switched-off nodes, a delete on a node that holds only the tombstone, a node that has every reply back, and what a copy knows of its world's earlier days. With them, the copy that loses nodes for good takes five of each community, as the plan has it, where this round's took four. All are in `osp-sim`, none changes a target, and none is made yet.
+2. **The other corrections to the judge and the harness** in the table: the timeouts of switched-off nodes, a delete on a node that holds only the tombstone, a node that has every reply back, and what a copy knows of its world's earlier days. With them, the copy that loses nodes for good takes five of each community, as the plan has it, where this round's took four. All are in `osp-sim`, none changes a target. **Made (2026-12-29),** [above](#the-reports-other-findings-corrected-2026-12-29); the node that has every reply back is left to the amendment's own change.
 3. **The day's two counts** (finding 1), in their own change ([#645](https://github.com/Jayotis/open-social-p2p/pull/645), decided 2026-12-29).
 4. **What an opened thread proves** (finding 6): decided 2026-12-29, and proposed as an amendment to ADR 0049 in [#648](https://github.com/Jayotis/open-social-p2p/pull/648), for review before anything is built.
    - *Withdrawn: the peer says whether its own copy is whole.* This report first recommended it. The maintainer's example ends it: Alice's node holds 48 replies, Bob's has only ever received 17 and never let one go, and Jo's asks Bob's. Bob's node can't establish that it received everything, and a dishonest node could simply claim its list was whole.
    - *Decided:* a node remembers the replies it let go itself, within a bound, and says how many are missing until each is back or its author took it back. A thread older than its horizon is never called whole, whatever a peer's list held, and looking for more stays offered. What a node let go is told apart from earlier history it never held.
    - *Investigated and not proposed:* asking a founder's or moderator's node first.
-5. **Credited work verified independently,** as [already required](#before-formal-acceptance).
+5. **Credited work verified independently,** as [already required](#before-formal-acceptance). **Built (2026-12-29):** [the mark and what it reads](#credited-work-verified).
 
 **For the formal round's size,** on the implementation as it is:
 

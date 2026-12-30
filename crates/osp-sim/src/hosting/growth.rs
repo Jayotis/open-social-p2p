@@ -44,13 +44,14 @@ use std::{
     fmt::Write as _,
     io::Write as _,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
 use iroh::EndpointId;
 use osp_node::{
-    SimSettings,
+    SimSettings, StoredRecords,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
         LackedSeen, Received, Refusals, RoomSplit, SourceTier,
@@ -1207,11 +1208,15 @@ pub async fn run(s: &Settings) -> Result<String> {
     osp_node::community::set_network_wait(s.wait);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
+    // World D's talk registers every record its nodes store, from their
+    // start.
+    let stored = Arc::new(StoredRecords::default());
     let settings = SimSettings {
         community_disk_floor: 0,
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         record_standing_events: s.threads.is_some(),
+        stored_records: s.threads.is_some().then(|| stored.clone()),
         own_community_rounds: false,
         ..s.waits.apply(SimSettings::default())
     };
@@ -1343,6 +1348,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 days: (total_hours + 23) / 24,
                 talk,
                 founding: first_members + 1,
+                stored,
             },
             community,
             "Gardeners",

@@ -161,6 +161,18 @@ pub enum StandingEvent {
         ids: Vec<ObjectId>,
         at_ms: i64,
     },
+    /// A tombstone kept from `delete`, a signed delete `peer` listed of a
+    /// record this node doesn't hold (`of`): passed by as `unheld`, then
+    /// fetched by itself and its signature checked (ADR 0049, 6.0g). The
+    /// delete has reached this node, which holds no record of it. Logged
+    /// by builds with `sim` only, for stage 6.5's harness.
+    Entombed {
+        community: CommunityId,
+        peer: EndpointId,
+        delete: ObjectId,
+        of: ObjectId,
+        at_ms: i64,
+    },
     /// A record in the answer to `request` that it didn't ask for, before
     /// it's filtered out: never checked, stored or counted.
     Unasked {
@@ -829,6 +841,25 @@ impl Core {
                 at_ms: now_ms(),
             });
         }
+    }
+
+    /// Logs a tombstone kept from a signed delete of a record this node
+    /// doesn't hold.
+    #[cfg(feature = "sim")]
+    pub(crate) fn log_entombed(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        delete: ObjectId,
+        of: ObjectId,
+    ) {
+        self.db.standing_log().push(|| StandingEvent::Entombed {
+            community: *community,
+            peer,
+            delete,
+            of,
+            at_ms: now_ms(),
+        });
     }
 
     /// Logs a record in the answer to `request` that wasn't asked for,

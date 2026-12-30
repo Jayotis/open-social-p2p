@@ -10,6 +10,8 @@
 //! request and never answers it; then it's off the network. Each is one
 //! pull. The second fails and no wait ran out. The third and the fourth
 //! fail on a wait: a request's, and the connection's.
+//! A pull that timed out names its peer (`Pulled::timed_out_of`), so a
+//! harness that switched that node off can count the pull apart.
 //!
 //! This file moves the test clock, so it holds one test.
 
@@ -50,22 +52,26 @@ async fn a_pull_that_timed_out_is_counted_apart_from_one_that_failed() {
     // Answered: a pull, and nothing failed.
     let pulled = round().await;
     assert_eq!(counts(&pulled), (1, 0, 0), "answered: {pulled:?}");
+    assert!(pulled.timed_out_of.is_empty());
 
     // Refused at once: it failed, and no wait ran out.
     stand_in.gone(true);
     let pulled = round().await;
     assert_eq!(counts(&pulled), (1, 1, 0), "refused: {pulled:?}");
+    assert!(pulled.timed_out_of.is_empty(), "a refusal names nobody");
     stand_in.gone(false);
 
     // A list asked for and never answered: the request's wait ran out.
     let held = stand_in.hold_next(Kind::Ids);
     let pulled = round().await;
     assert_eq!(counts(&pulled), (1, 1, 1), "no answer: {pulled:?}");
+    assert_eq!(pulled.timed_out_of, [stand_in.id()]);
     held.release();
 
     // Off the network: the connection's wait ran out.
     assert!(net.set_online(stand_in.id(), false));
     let pulled = round().await;
     assert_eq!(counts(&pulled), (1, 1, 1), "out of reach: {pulled:?}");
+    assert_eq!(pulled.timed_out_of, [stand_in.id()]);
     osp_proto::clock::reset();
 }

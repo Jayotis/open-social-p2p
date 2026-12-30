@@ -228,6 +228,9 @@ pub struct Pulled {
     /// answer within it. The others are a busy peer, a refusal or a
     /// connection that broke.
     pub timed_out: usize,
+    /// The peer of each pull that timed out. A node does nothing with
+    /// them; a harness that switched nodes off counts their pulls apart.
+    pub timed_out_of: Vec<EndpointId>,
     /// Records listed that weren't fetched and that the cursor moved past
     /// (ADR 0049, 6.0f): discussion outside the horizon or with no room,
     /// and what waited out its 20 minutes from that peer.
@@ -2794,6 +2797,7 @@ impl Core {
         let done = self.pull_community_once(community, peer, pulled).await;
         if done.as_ref().is_err_and(timed_out) {
             pulled.timed_out += 1;
+            pulled.timed_out_of.push(peer);
         }
         self.record(|| {
             Ok(CommunityDecision::Pulled {
@@ -3798,7 +3802,12 @@ impl Pull<'_> {
                     continue;
                 }
                 match db.entomb_unheld(&obj, now_ms(), |o| self.core.verify_received(o)) {
-                    Ok(true) => pulled.tombstones += 1,
+                    Ok(true) => {
+                        pulled.tombstones += 1;
+                        #[cfg(feature = "sim")]
+                        self.core
+                            .log_entombed(self.community, self.peer, obj.id(), *target);
+                    }
                     Ok(false) => {}
                     Err(e) => {
                         debug!(id = %obj.id().fmt_short(), "a listed delete was refused: {e:#}")
