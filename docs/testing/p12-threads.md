@@ -678,6 +678,29 @@ The pulls grow in both communities, as the simulated nodes go from 36 to 54 and 
 - **What it means for size.** A week's talk grows with the members who write. The plan's line for looking past 250 is a node's cost growing with the community, and this is such a cost, in the round's database work. It is stage 4.6's query meeting stage 6's records, and not a limit of the design: a week's posts with files can be found without visiting its replies. No change is made here; performance work waits for the external review.
 - **Not separated:** how much of the pulls' growth is the peers' own rounds being busy with these statements, on a machine all the nodes share. The control's pulls took 81 ms on day 7 and world C's 228.
 
+##### The two statements, corrected and measured again (2026-12-29)
+
+The maintainer authorized the correction after the external review, to keep what the statements choose and change only how they read. A file's row (`community_media`) now carries the date of the record it came with, with an index on it, and the three statements that ask for new posts' files (never tried, tried before, and recovery's) start from the week's files and not from the week's records. The rows they give, their order, the authors' turns, the retries and the limit are as they were ([ADR 0052](../decisions/0052-rounds-dont-read-history.md#the-weeks-files-found-from-the-files-2026-12-29)).
+
+Measured the same way, on fresh copies of the same six homes, with main's build and the corrected one side by side on a machine doing nothing else:
+
+| Home | A round alone, ms: before | After | The two statements, ms a round: before | After | Their engine steps, each time run: before | After | All of SQLite's time in a round, ms: before | After |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| World A, Philosophy, day 45 | 4.2 | 4.1 | under 0.1 | 0.1 | 27 to 55 | 33 to 60 | 2.0 | 2.4 |
+| The control, day 8 | 38.8 | 4.1 | 34.8 | 0.2 | 37,000 | 1,400 | 37.0 | 2.2 |
+| World A, Film, day 20 | 41.3 | 4.3 | 35.5 | under 0.1 | 34,000 | 1,400 | 38.6 | 2.8 |
+| World A, Film, day 30 | 49.4 | 5.5 | 42.9 | 0.3 | 37,000 | 1,300 | 46.8 | 3.9 |
+| World A, Film, day 45 | 75.3 | 6.4 | 66.9 | 0.6 | 40,000 | 1,350 | 72.2 | 4.7 |
+| World C, flooded, day 8 | 298.9 | 7.3 | 264.7 | 0.4 | 235,000 | 1,500 | 282.2 | 5.5 |
+
+- **A round alone on a node of the busy community takes 4 to 7 ms where it took 41 to 299,** and what is left no longer follows the week's talk: the flooded node's statements take the steps the control's do (1,500 against 1,400), where they took six times as many.
+- **What the steps follow now** is the week's posts with files: 78 to 88 files of the week on these homes, about 17 steps a file. A week's replies and reactions aren't visited.
+- **The quiet community pays a few steps more** (33 to 60 against 27 to 55 each time run), with no file of the week to find. That is the new index's lookup, and it doesn't grow.
+- **The same rows.** On copies of nine saved homes (these six, and three nodes of the little-room copy, which lack files) the three statements were run as the node runs them now, as they were, and in a third form that reads every file, over 72 sets of dates, limits and turns each: 648 comparisons, 4,580 rows, every form the same rows in the same order (`on_a_saved_home_the_new_files_statements_give_the_rows_they_gave_before`, run on request; the suite holds the same on rows made at random).
+- **The migration** builds the files' rows again from the records as a database opens, once: 0.1 to 0.7 seconds on these homes (a test build; the largest database is 140 MiB). No database grew by a megabyte.
+- **Not changed:** a round still works out its community budget five times, and each time runs both statements. That is 13,500 steps a round on world A's home at day 45 where it was 396,000; the five times are left as they are.
+- **Not measured here:** a whole world's day with every node corrected. No simulation was authorized. What a formal round costs with this in is for its sizing trial to say.
+
 **4. Storage pressure came on day 33, and files gave way to talk.** Film's room is 400 MiB a node. The budget was 96% used on day 30 and full from day 33. From then to day 44 the nodes let 335 copies of files go (330 MiB): 320 for a member's reply and 15 for the owner's own records. No reply went, and no node fell behind. With the file replacement order kept as it is ([#639](https://github.com/Jayotis/open-social-p2p/pull/639)), the oldest files lose their copies first:
 
 | Files of placed posts, by when they were posted | Files | Holders at the end, of 25 nodes: median | Least |
@@ -864,7 +887,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 
 - **About 23 to 32 hours in all,** against the plan's 13 to 25 and inside its line of 36, if D keeps to its estimate. D at 100 runs before D at 250 and sizes it; if the round would pass 36 hours the maintainer chooses fewer days or fewer worlds, never a changed mark.
 - **Disk decides the order.** The exploratory round's files take 57 GB and are all kept, as evidence for every finding above. D at 250 needs about 50 GB by itself. Before the formal round the exploratory files are to be moved to a second disk, not deleted, and the guard that stops a run at 6 GB free stays as it is.
-- **One thing I'd settle first** (my opinion as lead developer, for the maintainer's word): finding 3's statements. World A's last days and world C's flood days are mostly those two statements, and a formal round on them measures the same cost again at four times the hours. Correcting them is a performance change and waits for the external review, as decided; with them corrected, D at 100 against D at 250 would answer whether anything else in a node's round grows with the community.
+- **One thing I'd settle first** (my opinion as lead developer, for the maintainer's word): finding 3's statements. World A's last days and world C's flood days are mostly those two statements, and a formal round on them measures the same cost again at four times the hours. Correcting them is a performance change and waits for the external review, as decided; with them corrected, D at 100 against D at 250 would answer whether anything else in a node's round grows with the community. **Corrected after the review (2026-12-29),** and measured on the same homes: [above](#the-two-statements-corrected-and-measured-again-2026-12-29).
 
 ## Order of work
 

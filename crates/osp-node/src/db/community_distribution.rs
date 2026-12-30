@@ -885,6 +885,155 @@ mod tests {
         }
     }
 
+    /// Not run with the suite: a measurement on a home a run left, asked
+    /// for with `--ignored`.
+    ///
+    /// `OSP_SAVED_HOME` names a **copy** of a node's home: its database
+    /// is opened here, which brings it up to this build, and that is
+    /// timed. `OSP_SAVED_HOME_AT_MS` is the test time the home was left
+    /// at. For each community the node subscribes to, the three
+    /// statements are run as the node runs them and in the two forms
+    /// they had before, over the dates and limits below: every form
+    /// must give the same rows in the same order. Then each form's
+    /// engine steps are counted for the week the node asks about, and
+    /// printed.
+    #[test]
+    #[ignore = "a measurement on a copy of a saved home: OSP_SAVED_HOME, OSP_SAVED_HOME_AT_MS"]
+    fn on_a_saved_home_the_new_files_statements_give_the_rows_they_gave_before() {
+        use crate::db::{community::all_rows, community_announce::recovery_sql};
+        let home = std::env::var("OSP_SAVED_HOME").expect("OSP_SAVED_HOME: a copy of a home");
+        let now: i64 = std::env::var("OSP_SAVED_HOME_AT_MS")
+            .expect("OSP_SAVED_HOME_AT_MS: the time the home was left at")
+            .parse()
+            .unwrap();
+        let path = std::path::Path::new(&home).join("osp.db");
+        let began = std::time::Instant::now();
+        let db = Db::open(&path).unwrap();
+        println!("opened in {:.1} s", began.elapsed().as_secs_f64());
+        let names = [
+            "as the node runs them",
+            "from the week's records",
+            "from every file",
+        ];
+        let ways = [
+            (NEW_FILES, NEW_SINCE),
+            (NEW_FILES_BY_RECORDS, NEW_SINCE_BY_RECORDS),
+            (NEW_FILES_WHOLE, NEW_SINCE_WHOLE),
+        ]
+        .map(|(files, since)| {
+            let (untried, tried) = wanted_sql(files, since);
+            [untried, tried, recovery_sql(files, since)]
+        });
+        let text = |sql: &str, community: &str| -> Vec<String> {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(sql).unwrap();
+            stmt.query_map(params![community], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let communities = text(
+            "SELECT community FROM community_subscriptions WHERE ?1 = ?1 ORDER BY community",
+            "",
+        );
+        assert!(!communities.is_empty(), "the home subscribes to nothing");
+        for c in &communities {
+            // An author to take the turns from, as a round after the
+            // first does.
+            let authors = text(
+                "SELECT DISTINCT actor FROM community_live WHERE community = ?1 ORDER BY actor",
+                c,
+            );
+            let middle = authors.get(authors.len() / 2).cloned().unwrap_or_default();
+            let mut compared = 0;
+            let mut rows_given = 0;
+            for since in [now - 30 * DAY, now - 7 * DAY, now - 2 * DAY, now + 1] {
+                for limit in [4, 64, 1000] {
+                    for after in ["", middle.as_str()] {
+                        let rows =
+                            all_rows(&db.conn(), &ways[0][0], params![c, since, limit, after]);
+                        for (way, name) in names.iter().enumerate().skip(1) {
+                            assert_eq!(
+                                rows,
+                                all_rows(
+                                    &db.conn(),
+                                    &ways[way][0],
+                                    params![c, since, limit, after]
+                                ),
+                                "untried, {name}: {c}, since {since}, {limit}, {after:?}"
+                            );
+                        }
+                        compared += 1;
+                        rows_given += rows.len();
+                    }
+                    let rows = all_rows(&db.conn(), &ways[0][1], params![c, since, limit]);
+                    for (way, name) in names.iter().enumerate().skip(1) {
+                        assert_eq!(
+                            rows,
+                            all_rows(&db.conn(), &ways[way][1], params![c, since, limit]),
+                            "tried, {name}: {c}, since {since}, {limit}"
+                        );
+                    }
+                    compared += 1;
+                    rows_given += rows.len();
+                    for by in [now - 5 * DAY, now, now + 3 * DAY] {
+                        let rows = all_rows(&db.conn(), &ways[0][2], params![c, since, by, limit]);
+                        for (way, name) in names.iter().enumerate().skip(1) {
+                            assert_eq!(
+                                rows,
+                                all_rows(&db.conn(), &ways[way][2], params![c, since, by, limit]),
+                                "recovery, {name}: {c}, since {since}, by {by}, {limit}"
+                            );
+                        }
+                        compared += 1;
+                        rows_given += rows.len();
+                    }
+                }
+            }
+            let count = |sql: &str| -> i64 {
+                db.conn()
+                    .query_row(sql, params![c, now - 7 * DAY], |r| r.get(0))
+                    .unwrap()
+            };
+            println!(
+                "{c}: {} records of the last week, {} of them replies, {} files of the week's posts; \
+                 {compared} comparisons, {rows_given} rows, every form the same",
+                count(
+                    "SELECT COUNT(*) FROM community_records WHERE community = ?1 AND published_ms >= ?2"
+                ),
+                count(
+                    "SELECT COUNT(*) FROM community_records
+                     WHERE community = ?1 AND published_ms >= ?2 AND scope IS 'discussion'"
+                ),
+                count(
+                    "SELECT COUNT(*) FROM community_media WHERE community = ?1 AND published_ms >= ?2"
+                ),
+            );
+            // The steps of each form, for the week the node asks about.
+            let since = now - 7 * DAY;
+            db.count_statements(true).unwrap();
+            for (way, name) in names.iter().enumerate() {
+                let mut steps = Vec::new();
+                for (sql, args) in [
+                    (&ways[way][0], params![c, since, 64, ""]),
+                    (&ways[way][1], params![c, since, 64]),
+                    (&ways[way][2], params![c, since, now, 64]),
+                ] {
+                    let rows = all_rows(&db.conn(), sql, args);
+                    let cost = db.take_statements();
+                    assert_eq!(cost.len(), 1, "{cost:?}");
+                    let cost = cost.values().next().unwrap();
+                    steps.push(format!("{} steps, {} rows", cost.steps, rows.len()));
+                }
+                println!(
+                    "  {name}: untried {}; tried {}; recovery {}",
+                    steps[0], steps[1], steps[2]
+                );
+            }
+            db.count_statements(false).unwrap();
+        }
+    }
+
     fn blobs(wanted: &[Want]) -> Vec<(BlobHash, Why)> {
         wanted.iter().map(|w| (w.blob, w.why)).collect()
     }
