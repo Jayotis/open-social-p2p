@@ -1508,7 +1508,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         all
     };
     // What each node holds now, by post; and who holds each reply live.
-    let mut now: Vec<HashMap<String, ThreadSeen>> = vec![HashMap::new(); run.nodes.len()];
+    let mut now: Vec<BTreeMap<String, ThreadSeen>> = vec![BTreeMap::new(); run.nodes.len()];
     // For each node and thread, the replies that ever went for room
     // there, by number: members' and newcomers'.
     let mut went: Vec<HashMap<String, [HashSet<u32>; 2]>> = vec![HashMap::new(); run.nodes.len()];
@@ -1604,9 +1604,9 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             // and has no line for it after: what it held as it left
             // isn't held any more.
             if has_left {
-                for r in now[x]
-                    .drain()
-                    .flat_map(|(_, t)| t.replies)
+                for r in std::mem::take(&mut now[x])
+                    .into_values()
+                    .flat_map(|t| t.replies)
                     .filter(|r| r.1 & LIVE != 0)
                 {
                     if let Some(n) = holders.get_mut(&r.0) {
@@ -1700,7 +1700,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         // node counts it as missing, or says that replies of its part may
         // be. In a run written before the amendment was built, the node
         // says part of the thread isn't kept.
-        let mut touched: HashSet<(usize, String)> = HashSet::new();
+        let mut touched: BTreeSet<(usize, String)> = BTreeSet::new();
         for (x, row) in &gone.rows {
             let for_room = !matches!(row.why, GoneWhy::Closed | GoneWhy::Tombstones);
             if row.kind != "reply" || !for_room || run.day_of(row.at_ms) != day {
@@ -1825,7 +1825,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                     continue;
                 }
                 fd.nodes += 1;
-                let mut a_day: HashMap<(&str, i64), u64> = HashMap::new();
+                let mut a_day: BTreeMap<(&str, i64), u64> = BTreeMap::new();
                 let (mut reactions, mut bytes) = (0, 0);
                 for r in now[x]
                     .values()
@@ -2117,7 +2117,7 @@ fn judge_line(
 }
 
 /// The marks a thread is judged by across the nodes that hold it.
-fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[HashMap<String, ThreadSeen>]) {
+fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[BTreeMap<String, ThreadSeen>]) {
     const ANSWER: u8 = LIVE | SHOWN | TEXT | MOVED;
     // To each answer, the nodes that give it.
     type Answers = BTreeMap<(u8, bool), Vec<usize>>;
