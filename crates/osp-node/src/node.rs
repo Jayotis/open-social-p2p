@@ -250,6 +250,12 @@ pub struct SimSettings {
     /// Keep the standing event log, for the measured run of ADR 0048 §5.6
     /// (`Node::take_standing_events`).
     pub record_standing_events: bool,
+    /// Where every community record the node stores goes as well, each
+    /// once for all the nodes that share it: the harness's register of
+    /// records takes them from there (ADR 0049, stage 6.5). None, as
+    /// built: nowhere.
+    #[cfg(feature = "sim")]
+    pub stored_records: Option<Arc<crate::StoredRecords>>,
     /// Ask the endpoints of waiting work whose day it was. `osp-sim` turns
     /// it off to measure what the questions cost a round (ADR 0048 §5.6,
     /// part 5); off, no work is ever credited.
@@ -357,6 +363,8 @@ impl Default for SimSettings {
             record_community_decisions: false,
             record_passed: false,
             record_standing_events: false,
+            #[cfg(feature = "sim")]
+            stored_records: None,
             ask_workers: true,
             bind_media_endpoint: true,
             worker_answer: None,
@@ -804,6 +812,10 @@ impl Node {
         #[cfg(feature = "sim")]
         if sim.record_standing_events {
             db.record_gone()?;
+        }
+        #[cfg(feature = "sim")]
+        if let Some(to) = &sim.stored_records {
+            db.note_stored_in(to.clone());
         }
         db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run

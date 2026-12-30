@@ -14,9 +14,11 @@
 //!   it was in the community when it joined, and when;
 //! - `harness.jsonl`: what each owner did and when (`Did`), with what
 //!   couldn't be done and why;
-//! - `records.jsonl`: every community record some node held at a day's
-//!   end or the harness saw signed, once: its kind, author, date and what
-//!   it names (`seen::Rec`). The other files name records by ID;
+//! - `records.jsonl`: every community record a node of the run stored,
+//!   once, those that were gone again by the day's end included: its
+//!   kind, author, date and what it names (`seen::Rec`). The other files
+//!   name records by ID. A run made before 2026-12-30 has in it only
+//!   what some node still held at a day's end;
 //! - `nodes/<name>/events.jsonl`: the node's event log
 //!   (`osp_node::community::Logged`), taken each hour and at shutdown:
 //!   what it asked peers for and passed by, what came and what became of
@@ -46,6 +48,7 @@
 //! - `marks`: the marks and measures, read from a run's files.
 
 pub mod compare;
+pub mod credited;
 pub mod hostile;
 pub mod marks;
 pub mod seen;
@@ -208,6 +211,10 @@ pub struct Settings {
     pub hostile: Option<hostile::Hostile>,
 }
 
+/// A node's room for the community in world C with less room
+/// ([`Settings::world_c_little_room`]), MiB.
+pub const WORLD_C_LITTLE_ROOM_MB: u64 = 64;
+
 impl Settings {
     /// World A: Philosophy and Film for 45 days.
     pub fn world_a(dir: PathBuf, seed: u64) -> Settings {
@@ -259,6 +266,25 @@ impl Settings {
             keep_days: Vec::new(),
             hostile: hostile.then(hostile::Hostile::planned),
             ..Settings::world_a_for(dir, seed, days)
+        }
+    }
+
+    /// World C with less room, and its control: the same 20 nodes, talk
+    /// and flood, each node with [`WORLD_C_LITTLE_ROOM_MB`] for the
+    /// community where the plan's world has 400. The newcomers' tenth of
+    /// discussion's half is then 3.2 MiB, about 3,500 of the flood's
+    /// reactions, where the crowd's day lists 10,000; and the files and
+    /// records a node of the first world C held pass 64 MiB on its
+    /// fifth day (61.6 MiB at the fourth's end and 74.6 at the fifth's,
+    /// 61.3 of them files), so the room is full when the last flood
+    /// comes. The control's pass it the same day (65.0 MiB, then 76.2).
+    /// For the two marks on what gives way to a newcomer's
+    /// reply past the tenth, which the plan's world never reached
+    /// (`docs/testing/p12-threads.md`, "Proposed for the formal round").
+    pub fn world_c_little_room(dir: PathBuf, seed: u64, hostile: bool) -> Settings {
+        Settings {
+            quota_mb: WORLD_C_LITTLE_ROOM_MB,
+            ..Settings::world_c(dir, seed, hostile)
         }
     }
 
@@ -551,6 +577,11 @@ pub struct Meta {
     /// changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<CopyOf>,
+    /// For a copy: the folder of the world it copies, as it was when the
+    /// copy ran. The judge of credited work reads that world's logs for
+    /// what each node did before the copy began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<PathBuf>,
     /// The commit the run was built from, if `OSP_COMMIT` said.
     pub commit: Option<String>,
     pub wall_secs: u64,

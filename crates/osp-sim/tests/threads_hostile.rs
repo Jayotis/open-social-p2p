@@ -61,13 +61,7 @@ fn settings(dir: &Path, hostile: bool) -> Settings {
 }
 
 fn judge(dir: &Path) -> Judged {
-    marks::judge(
-        dir,
-        Options {
-            search_homes: false,
-        },
-    )
-    .unwrap()
+    marks::judge(dir, Options::default()).unwrap()
 }
 
 fn missed(judged: &Judged, sort: Sort) -> Vec<&str> {
@@ -113,8 +107,17 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     // Some of it is held on subscribers' nodes, and the judge saw it
     // there.
     assert!(n("flood_held_most") > 0);
+    // Every record a node stored is in the register, Mallory's nodes'
+    // among them, and those that came and went between two looks at what
+    // the nodes hold.
+    assert_eq!(n("register_missing"), 0);
     // The marks that read the flood were reached.
-    for key in ["pulls_bounded", "flood_day_limit", "flood_earns_nothing"] {
+    for key in [
+        "pulls_bounded",
+        "flood_day_limit",
+        "flood_earns_nothing",
+        "credited_work_verified",
+    ] {
         let mark = judged.mark(key).unwrap();
         assert!(mark.judged > 0, "{key} judged nothing");
     }
@@ -189,6 +192,50 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
             .collect()
     });
     assert_eq!(vouched.mark("flood_earns_nothing").unwrap().failed, 1);
+    // A day credited from one of Mallory's nodes, in the log of the
+    // first subscriber's node that credited one from an endpoint: the
+    // flood's mark sees the endpoint, and the judge of credited work that
+    // the day rests on nothing the rules allow.
+    let mallory: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(with.join("mallory.json")).unwrap()).unwrap();
+    let endpoint = mallory[0]["endpoint"].as_str().unwrap().to_string();
+    let credits = |line: &str| {
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["event"]["Credited"]["endpoint"]
+            .as_str()
+            .is_some_and(|endpoint| !endpoint.is_empty())
+    };
+    let mut logs: Vec<String> = std::fs::read_dir(with.join("nodes"))
+        .unwrap()
+        .flatten()
+        .map(|e| format!("nodes/{}/events.jsonl", e.file_name().to_string_lossy()))
+        .filter(|log| {
+            std::fs::read_to_string(with.join(log)).is_ok_and(|text| text.lines().any(credits))
+        })
+        .collect();
+    logs.sort();
+    let log = logs
+        .first()
+        .expect("no node credited a day from an endpoint");
+    let credited = changed(&with, &dir.join("credited"), log, |text| {
+        let mut done = false;
+        text.lines()
+            .map(|line| {
+                if done || !credits(line) {
+                    return line.to_string() + "\n";
+                }
+                done = true;
+                let mut e: serde_json::Value = serde_json::from_str(line).unwrap();
+                e["event"]["Credited"]["endpoint"] = endpoint.clone().into();
+                e.to_string() + "\n"
+            })
+            .collect()
+    });
+    assert!(credited.mark("flood_earns_nothing").unwrap().failed > before("flood_earns_nothing"));
+    assert!(
+        credited.mark("credited_work_verified").unwrap().failed > before("credited_work_verified"),
+        "{:?}",
+        credited.mark("credited_work_verified").unwrap().examples
+    );
     // A file that reached one member's node seven hours late.
     let posts: Vec<(String, Vec<String>)> = std::fs::read_to_string(with.join("harness.jsonl"))
         .unwrap()
@@ -279,6 +326,7 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     for key in ["pulls_bounded", "flood_day_limit", "flood_earns_nothing"] {
         assert_eq!(control.mark(key).unwrap().verdict, Verdict::NotJudged);
     }
+    assert_eq!(c("register_missing"), 0);
     // The file's mark is measured in the control as it is with them.
     assert!(control.mark("delivery_file").unwrap().judged > 0);
     assert_eq!(
@@ -296,4 +344,53 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     assert!(compared.contains("| delivery_file |"));
     assert!(compared.contains("Received: discussion's lists and paths, KiB"));
     assert!(compared.contains("| 2 |"));
+
+    // World C with less room, at this size: two days of the same world
+    // with 1 MiB a node for the community and a twentieth of each flood,
+    // 900 reactions, 0.8 MiB. The newcomers pass their tenth (51 KiB)
+    // and the room fills, so what gives way to a newcomer's reply is
+    // there to judge, as the formal world with 64 MiB a node is to show
+    // it (`Settings::world_c_little_room`).
+    let little = dir.join("little-room");
+    let mut s = Settings {
+        days: 2,
+        quota_mb: 1,
+        ..settings(&little, true)
+    };
+    s.talks[0] = Talk {
+        posts: 3,
+        posts_with_file: 1,
+        replies: 40,
+        reactions: 3,
+        taken_back_in_1000: 0,
+        closings: Vec::new(),
+        delete_days: Vec::new(),
+        withdraw_days: Vec::new(),
+        ..Talk::film(2)
+    };
+    s.hostile.as_mut().unwrap().scale = 20;
+    world::run(&s).await.unwrap();
+    let judged = judge(&little);
+    eprintln!("{}", judged.report);
+    let n = |key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    eprintln!(
+        "little room: {} of the newcomers' replies went, {} of those times a reply that had gone before; {} things for a newcomer's reply inside the tenth and {} past it; integrity missed: {:?}; delivery missed: {:?}",
+        n("gone_newcomers_replies"),
+        n("gone_replies_again"),
+        n("gone_for_a_newcomers_inside_tenth"),
+        n("gone_for_a_newcomers_past_tenth"),
+        missed(&judged, Sort::Integrity),
+        missed(&judged, Sort::Delivery)
+    );
+    assert_eq!(n("register_missing"), 0);
+    assert!(n("flood_held_most") > 0);
+    assert!(
+        n("gone_newcomers_replies") > 0,
+        "no newcomer's reply went for room: the tenth wasn't reached"
+    );
+    let mark = judged.mark("members_not_let_go_for_newcomers").unwrap();
+    assert!(mark.judged > 0, "nothing went for room");
+    assert_eq!(mark.verdict, Verdict::Met, "{:?}", mark.examples);
+    let mark = judged.mark("files_not_let_go_for_newcomers").unwrap();
+    assert_ne!(mark.verdict, Verdict::Missed, "{:?}", mark.examples);
 }

@@ -31,14 +31,15 @@
 //! 9 does it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use osp_node::{Node, SimSettings, community::Received, simnet::SimNet};
+use iroh::EndpointId;
+use osp_node::{Node, SimSettings, StoredRecords, community::Received, simnet::SimNet};
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityId, FixtureFounding},
@@ -51,7 +52,7 @@ use super::{
     Change, CopyOf, DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, ROUNDS_A_DAY,
     ROUNDS_AN_HOUR, Role, Settings, Talk,
     hostile::{self, Flood, Mallory},
-    marks,
+    marks::{self, BEFORE},
     seen::{self, CommunitySeen, DayLine, HourLine, HourSeen, Register},
 };
 use crate::{
@@ -313,6 +314,7 @@ impl World {
             sim: SimSettings {
                 community_disk_floor: 0,
                 record_standing_events: true,
+                stored_records: Some(register.stored()),
                 own_community_rounds: false,
                 ..SimSettings::default()
             },
@@ -1582,6 +1584,17 @@ impl World {
         })
     }
 
+    /// The media endpoints of the nodes the harness has off now: away,
+    /// or out of their community for good. A pull of one of them stops on
+    /// a wait that ran out, and that isn't the machine falling behind.
+    fn off(&self) -> HashSet<EndpointId> {
+        self.nodes
+            .iter()
+            .filter(|n| !n.peer.online())
+            .map(|n| n.peer.media)
+            .collect()
+    }
+
     /// One round on every node online, each in its own task, due at `due`
     /// on the test clock.
     async fn round(&mut self, due: i64) -> Result<()> {
@@ -1589,6 +1602,7 @@ impl World {
         let began = Instant::now();
         self.rounds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let off = self.off();
         let tasks: Vec<_> = self
             .nodes
             .iter()
@@ -1615,7 +1629,7 @@ impl World {
         for (i, done, took) in finished {
             let n = &mut self.nodes[i];
             match done {
-                Ok(pulled) => n.today.pulled.add(&pulled),
+                Ok(pulled) => n.today.pulled.add(&pulled, &off),
                 Err(e) => debug!("{}'s round: {e:#}", n.info.name),
             }
             let ms = took.as_millis() as u64;
@@ -2273,6 +2287,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         settings: s.clone(),
         t0_ms: t0,
         copy: None,
+        copy_from: None,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: 0,
     };
@@ -2392,6 +2407,7 @@ pub async fn run_copy(
             days,
             change,
         }),
+        copy_from: Some(std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf())),
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: 0,
     };
@@ -2400,6 +2416,7 @@ pub async fn run_copy(
         dir.join("nodes.json"),
         serde_json::to_vec_pretty(&w.infos())?,
     )?;
+    took_over(from, t0 + day * DAY_MS, dir)?;
     // What each node held as the copy began, before anything changes.
     w.day_line(day - 1, true).await?;
     let mut rng = Rng::new(s.seed ^ 0x636f_7079 ^ day as u64);
@@ -2416,6 +2433,35 @@ pub async fn run_copy(
     let report = marks::report(dir)?;
     std::fs::write(dir.join("report.md"), &report)?;
     Ok(report)
+}
+
+/// What a copy takes over of its world's earlier days, for its judge:
+/// the replies their authors took back, the posts their authors deleted
+/// and the Writers who resigned before `start_ms`, as the world's own
+/// `harness.jsonl` has them (and what that world, a copy itself, took
+/// over). Written as `before.jsonl`; the copy's `harness.jsonl` holds
+/// its own days only, and without these a copy's report reads a reply
+/// taken back before its day as one no node holds.
+fn took_over(from: &Path, start_ms: i64, dir: &Path) -> Result<()> {
+    let mut out = Lines::create(&dir.join(BEFORE))?;
+    for file in [BEFORE, "harness.jsonl"] {
+        let path = from.join(file);
+        if !path.exists() {
+            continue;
+        }
+        for did in crate::standing::read_lines::<Did>(&path)? {
+            let at_ms = match &did {
+                Did::TookBack { at_ms, .. }
+                | Did::DeletedPost { at_ms, .. }
+                | Did::Resigned { at_ms, .. } => *at_ms,
+                _ => continue,
+            };
+            if at_ms < start_ms {
+                out.put(&did)?;
+            }
+        }
+    }
+    out.flush()
 }
 
 /// What a round costs one node, by its phases, on the home a run left:
@@ -2538,6 +2584,13 @@ pub async fn round_phases(home: &Path, at_ms: i64, rounds: usize) -> Result<Stri
     Ok(out)
 }
 
+/// How many of a community's nodes the copy that loses a fifth takes
+/// out: a fifth, and the next whole node where that isn't one. World A's
+/// communities have 24, and the plan has 5 of each go.
+fn fifth_of(nodes: usize) -> usize {
+    nodes.div_ceil(5)
+}
+
 impl World {
     /// What a copy changes, as it starts.
     async fn change(&mut self, rng: &mut Rng, change: Change) -> Result<()> {
@@ -2570,7 +2623,7 @@ impl World {
                         .filter(|m| self.nodes[*m].info.role != Role::Founder)
                         .collect();
                     rng.shuffle(&mut others);
-                    for &node in others.iter().take(c.members.len() / 5) {
+                    for &node in others.iter().take(fifth_of(c.members.len())) {
                         let req = ClientRequest::CommunityUnsubscribe { community: c.id };
                         if let Err(e) = call(&self.node(node), req).await {
                             self.not_done(node, community, "unsubscribe", format!("{e:#}"))?;
@@ -2700,6 +2753,10 @@ pub struct OverSettings {
     /// How many of the other world's nodes its founding record names,
     /// Alice the first.
     pub founding: usize,
+    /// Where the other world's nodes hand over each record they store,
+    /// from their start (`SimSettings::stored_records`): for this one's
+    /// register.
+    pub stored: Arc<StoredRecords>,
 }
 
 /// Text posts placed a day, in world D's run with talk for its replies
@@ -2764,7 +2821,7 @@ impl Over {
             keep_days: Vec::new(),
             hostile: None,
         };
-        let register = Register::create(&s.dir.join("records.jsonl"))?;
+        let register = Register::fed_by(&s.dir.join("records.jsonl"), s.stored.clone())?;
         let mut w = World::new(&settings, &s.dir, t0, register)?;
         w.state.communities.push(Com {
             name: name.into(),
@@ -2777,6 +2834,7 @@ impl Over {
             settings,
             t0_ms: t0,
             copy: None,
+            copy_from: None,
             commit: std::env::var("OSP_COMMIT").ok(),
             wall_secs: 0,
         };
@@ -2892,11 +2950,12 @@ impl Over {
         done: &Result<osp_node::community::Pulled>,
         took: Duration,
     ) {
+        let off = self.w.off();
         let Some(n) = self.w.nodes.iter_mut().find(|n| n.info.name == name) else {
             return;
         };
         if let Ok(pulled) = done {
-            n.today.pulled.add(pulled);
+            n.today.pulled.add(pulled, &off);
         }
         let ms = took.as_millis() as u64;
         n.today.rounds += 1;
@@ -2937,6 +2996,7 @@ impl Over {
         Ok(Ending {
             dir: self.w.dir.clone(),
             meta: self.meta,
+            register: self.w.register,
             logs: self
                 .w
                 .nodes
@@ -2952,6 +3012,8 @@ impl Over {
 pub struct Ending {
     dir: PathBuf,
     meta: Meta,
+    /// Takes what a node stored between the last hour and its stop.
+    register: Register,
     logs: Vec<(String, Lines)>,
 }
 
@@ -2967,11 +3029,30 @@ impl Ending {
     }
 
     /// The talk's report, written beside its files.
-    pub fn report(self) -> Result<String> {
+    pub fn report(mut self) -> Result<String> {
+        self.register.flush()?;
         write_meta(&self.dir, &self.meta)?;
         drop(self.logs);
         let report = marks::report(&self.dir)?;
         std::fs::write(self.dir.join("report.md"), &report)?;
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fifth_of;
+
+    /// The plan's copy loses five of a community's 24 nodes: a fifth is
+    /// 4.8, and four would be a sixth.
+    #[test]
+    fn a_fifth_of_a_community_is_the_next_whole_node() {
+        assert_eq!(fifth_of(24), 5);
+        assert_eq!(fifth_of(25), 5);
+        assert_eq!(fifth_of(26), 6);
+        assert_eq!(fifth_of(20), 4);
+        assert_eq!(fifth_of(6), 2);
+        assert_eq!(fifth_of(1), 1);
+        assert_eq!(fifth_of(0), 0);
     }
 }

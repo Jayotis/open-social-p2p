@@ -37,7 +37,7 @@ use osp_proto::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role,
+    DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role, credited,
     hostile::{A_DAY, Asked, FloodRec},
     seen::{DELETED, DayLine, HourLine, LIVE, MOVED, PulledSum, Rec, SHOWN, TEXT, ThreadSeen},
 };
@@ -59,6 +59,9 @@ const FILE_WITHIN_MS: i64 = 6 * HOUR_MS;
 /// the machine didn't keep up (the plan, "The check that the machine kept
 /// up").
 const TIMED_OUT_PULLS_PERCENT: u64 = 2;
+/// In a copy's files: what its world's owners took back, deleted and
+/// resigned before the copy's first day (`Did`, a line each).
+pub const BEFORE: &str = "before.jsonl";
 /// A visitor's node holds at most this of its visits.
 const VISITS_BYTES: u64 = 32 << 20;
 /// How long a node keeps discussion.
@@ -80,6 +83,10 @@ pub enum Verdict {
     Missed,
     /// Nothing in the run for the mark to judge.
     NotJudged,
+    /// Nothing judged failed, and part of what the mark is about, or all
+    /// of it, couldn't be established either way: not met. Only a mark
+    /// that says so gives it ([`Mark::met_only_if_whole`]).
+    Inconclusive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +127,20 @@ pub struct Judged {
     pub counts: BTreeMap<String, u64>,
     #[serde(skip)]
     pub report: String,
+}
+
+impl Mark {
+    /// For a mark that is met only when everything it is about was
+    /// established: with no failure and anything left inconclusive it is
+    /// inconclusive. So it is when nothing at all was judged: a run with
+    /// only what couldn't be established has something to judge, and
+    /// isn't one with nothing.
+    fn met_only_if_whole(mut self) -> Self {
+        if self.verdict != Verdict::Missed && self.inconclusive > 0 {
+            self.verdict = Verdict::Inconclusive;
+        }
+        self
+    }
 }
 
 impl Judged {
@@ -175,6 +196,32 @@ impl Tally {
     }
 }
 
+/// Credited work, tallied once each credited day was followed to its
+/// evidence. Judged: each verified day, each wrongly credited day and
+/// each row compared. Failed: the wrongly credited days, and each row or
+/// source a log never credited. Inconclusive: what couldn't be
+/// established either way.
+fn credit_tally(credited: &credited::Verified) -> Tally {
+    Tally {
+        judged: credited.verified_days + credited.wrong.len() as u64 + credited.table_rows,
+        failed: (credited.wrong.len() + credited.unlogged.len()) as u64,
+        inconclusive: credited.unverified_days
+            + credited.before_log
+            + credited.rows_before_log
+            + (credited.disagreements.len()
+                + credited.absent.len()
+                + credited.tables_unread
+                + credited.homes_absent) as u64,
+        examples: credited
+            .wrong
+            .iter()
+            .map(|wrong| wrong.says.clone())
+            .chain(credited.unlogged.iter().cloned())
+            .take(EXAMPLES)
+            .collect(),
+    }
+}
+
 /// What the plan marks and this doesn't judge, with why.
 const NOT_JUDGED: &[&str] = &[
     "Aim 2: agreement leaves out how a node says a reply's author stands (member, vouched, newcomer): that \
@@ -198,9 +245,9 @@ const NOT_JUDGED: &[&str] = &[
      for its reader.",
     "Aim 7: stage 4.6's other marks for files (their copies and who holds them) and stage 5.6's for \
      credited work, which their own worlds' judges read (`osp-hosting`, `osp-standing`). A placed post's \
-     file within 6 hours is judged above. The checks of credited work here are for exploration: before a \
-     formal acceptance the credited work is to be verified independently, by stage 5.6's judge where it \
-     can be run on these worlds' files (the plan, \"Before formal acceptance\").",
+     file within 6 hours is judged above. Credited work is verified here by stage 5.6's judge of \
+     crediting, run on these worlds' files (`credited_work_verified`); its marks for time to membership, \
+     vouchers and the dishonest ways stay with its own worlds.",
     "Aim 8: that every request served for an opened thread came from a viewing endpoint. The serving node \
      logs no asker's endpoint, by design, so a run's files have nothing to read it from: the node tests hold it.",
 ];
@@ -210,6 +257,10 @@ struct Run {
     meta: Meta,
     nodes: Vec<NodeInfo>,
     did: Vec<Did>,
+    /// A copy: what its world's earlier days took back, deleted and
+    /// resigned, taken over as the copy began. Empty in a world, and in
+    /// a copy made before 2026-12-29.
+    before: Vec<Did>,
     recs: Vec<Rec>,
     rec_n: HashMap<String, u32>,
     by_name: HashMap<String, usize>,
@@ -250,6 +301,10 @@ impl Run {
         let meta: Meta = serde_json::from_slice(&read("meta.json")?)?;
         let nodes: Vec<NodeInfo> = serde_json::from_slice(&read("nodes.json")?)?;
         let did: Vec<Did> = read_lines(&dir.join("harness.jsonl"))?;
+        let before: Vec<Did> = match dir.join(BEFORE) {
+            path if path.exists() => read_lines(&path)?,
+            _ => Vec::new(),
+        };
         let mut recs: Vec<Rec> = read_lines(&dir.join("records.jsonl"))?;
         recs.sort_by_key(|r| r.n);
         recs.dedup_by_key(|r| r.n);
@@ -372,6 +427,7 @@ impl Run {
             meta,
             nodes,
             did,
+            before,
             recs,
             rec_n,
             by_name,
@@ -517,8 +573,9 @@ impl Run {
 
     /// The identity of each Writer who resigned, and when.
     fn resigned(&self) -> HashMap<&str, i64> {
-        self.did
+        self.before
             .iter()
+            .chain(&self.did)
             .filter_map(|did| match did {
                 Did::Resigned { node, at_ms, .. } => Some((
                     self.nodes[*self.by_name.get(node)?].identity.as_str(),
@@ -579,6 +636,9 @@ struct Events {
     offered: Vec<HashMap<u32, i64>>,
     /// Why a node didn't take a record, the last time it said.
     reason: Vec<HashMap<u32, String>>,
+    /// When each node first kept a tombstone from each delete, of a
+    /// record it didn't hold then: by the delete's number.
+    entombed: Vec<HashMap<u32, i64>>,
     /// Replies offered: what became of each, by what the node logged.
     became: BTreeMap<String, u64>,
     /// People vouched for, as the issuers' nodes logged it: the first
@@ -593,6 +653,12 @@ struct Events {
     /// nodes (the honest records they pass on).
     flood_work: Tally,
     work_from_mallory: u64,
+    /// Records some node's log says it stored that the register hasn't,
+    /// by ID. The nodes hand every record they store to the register
+    /// (`SimSettings::stored_records`), so none in a run made since
+    /// 2026-12-30. In one from before: what no node still had at a day's
+    /// end.
+    unregistered: HashSet<String>,
 }
 
 /// The reason a record wasn't stored, as the node's log names it.
@@ -629,12 +695,14 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         let mut arrived: HashMap<u32, i64> = HashMap::new();
         let mut offered: HashMap<u32, i64> = HashMap::new();
         let mut reason: HashMap<u32, String> = HashMap::new();
+        let mut entombed: HashMap<u32, i64> = HashMap::new();
         let mut file_held: HashMap<String, i64> = HashMap::new();
         if !path.exists() {
             whole.fail(|| format!("{} has no event log", run.name(x)));
             ev.arrived.push(arrived);
             ev.offered.push(offered);
             ev.reason.push(reason);
+            ev.entombed.push(entombed);
             ev.file_held.push(file_held);
             continue;
         }
@@ -656,7 +724,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         let mut became = |what: &str| *table.entry(what.to_string()).or_insert(0) += 1;
         // Asked for and not yet come; come and waiting for what it names.
         // Each record asked for: when, and of which node.
-        let mut asked: HashMap<String, (i64, Option<usize>)> = HashMap::new();
+        let mut asked: BTreeMap<String, (i64, Option<usize>)> = BTreeMap::new();
         let mut waiting: HashMap<String, i64> = HashMap::new();
         let file = File::open(&path).with_context(|| path.display().to_string())?;
         for line in BufReader::new(file).lines() {
@@ -668,7 +736,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 StandingEvent::Started { .. } => {
                     // A restart cut the round: what it asked for is asked
                     // for again by the next.
-                    for (id, _) in asked.drain() {
+                    for (id, _) in std::mem::take(&mut asked) {
                         if is_reply(&id, None) == Some(true) {
                             became("asked, and the node restarted");
                         }
@@ -702,6 +770,11 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         }
                     }
                 }
+                StandingEvent::Entombed { delete, at_ms, .. } => {
+                    if let Some(&n) = run.rec_n.get(&delete.to_string()) {
+                        entombed.entry(n).or_insert(at_ms);
+                    }
+                }
                 StandingEvent::Came {
                     id,
                     kind,
@@ -720,6 +793,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         (CameAs::Stored { .. }, _) => {
                             if let Some(n) = n {
                                 arrived.entry(n).or_insert(at_ms);
+                            } else {
+                                ev.unregistered.insert(id.clone());
                             }
                             if reply {
                                 became("taken");
@@ -771,8 +846,12 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     let n = run.rec_n.get(&id).copied();
                     match why_not(&came_as) {
                         None => {
-                            if let (Some(n), CameAs::Stored { .. }) = (n, &came_as) {
-                                arrived.entry(n).or_insert(at_ms);
+                            if let CameAs::Stored { .. } = &came_as {
+                                if let Some(n) = n {
+                                    arrived.entry(n).or_insert(at_ms);
+                                } else {
+                                    ev.unregistered.insert(id.clone());
+                                }
                             }
                             if let Some(since) = since {
                                 // Stored in the end isn't stored in
@@ -938,7 +1017,12 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 _ => {}
             }
         }
-        for (id, at) in waiting {
+        // The longest waiting first, so a run's report names the same
+        // examples each time it is judged.
+        let mut waiting: Vec<(i64, String)> =
+            waiting.into_iter().map(|(id, at)| (at, id)).collect();
+        waiting.sort_unstable();
+        for (at, id) in waiting {
             // Let go from waiting, for room or with what it waited for:
             // the node's rows of what left say so, and why.
             let let_go = gone.waited[x]
@@ -969,6 +1053,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         ev.arrived.push(arrived);
         ev.offered.push(offered);
         ev.reason.push(reason);
+        ev.entombed.push(entombed);
         ev.file_held.push(file_held);
     }
     Ok(ev)
@@ -1237,15 +1322,25 @@ impl DayCost {
         self.pulls += p.pulls;
         self.failed += p.failed;
         self.timed_out += p.timed_out;
+        self.timed_out_off += p.timed_out_off;
     }
 
     /// Whether the machine kept up that day: of the pulls its nodes made,
     /// all together, no more than 2% timed out. Pulls that failed
     /// otherwise (a busy peer, a refusal, a connection that broke) say
-    /// nothing of the machine, and aren't counted here. A day with no pull
-    /// has none that timed out.
+    /// nothing of the machine, and aren't counted here. Neither are the
+    /// pulls of a node the harness had off, on either side: such a pull
+    /// can only wait out its time. A day with no pull has none that timed
+    /// out.
     fn kept_up(&self) -> bool {
-        self.timed_out * 100 <= self.pulls * TIMED_OUT_PULLS_PERCENT
+        self.timed_out_on() * 100
+            <= self.pulls.saturating_sub(self.timed_out_off) * TIMED_OUT_PULLS_PERCENT
+    }
+
+    /// Pulls that timed out of a node that was on: the ones the check
+    /// that the machine kept up is about.
+    fn timed_out_on(&self) -> u64 {
+        self.timed_out.saturating_sub(self.timed_out_off)
     }
 
     /// Pulls that failed and didn't time out.
@@ -1272,6 +1367,8 @@ struct DayCost {
     failed: u64,
     /// Of the failed, those that stopped on a wait that ran out.
     timed_out: u64,
+    /// Of those, the pulls of a node the harness had off.
+    timed_out_off: u64,
     /// What the nodes' pulls received, in the bytes of the answers.
     received: PullReceived,
     db: Vec<f64>,
@@ -1372,17 +1469,21 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         next.push(first);
     }
     let resigned = run.resigned();
+    // A copy counts what its world's earlier days took back and deleted
+    // with its own.
     let taken_back: HashSet<u32> = run
-        .did
+        .before
         .iter()
+        .chain(&run.did)
         .filter_map(|did| match did {
             Did::TookBack { reply, .. } => run.rec_n.get(reply).copied(),
             _ => None,
         })
         .collect();
     let posts_gone: HashSet<&str> = run
-        .did
+        .before
         .iter()
+        .chain(&run.did)
         .filter_map(|did| match did {
             Did::DeletedPost { post, .. } => Some(post.as_str()),
             _ => None,
@@ -1407,7 +1508,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         all
     };
     // What each node holds now, by post; and who holds each reply live.
-    let mut now: Vec<HashMap<String, ThreadSeen>> = vec![HashMap::new(); run.nodes.len()];
+    let mut now: Vec<BTreeMap<String, ThreadSeen>> = vec![BTreeMap::new(); run.nodes.len()];
     // For each node and thread, the replies that ever went for room
     // there, by number: members' and newcomers'.
     let mut went: Vec<HashMap<String, [HashSet<u32>; 2]>> = vec![HashMap::new(); run.nodes.len()];
@@ -1499,6 +1600,20 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
             d.horizon_back += line.horizon_back;
             cost.pending = cost.pending.max(line.pending);
             let has_left = run.left.get(&x).is_some_and(|&at| at <= day_end);
+            // A node that left its community for good holds none of it
+            // and has no line for it after: what it held as it left
+            // isn't held any more.
+            if has_left {
+                for r in std::mem::take(&mut now[x])
+                    .into_values()
+                    .flat_map(|t| t.replies)
+                    .filter(|r| r.1 & LIVE != 0)
+                {
+                    if let Some(n) = holders.get_mut(&r.0) {
+                        *n = n.saturating_sub(1);
+                    }
+                }
+            }
             for c in line.communities {
                 cost.records.push(c.records_bytes as f64);
                 cost.files.push(c.held_bytes as f64);
@@ -1585,7 +1700,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         // node counts it as missing, or says that replies of its part may
         // be. In a run written before the amendment was built, the node
         // says part of the thread isn't kept.
-        let mut touched: HashSet<(usize, String)> = HashSet::new();
+        let mut touched: BTreeSet<(usize, String)> = BTreeSet::new();
         for (x, row) in &gone.rows {
             let for_room = !matches!(row.why, GoneWhy::Closed | GoneWhy::Tombstones);
             if row.kind != "reply" || !for_room || run.day_of(row.at_ms) != day {
@@ -1710,7 +1825,7 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
                     continue;
                 }
                 fd.nodes += 1;
-                let mut a_day: HashMap<(&str, i64), u64> = HashMap::new();
+                let mut a_day: BTreeMap<(&str, i64), u64> = BTreeMap::new();
                 let (mut reactions, mut bytes) = (0, 0);
                 for r in now[x]
                     .values()
@@ -1751,8 +1866,11 @@ fn read_days(run: &Run, gone: &Gone) -> Result<Days> {
         for &(_, n, author) in &replies_by_date[from..to] {
             let held = holders.get(&n).copied().unwrap_or(0);
             let community = &run.rec(n).community;
+            // Over the nodes that are left: an author who left for good
+            // isn't one who could hold it.
+            let left = |x: usize| run.left.get(&x).is_some_and(|&at| at <= day_end);
             let could = (0..run.nodes.len())
-                .filter(|&x| x == author || run.there(x, community, day_end, day_end))
+                .filter(|&x| !left(x) && (x == author || run.there(x, community, day_end, day_end)))
                 .count();
             cost.replies += 1;
             cost.held_by_none += u64::from(held == 0);
@@ -1999,7 +2117,7 @@ fn judge_line(
 }
 
 /// The marks a thread is judged by across the nodes that hold it.
-fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[HashMap<String, ThreadSeen>]) {
+fn agree(run: &Run, d: &mut Days, day: i64, post: &str, now: &[BTreeMap<String, ThreadSeen>]) {
     const ANSWER: u8 = LIVE | SHOWN | TEXT | MOVED;
     // To each answer, the nodes that give it.
     type Answers = BTreeMap<(u8, bool), Vec<usize>>;
@@ -2250,6 +2368,10 @@ struct Round {
     causes: Causes,
     /// Deletes of records from before a copy began: not judged.
     before_copy: u64,
+    /// Times a delete reached a node as a tombstone and not as a record:
+    /// the node had let the reply go, and kept the tombstone from the
+    /// signed delete.
+    by_tombstone: u64,
 }
 
 fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) -> Round {
@@ -2292,18 +2414,40 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
             .filter(|&x| x != author && run.there(x, &r.community, made, made))
             .filter(|&x| target.is_none_or(|t| run.held_at(ev, x, t).is_some_and(|at| at <= made)))
             .collect();
+        // When the record reached a node: when it stored it. A delete has
+        // also reached a node that let the reply go since and kept a
+        // tombstone from the signed delete: it holds the tombstone and
+        // not the reply, and has no record to store the delete with (ADR
+        // 0049, 6.0g).
+        let reached_at = |x: usize| {
+            let stored = run.held_at(ev, x, r);
+            let entombed = match class {
+                Class::Delete => ev.entombed[x].get(&r.n).copied(),
+                _ => None,
+            };
+            match (stored, entombed) {
+                (Some(stored), Some(entombed)) => Some(stored.min(entombed)),
+                (stored, entombed) => stored.or(entombed),
+            }
+        };
         let (no_room, could): (Vec<usize>, Vec<usize>) = there.into_iter().partition(|&x| {
-            run.held_at(ev, x, r).is_none()
+            reached_at(x).is_none()
                 && ev.reason[x]
                     .get(&r.n)
                     .is_some_and(|w| w.contains("no room"))
         });
         let mut times: Vec<i64> = could
             .iter()
-            .filter_map(|&x| run.held_at(ev, x, r))
+            .filter_map(|&x| reached_at(x))
             .map(|at| (at - made).max(0))
             .collect();
         times.sort_unstable();
+        if class == Class::Delete {
+            out.by_tombstone += could
+                .iter()
+                .filter(|&&x| run.held_at(ev, x, r).is_none() && reached_at(x).is_some())
+                .count() as u64;
+        }
         let need = |share: f64| ((share * could.len() as f64).ceil() as usize).max(1);
         let minutes = |t: &i64| *t as f64 / MINUTE_MS as f64;
         let sample = Sample {
@@ -2364,10 +2508,7 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
                 out.delete_day.check(reached == could.len(), || {
                     let lacking: Vec<&str> = could
                         .iter()
-                        .filter(|&&x| {
-                            run.held_at(ev, x, r)
-                                .is_none_or(|at| at > made + 24 * HOUR_MS)
-                        })
+                        .filter(|&&x| reached_at(x).is_none_or(|at| at > made + 24 * HOUR_MS))
                         .map(|&x| run.name(x))
                         .collect();
                     format!(
@@ -2383,7 +2524,7 @@ fn get_round(run: &Run, ev: &Events, hours: &Hours, bad_days: &BTreeSet<i64>) ->
         // Each node that lacked it at the hour: why.
         let deadline = made + HOUR_MS;
         for &x in &could {
-            if run.held_at(ev, x, r).is_some_and(|at| at <= deadline) {
+            if reached_at(x).is_some_and(|at| at <= deadline) {
                 continue;
             }
             if let Some(why) = ev.reason[x].get(&r.n) {
@@ -2879,11 +3020,16 @@ fn find_in(path: &Path, needles: &[(Vec<u8>, String)]) -> Result<BTreeSet<String
 }
 
 /// What to judge beyond the run's own lines.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Search every subscriber's home for the visitors: reads every byte
     /// of every home.
     pub search_homes: bool,
+    /// For a copy: the folder of the world it copies, where its own
+    /// `meta.json` doesn't name one or names one that has moved. Its
+    /// nodes' logs hold what each did before the copy began, and credited
+    /// work is judged from their first line.
+    pub copy_of: Option<PathBuf>,
 }
 
 /// Judges the run under `dir`.
@@ -3044,6 +3190,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     // The marks.
     let late = "Records signed in the run's last hour, or on a day the machine didn't keep up, aren't judged.";
     let before_copy = round.before_copy;
+    let by_tombstone = round.by_tombstone;
     let delete_day = std::mem::take(&mut round.delete_day);
     let mut by_class = std::mem::take(&mut round.marks);
     let mut delivery = |class: Class| by_class.remove(&class).unwrap_or_default();
@@ -3102,6 +3249,49 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             )
         });
     }
+    // Credited work, followed to its evidence apart from the nodes' word.
+    // A copy is judged from its world's first line where that world's
+    // folder is there: what its harness did before the copy began is
+    // read from it too.
+    let before: Option<PathBuf> = run
+        .meta
+        .copy
+        .and(options.copy_of.clone().or(run.meta.copy_from.clone()))
+        .filter(|from| from.join("nodes").is_dir());
+    let mut did: Vec<Did> = Vec::new();
+    if let Some(from) = &before
+        && from.join("harness.jsonl").exists()
+    {
+        did.extend(
+            read_lines::<Did>(&from.join("harness.jsonl"))?
+                .into_iter()
+                .filter(|did| match did {
+                    Did::Wrote { at_ms, .. }
+                    | Did::Away { at_ms, .. }
+                    | Did::Left { at_ms, .. } => *at_ms < run.start_ms,
+                    _ => false,
+                }),
+        );
+    }
+    did.extend(run.did.iter().cloned());
+    let read = credited::read_register(
+        &run.recs,
+        &credited::founding_members(&run.nodes, &run.community),
+        run.flood.keys().cloned(),
+        credited::files_written(&did),
+    );
+    let credited = credited::verify(&credited::Described {
+        dir,
+        nodes: &run.nodes,
+        did: &did,
+        recs: &run.recs,
+        read: &read,
+        start_ms: run.start_ms,
+        end_ms: run.end_ms,
+        copy: run.meta.copy.is_some(),
+        before: before.as_deref(),
+    })?;
+    let credit = credit_tally(&credited);
     // World C: nobody vouches for one of the flood's identities, and
     // none of them vouches.
     let mut earned = std::mem::take(&mut ev.flood_work);
@@ -3204,7 +3394,9 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             3,
             Sort::Delivery,
             "A delete reaches 95% of the nodes that hold its record within 1 hour.",
-            format!("{late} {before_copy} deletes of records from before a copy began aren't judged."),
+            format!(
+                "{late} {before_copy} deletes of records from before a copy began aren't judged. A delete has reached a node that stored it, or that had let the reply go and kept a tombstone from the signed delete: {by_tombstone} times here it was the tombstone."
+            ),
         ),
         delete_day.mark(
             "delivery_delete_day",
@@ -3388,10 +3580,43 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "No work is noted for a record by one of the flood's identities, no day is credited to one of them or from one of Mallory's nodes, and no voucher is for one or by one.",
             format!(
-                "World C: judged on every item of work and every credited day in the subscribers' logs, and every voucher any node held. {} items of work were noted from Mallory's nodes: members' records they passed on, which wait for a worker they never name. Stage 5.6's own judge, which follows each credited day to its evidence, isn't run on these worlds.",
+                "World C: judged on every item of work and every credited day in the subscribers' logs, and every voucher any node held. {} items of work were noted from Mallory's nodes: members' records they passed on, which wait for a worker they never name. Stage 5.6's own judge follows each credited day to its evidence in `credited_work_verified`.",
                 ev.work_from_mallory
             ),
         ),
+        credit.mark(
+            "credited_work_verified",
+            4,
+            Sort::Integrity,
+            "Every credited day rests on a record or a file its receiver asked for of that endpoint, lacked and stored, that a recognized member's standing is behind, served by a node of the run for its own bound identity and not its own content; and every node's table holds the days and the sources its log credited, and no others.",
+            format!(
+                "Verified apart from what the nodes say qualifies, by stage 5.6's judge of crediting on each subscriber's log and the harness's description of the world, then each node's tables read from its home. {} credits with an endpoint were judged. {} credited days are verified: the rules allow them and something they rest on is established as work from the register and the harness's own files. {} are wrongly credited. {} are unverified: no rule forbids them, and everything they rest on is something the judge can't establish{}. {} nodes' tables were compared with their logs, {} rows; {} couldn't be{}. Judged: the verified and the wrongly credited days and the rows compared. Failed: each wrongly credited day once, and each row or source a log never credited. Inconclusive: the unverified days, the rows and homes not compared, and where a log and its table, or the judge's model of it, disagree. Met only with nothing inconclusive.",
+                credited.credits,
+                credited.verified_days,
+                credited.wrong.len(),
+                credited.unverified_days + credited.before_log,
+                if credited.before_log > 0 {
+                    format!(
+                        " ({} of them on the copy's first day, their evidence before its log)",
+                        credited.before_log
+                    )
+                } else {
+                    String::new()
+                },
+                credited.tables_read,
+                credited.table_rows,
+                credited.tables_unread + credited.homes_absent,
+                if credited.rows_before_log > 0 {
+                    format!(
+                        ", and {} rows from before the copy's log were compared with nothing",
+                        credited.rows_before_log
+                    )
+                } else {
+                    String::new()
+                },
+            ),
+        )
+        .met_only_if_whole(),
     ];
 
     // What the harness did.
@@ -3434,10 +3659,28 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         costs.iter().map(|c| c.timed_out).sum(),
     );
     count(
+        "pulls_timed_out_of_nodes_off".into(),
+        costs.iter().map(|c| c.timed_out_off).sum(),
+    );
+    count(
         "pulls_failed_otherwise".into(),
         costs.iter().map(|c| c.failed_otherwise()).sum(),
     );
+    count("before_copy_did".into(), run.before.len() as u64);
+    count(
+        "replies_held_by_none_at_end".into(),
+        costs.last().map_or(0, |c| c.held_by_none),
+    );
+    count(
+        "held_share_most_in_1000".into(),
+        costs
+            .iter()
+            .map(|c| (1000.0 * c.held_share).round() as u64)
+            .max()
+            .unwrap_or(0),
+    );
     count("deletes_unplaced".into(), deletes_unplaced);
+    count("deletes_reached_by_tombstone".into(), by_tombstone);
     count("gone_rows".into(), gone.rows.len() as u64);
     count("behind_no_room_hours".into(), behind_full);
     count("behind_waits_for_a_tenth_hours".into(), behind_waits);
@@ -3457,6 +3700,31 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     );
     count("placements_unwitnessed".into(), unwitnessed);
     count("placements_unwitnessed_taken_back".into(), taken_back);
+    // What went for a newcomer's reply, inside the newcomers' tenth and
+    // past it, and the newcomers' replies that went for anything: a
+    // world that reached the tenth has some.
+    let went_for = |why: GoneWhy| -> u64 {
+        gone.rows
+            .iter()
+            .filter(|(_, row)| row.why == why)
+            .map(|(_, row)| row.count.max(1))
+            .sum()
+    };
+    count(
+        "gone_for_a_newcomers_inside_tenth".into(),
+        went_for(GoneWhy::Newcomers),
+    );
+    count(
+        "gone_for_a_newcomers_past_tenth".into(),
+        went_for(GoneWhy::NewcomersPast),
+    );
+    count(
+        "gone_newcomers_replies".into(),
+        gone.rows
+            .iter()
+            .filter(|(_, row)| row.kind == "reply" && row.part.as_deref() != Some("members"))
+            .count() as u64,
+    );
     // A reply a node let go, fetched again and let go again.
     let mut went: HashMap<(usize, &str), u64> = HashMap::new();
     for (x, row) in &gone.rows {
@@ -3528,6 +3796,51 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     ] {
         count(format!("received_{name}"), n);
     }
+    count("credits_judged".into(), credited.credits);
+    count("credited_days_allowed".into(), credited.allowed_days);
+    count("credited_days_verified".into(), credited.verified_days);
+    count("credited_days_unverified".into(), credited.unverified_days);
+    count("credited_days_wrong".into(), credited.wrong.len() as u64);
+    count("credits_wrong".into(), credited.wrong_credits);
+    count("credited_days_before_copys_log".into(), credited.before_log);
+    count(
+        "credit_rows_before_copys_log".into(),
+        credited.rows_before_log,
+    );
+    count(
+        "credit_copy_from_the_start".into(),
+        u64::from(run.meta.copy.is_some() && credited.from_the_start),
+    );
+    count("credit_homes_absent".into(), credited.homes_absent as u64);
+    count("credit_tables_read".into(), credited.tables_read as u64);
+    count("credit_table_rows".into(), credited.table_rows);
+    count("credit_tables_unread".into(), credited.tables_unread as u64);
+    count(
+        "credit_table_unlogged".into(),
+        credited.unlogged.len() as u64,
+    );
+    count("credit_table_absent".into(), credited.absent.len() as u64);
+    count(
+        "credit_disagreements".into(),
+        credited.disagreements.len() as u64,
+    );
+    count("credit_refusals".into(), credited.refusals);
+    count("credit_days_from_no_node".into(), credited.from_no_node);
+    count("credit_days_missed".into(), credited.missed.values().sum());
+    count(
+        "credit_served_established".into(),
+        credited.served_established,
+    );
+    count("credit_served_ruled_out".into(), credited.served_ruled_out);
+    count(
+        "credit_served_unestablished".into(),
+        credited.served_unestablished,
+    );
+    count("credit_records_unknown".into(), credited.served_unknown);
+    count("register_work".into(), read.work.len() as u64);
+    count("register_not_work".into(), read.not_work.len() as u64);
+    count("register_unestablished".into(), read.unestablished);
+    count("register_missing".into(), ev.unregistered.len() as u64);
     count("horizon_on".into(), days_horizon.0);
     count("threads_say_missing".into(), threads_say_missing);
     count("threads_say_uncertain".into(), threads_say_uncertain);
@@ -3557,6 +3870,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         hours: &hours,
         bad_days: &bad_days,
         flood_days: &flood_days,
+        credited: &credited,
     }
     .write()?;
     Ok(Judged {
@@ -3613,6 +3927,7 @@ struct Report<'a> {
     hours: &'a Hours,
     bad_days: &'a BTreeSet<i64>,
     flood_days: &'a [FloodDay],
+    credited: &'a credited::Verified,
 }
 
 impl Report<'_> {
@@ -3714,6 +4029,7 @@ impl Report<'_> {
                     Verdict::Met => "met",
                     Verdict::Missed => "**missed**",
                     Verdict::NotJudged => "nothing to judge",
+                    Verdict::Inconclusive => "**inconclusive**",
                 },
                 m.judged,
                 m.failed,
@@ -4091,6 +4407,142 @@ impl Report<'_> {
             )?;
             writeln!(o)?;
         }
+        {
+            writeln!(o, "## Credited work, verified")?;
+            writeln!(o)?;
+            let c = self.credited;
+            writeln!(
+                o,
+                "Each credited day followed to its evidence, apart from what the nodes say qualifies: what its receiver asked for of which endpoint, what came and what became of it, the signed assignment it kept (checked again), and the harness's own description of who runs which node, who signed what, and what stands behind each record. {} credits were judged.",
+                c.credits,
+            )?;
+            writeln!(o)?;
+            writeln!(o, "| Credited days | | |")?;
+            writeln!(o, "|---|---:|---|")?;
+            writeln!(
+                o,
+                "| Verified | {} | the rules allow the day, and something it rests on is established as work |",
+                c.verified_days
+            )?;
+            writeln!(
+                o,
+                "| Wrongly credited | {} | a rule forbids the day ({} credits) |",
+                c.wrong.len(),
+                c.wrong_credits
+            )?;
+            writeln!(
+                o,
+                "| Unverified | {} | no rule forbids the day, and nothing it rests on can be established |",
+                c.unverified_days + c.before_log
+            )?;
+            writeln!(o)?;
+            writeln!(
+                o,
+                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, a delete of one of those, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records{}",
+                c.served_established,
+                c.served_ruled_out,
+                c.served_unestablished,
+                c.served_unknown,
+                run.recs.len(),
+                match self.ev.unregistered.len() {
+                    0 => ", among them every record a node's log says it stored.".to_string(),
+                    n => format!(
+                        ". Missing from it, though a node's log says it was stored: {n}. A run made before 2026-12-30 registered only what some node still held at a day's end."
+                    ),
+                }
+            )?;
+            writeln!(o)?;
+            if c.unverified_days + c.before_log > 0 {
+                writeln!(o, "The first unverified days:")?;
+                writeln!(o)?;
+                for line in c.unverified.iter().take(EXAMPLES) {
+                    writeln!(o, "- {line}")?;
+                }
+                writeln!(o)?;
+            }
+            if run.meta.copy.is_some() {
+                if c.from_the_start {
+                    writeln!(
+                        o,
+                        "A copy, judged from its world's first line: each node's log is its world's up to where the world was kept, then the copy's own, so the copy's first day and every row of its tables are judged as a whole run's are. The credits counted are those from the copy's first moment on."
+                    )?;
+                } else {
+                    writeln!(
+                        o,
+                        "A copy, judged without its world's logs for at least one node (`--copy-of` names the world's folder). Such a node's log begins with the copy, after the last round its world ran before it was kept, which is on the copy's first UTC day: {} days credited on that day that the copy's log alone doesn't allow are unverified, and {} rows of that day and earlier in the tables were compared with nothing.",
+                        c.before_log, c.rows_before_log
+                    )?;
+                }
+                writeln!(o)?;
+            }
+            let mut causes: BTreeMap<&str, u64> = BTreeMap::new();
+            for w in &c.wrong {
+                *causes.entry(w.cause.text()).or_insert(0) += 1;
+            }
+            if !causes.is_empty() {
+                writeln!(o, "| Wrongly credited days | Why |")?;
+                writeln!(o, "|---:|---|")?;
+                for (why, days) in &causes {
+                    writeln!(o, "| {days} | {why} |")?;
+                }
+                writeln!(o)?;
+                for w in c.wrong.iter().take(EXAMPLES) {
+                    writeln!(o, "- {}", w.says)?;
+                }
+                writeln!(o)?;
+            }
+            writeln!(
+                o,
+                "The tables: {} nodes' tables of credited days and their sources were read from their homes and compared with their logs both ways, {} rows. {} rows or sources are in a table and were never credited in its node's log (failed). {} days or sources a log credited and never removed aren't in its table (inconclusive). A node with no log is compared with an empty table, and a node that left its community keeps the days it credited there until they age out, so it is compared as any other. {} homes were left unread for a write-ahead log beside their database, and {} nodes of the run have no home under its folder (inconclusive). Of a node's database only the days and their sources are read: assignments, blocks and what waits are judged from the log.",
+                c.tables_read,
+                c.table_rows,
+                c.unlogged.len(),
+                c.absent.len(),
+                c.tables_unread,
+                c.homes_absent
+            )?;
+            for line in c.unlogged.iter().chain(&c.absent).take(EXAMPLES) {
+                writeln!(o, "- {line}")?;
+            }
+            writeln!(o)?;
+            let missed: u64 = c.missed.values().sum();
+            writeln!(
+                o,
+                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, and {} were correctly refused (the worker's own content, a blocked endpoint). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
+                missed,
+                if c.missed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({})",
+                        c.missed
+                            .iter()
+                            .map(|(why, n)| format!("{n} {why}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+                c.refusals,
+                c.from_no_node,
+                c.disagreements.len(),
+                if c.disagreements.is_empty() { "." } else { ":" }
+            )?;
+            for line in c.disagreements.iter().take(EXAMPLES) {
+                writeln!(o, "- {line}")?;
+            }
+            writeln!(o)?;
+            writeln!(
+                o,
+                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer{}. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds.",
+                if self.ev.unregistered.is_empty() {
+                    ""
+                } else {
+                    "; and what stands behind a record the register never saw"
+                }
+            )?;
+            writeln!(o)?;
+        }
+
         writeln!(o, "## What is held, and what it costs")?;
         writeln!(o)?;
         writeln!(
@@ -4128,23 +4580,47 @@ impl Report<'_> {
         writeln!(o)?;
         writeln!(
             o,
-            "A reply no node holds is counted, and isn't called lost here: replies taken back and those under a deleted post aren't among them."
+            "A reply no node holds is counted, and isn't called lost here: replies taken back and those under a deleted post aren't among them. The share is over the nodes there at the day's end: a node that left its community for good is neither one that holds a reply nor one that could."
         )?;
+        if run.meta.copy.is_some() {
+            let took_back = run
+                .before
+                .iter()
+                .filter(|d| matches!(d, Did::TookBack { .. }))
+                .count();
+            let deleted = run
+                .before
+                .iter()
+                .filter(|d| matches!(d, Did::DeletedPost { .. }))
+                .count();
+            writeln!(o)?;
+            if run.dir.join(BEFORE).exists() {
+                writeln!(
+                    o,
+                    "This is a copy, and it took over what its world's owners did before its first day: {took_back} replies taken back and {deleted} posts deleted, left out above as its own are."
+                )?;
+            } else {
+                writeln!(
+                    o,
+                    "This is a copy made before a copy took over what its world's owners did before its first day: replies taken back and posts deleted then are counted above as replies no node holds."
+                )?;
+            }
+        }
         writeln!(o)?;
         let run_days: Vec<RunDay> = read_lines(&run.dir.join("run.jsonl")).unwrap_or_default();
         writeln!(
             o,
-            "| Day | Rounds a node | Mean round, ms | Longest, ms | Listed | Fetched | Stored | Passed by | Pulls made | Timed out | Of the pulls | Failed otherwise | Left for room | Most waiting | Log, MiB | Wall, s | Processor, s | Memory, MiB |"
+            "| Day | Rounds a node | Mean round, ms | Longest, ms | Listed | Fetched | Stored | Passed by | Pulls made | Timed out | Of a node that was off | Of the pulls of nodes on | Failed otherwise | Left for room | Most waiting | Log, MiB | Wall, s | Processor, s | Memory, MiB |"
         )?;
         writeln!(
             o,
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
         )?;
         for c in &shown {
             let rd = run_days.iter().find(|r| r.day == c.day);
             writeln!(
                 o,
-                "| {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 c.day,
                 c.rounds / c.nodes.max(1) as u64,
                 c.round_ms as f64 / c.rounds.max(1) as f64,
@@ -4155,10 +4631,10 @@ impl Report<'_> {
                 c.passed_by,
                 c.pulls,
                 c.timed_out,
-                if c.pulls == 0 {
-                    "–".to_string()
-                } else {
-                    format!("{:.2}%", 100.0 * c.timed_out as f64 / c.pulls as f64)
+                c.timed_out_off,
+                match c.pulls.saturating_sub(c.timed_out_off) {
+                    0 => "–".to_string(),
+                    on => format!("{:.2}%", 100.0 * c.timed_out_on() as f64 / on as f64),
                 },
                 c.failed_otherwise(),
                 c.gone,
@@ -4172,7 +4648,7 @@ impl Report<'_> {
         writeln!(o)?;
         writeln!(
             o,
-            "Pulls made: each time a node asked a peer for a community's records, over all nodes. Timed out: those that stopped on a wait that ran out, the connection's or a request's, and their share of the pulls made; a day with more than {}% has its time marks read as inconclusive. A peer that is off times out too, so a day's share has both in it. Failed otherwise: a busy peer, a refusal, a connection that broke. A run made before these were counted (2026-12-28) has no pulls made.",
+            "Pulls made: each time a node asked a peer for a community's records, over all nodes. Timed out: those that stopped on a wait that ran out, the connection's or a request's, and their share of the pulls made; a day with more than {}% has its time marks read as inconclusive. Of a node that was off: the pulls that timed out because the harness had their peer switched off or out of its community at that round; they are left out of the share, on both sides, since such a pull can only wait out its time (counted from 2026-12-29; a run from before has none, and its share has both in it). Failed otherwise: a busy peer, a refusal, a connection that broke. A run made before these were counted (2026-12-28) has no pulls made.",
             TIMED_OUT_PULLS_PERCENT
         )?;
         writeln!(o)?;
@@ -4365,6 +4841,36 @@ mod tests {
         assert!(day_of(&[(72, pulled(1000, 20, 20))]).kept_up());
         assert!(!day_of(&[(72, pulled(1000, 21, 21))]).kept_up());
         assert!(day_of(&[(72, pulled(0, 0, 0))]).kept_up());
+
+        // A copy that starts with its founders' nodes off. Five nodes,
+        // 720 pulls each; 30 of each node's were of a founder's node and
+        // waited out their time, and 2 more timed out of a node that was
+        // on. Of 3,600 pulls 160 timed out, 4.4%, and the day read as one
+        // the machine didn't keep up with. Without the 150 the harness
+        // made itself, 10 of 3,450 did, 0.3%.
+        let off = |pulls, timed_out, timed_out_off| PulledSum {
+            timed_out_off,
+            ..pulled(pulls, timed_out, timed_out)
+        };
+        let founders_off: Vec<_> = (0..5).map(|_| (72, off(720, 32, 30))).collect();
+        let day = day_of(&founders_off);
+        assert_eq!(
+            (day.pulls, day.timed_out, day.timed_out_off),
+            (3600, 160, 150)
+        );
+        assert_eq!(day.timed_out_on(), 10);
+        assert!(day.kept_up());
+        let uncounted: Vec<_> = (0..5).map(|_| (72, pulled(720, 32, 32))).collect();
+        assert!(!day_of(&uncounted).kept_up());
+        // Nodes that are off excuse only their own pulls: with 16 more of
+        // each node's timed out of nodes that were on, 90 of 3,450 is
+        // 2.6%.
+        let slow_too: Vec<_> = (0..5).map(|_| (72, off(720, 48, 30))).collect();
+        assert!(!day_of(&slow_too).kept_up());
+        // And they are left out of both sides: 21 of 1,000 with one of
+        // them of a node off is 20 of 999, just over 2%.
+        assert!(!day_of(&[(72, off(1000, 21, 1))]).kept_up());
+        assert!(day_of(&[(72, off(1001, 21, 1))]).kept_up());
     }
 
     /// Philosophy's newcomers and Film's are counted apart: each one's
@@ -4439,5 +4945,59 @@ mod tests {
         assert_eq!(spread.share, [0.75, 1.0, 0.0]);
         assert_eq!(spread.judged_all, [2, 1, 0]);
         assert_eq!(spread.share_all, [0.375, 0.5, 0.0]);
+    }
+
+    /// Credited work is met only when everything it is about was
+    /// established. A run whose every credited day is unverified has
+    /// something to judge and nothing established: inconclusive, where a
+    /// run with no credited day at all isn't judged.
+    #[test]
+    fn credited_work_with_nothing_established_is_inconclusive() {
+        let verdict = |credited: credited::Verified| {
+            credit_tally(&credited)
+                .mark("credited_work_verified", 4, Sort::Integrity, "", "")
+                .met_only_if_whole()
+                .verdict
+        };
+        let none = credited::Verified::default;
+        assert_eq!(verdict(none()), Verdict::NotJudged);
+        // Three days, all verified, and their rows compared.
+        let whole = || credited::Verified {
+            credits: 5,
+            allowed_days: 3,
+            verified_days: 3,
+            table_rows: 3,
+            ..none()
+        };
+        assert_eq!(verdict(whole()), Verdict::Met);
+        // One of them unverified.
+        let part = || credited::Verified {
+            verified_days: 2,
+            unverified_days: 1,
+            ..whole()
+        };
+        assert_eq!(verdict(part()), Verdict::Inconclusive);
+        // All of them, and no node's table there to compare.
+        let nothing = || credited::Verified {
+            verified_days: 0,
+            unverified_days: 3,
+            table_rows: 0,
+            homes_absent: 3,
+            ..whole()
+        };
+        assert_eq!(credit_tally(&nothing()).judged, 0);
+        assert_eq!(verdict(nothing()), Verdict::Inconclusive);
+        // A wrongly credited day fails it, whatever else isn't known.
+        let wrong = credited::Wrong {
+            cause: crate::standing::judge::Cause::NoMember,
+            says: "Kim credited Bob a day for a declaration".into(),
+        };
+        assert_eq!(
+            verdict(credited::Verified {
+                wrong: vec![wrong],
+                ..nothing()
+            }),
+            Verdict::Missed
+        );
     }
 }
