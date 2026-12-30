@@ -53,6 +53,8 @@ use crate::{
 
 /// Why what came with a line isn't held: it isn't of it by what was signed.
 const NOT_OF_IT: &str = "no reply that's held with it names it";
+/// Why what came for another reply isn't held: that one isn't.
+const FOR_NOTHING: &str = "the reply it was fetched for isn't held";
 
 /// A reply in hand.
 struct InHand {
@@ -61,6 +63,8 @@ struct InHand {
     under: Option<ObjectId>,
     /// It was listed, and could be stored but for what it lacks.
     lacks: bool,
+    /// The event log says it's in hand, and not yet what became of it.
+    open: bool,
 }
 
 impl InHand {
@@ -69,6 +73,7 @@ impl InHand {
             under: under(&sent.obj),
             sent,
             lacks,
+            open: lacks,
         }
     }
 }
@@ -384,18 +389,28 @@ impl Pull<'_> {
         self.fetch_evidence(pulled, left).await?;
         let mut newcomers = false;
         for id in left.hand.lacking() {
-            if db.community_has(&id)? {
-                continue;
-            }
-            let sent = &left.hand.replies[&id].sent;
-            newcomers |= self.in_hand_stands_on(sent)? != StandsOn::Member;
+            newcomers |= self.in_hand_stands_on(&left.hand.replies[&id].sent)? != StandsOn::Member;
             pulled.passed_by += 1;
-            self.log_sent(sent, &sent.obj, &Ok(Received::NoRoom { essential: false }));
         }
         if newcomers {
             self.core.newcomers_left_out(self.community)?;
         }
+        self.log_ends(left, Received::NoRoom { essential: false });
         Ok(())
+    }
+
+    /// Logs what became of the replies that are in hand as a page ends:
+    /// of those that were to be stored once what they lack had come,
+    /// `became`. The others came for a reply that isn't held either.
+    pub(crate) fn log_ends(&self, left: &mut Unsettled, became: Received) {
+        for held in left.hand.replies.values_mut().filter(|held| held.open) {
+            let became = match held.lacks {
+                true => became.clone(),
+                false => Received::NotHeld { why: FOR_NOTHING },
+            };
+            self.log_sent(&held.sent, &held.sent.obj, &Ok(became));
+            held.open = false;
+        }
     }
 
     /// What the reply `sent`, which is in hand, stands on. One that came
@@ -790,6 +805,7 @@ impl Pull<'_> {
         for id in fresh {
             if let Some(held) = hand.replies.get_mut(&id) {
                 held.sent.again = true;
+                held.open = true;
             } else if let Some(declaration) = hand.declarations.get_mut(&id) {
                 declaration.again = true;
             }
@@ -881,6 +897,7 @@ impl Pull<'_> {
         if let Some(held) = left.hand.replies.get_mut(id) {
             self.log_sent(&held.sent, &held.sent.obj, &why);
             held.sent.again = true;
+            held.open = false;
         }
     }
 

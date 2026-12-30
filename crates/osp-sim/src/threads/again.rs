@@ -52,7 +52,7 @@ use super::{HOUR_MS, MINUTE_MS};
 const WITH_IT_MS: i64 = MINUTE_MS;
 
 /// Less than this free is room again on no node, however small.
-const LEAST: u64 = 1024;
+const LEAST: u64 = 2048;
 
 /// A reply as the run's register has it.
 #[derive(Debug, Clone, Default)]
@@ -324,6 +324,11 @@ pub struct Follow<'a> {
     /// How each reply that waits, or comes now, was asked for, and
     /// whether it had come before.
     route: HashMap<u32, (Option<AskedAs>, bool)>,
+    /// Those that were refused for room and haven't come since: whether
+    /// they had come before, and what was noted of them if so. Still in
+    /// hand, such a one is stored after all if one that's stored needs it
+    /// above itself.
+    refused: HashMap<u32, Option<Again>>,
     went: HashMap<u32, Went>,
     goings: HashMap<u32, u64>,
     exchange: HashMap<u32, Exchange>,
@@ -410,6 +415,7 @@ impl<'a> Follow<'a> {
             stored: HashSet::new(),
             stored_ms: HashMap::new(),
             route: HashMap::new(),
+            refused: HashMap::new(),
             went: HashMap::new(),
             goings: HashMap::new(),
             exchange: HashMap::new(),
@@ -432,11 +438,11 @@ impl<'a> Follow<'a> {
                 self.asked.clear();
             }
             StandingEvent::Asked {
-                request, asked_as, ..
+                request,
+                asked_as: Some(asked_as),
+                ..
             } => {
-                if let Some(asked_as) = asked_as {
-                    self.asked.insert(*request, *asked_as);
-                }
+                self.asked.insert(*request, *asked_as);
             }
             StandingEvent::NewcomersRoom {
                 pressed,
@@ -458,6 +464,7 @@ impl<'a> Follow<'a> {
                     ),
                 });
             }
+            StandingEvent::ListAgain { .. } => self.done.traffic.lists_again += 1,
             StandingEvent::PassedBy { why, ids, .. } => {
                 let n = ids.len() as u64;
                 match why.as_ref() {
@@ -506,9 +513,14 @@ impl<'a> Follow<'a> {
                     return;
                 };
                 if *came_as == CameAs::Waiting {
+                    // One that was in hand waits from now on.
+                    self.waits_from_now(n);
                     return;
                 }
                 self.waits_no_more(n);
+                if let CameAs::Stored { .. } = came_as {
+                    self.needed_after_all(n);
+                }
                 self.became(n, came_as, *at_ms);
             }
             StandingEvent::WaitedOut { id, at_ms, .. } => {
@@ -644,6 +656,7 @@ impl<'a> Follow<'a> {
     fn arrived(&mut self, n: u32, asked_as: Option<AskedAs>, came_as: &CameAs, at_ms: i64) {
         let newcomers = self.replies.get(n).newcomers;
         let before = !self.came.insert(n);
+        self.refused.remove(&n);
         if newcomers {
             let bytes = self.size(n);
             let t = &mut self.done.traffic;
@@ -658,10 +671,7 @@ impl<'a> Follow<'a> {
             // It waits: what becomes of it is said by a later line. One
             // that waits already keeps the way it was asked for.
             CameAs::Waiting => {
-                if !self.waits.contains_key(&n) {
-                    let bytes = self.size(n);
-                    self.waits.insert(n, bytes);
-                    *self.holds.entry(&self.replies.get(n).author).or_insert(0) += bytes;
+                if self.waits_from_now(n) {
                     if newcomers {
                         self.route.insert(n, (asked_as, before));
                     }
@@ -672,6 +682,13 @@ impl<'a> Follow<'a> {
             CameAs::Had => {
                 if newcomers && before {
                     self.note_again(n, Again::Had);
+                }
+            }
+            // In hand while its page is read: it holds nothing here, and a
+            // later line says what became of it.
+            CameAs::InHand => {
+                if newcomers {
+                    self.route.insert(n, (asked_as, before));
                 }
             }
             _ => {
@@ -688,33 +705,63 @@ impl<'a> Follow<'a> {
         match came_as {
             CameAs::Stored { .. } => self.takes_in(n, at_ms),
             CameAs::NoRoom { .. } => {
+                let noted = self.ended(n, Again::NoRoom);
                 if self.replies.get(n).newcomers {
                     self.done.traffic.refused += 1;
+                    self.refused.insert(n, noted);
                 }
-                self.ended(n, Again::NoRoom);
                 self.out.insert(n, self.rooms.len());
             }
-            _ => self.ended(n, Again::NotKept),
+            _ => _ = self.ended(n, Again::NotKept),
         }
     }
 
-    /// The reply isn't on its way any more. If it had come before, what
-    /// became of it this time: `listed`, for one that came from a list.
-    fn ended(&mut self, n: u32, listed: Again) {
-        self.exchange.remove(&n);
-        if let Some((asked_as, true)) = self.route.remove(&n) {
-            self.note_again(
-                n,
-                match asked_as {
-                    Some(AskedAs::Path | AskedAs::Needed) => match listed {
-                        Again::Recovered | Again::LeftOver | Again::WithoutRoom => Again::Context,
-                        _ => Again::ContextNotKept,
-                    },
-                    Some(AskedAs::Thread) => Again::Look,
-                    Some(AskedAs::List) | None => listed,
-                },
-            );
+    /// The reply is stored now, without having come again. If it was
+    /// refused when it came, it was in hand since, and one under it that's
+    /// stored needs it: it's that one's context, and wasn't refused.
+    fn needed_after_all(&mut self, n: u32) {
+        let Some(noted) = self.refused.remove(&n) else {
+            return;
+        };
+        let bytes = self.size(n);
+        let t = &mut self.done.traffic;
+        t.refused = t.refused.saturating_sub(1);
+        if let Some(cell) = noted.and_then(|became| t.again_became.get_mut(&became)) {
+            *cell = (cell.0.saturating_sub(1), cell.1.saturating_sub(bytes));
         }
+        self.route.insert(n, (Some(AskedAs::Path), noted.is_some()));
+    }
+
+    /// The reply waits here from now on, and counts with what its author
+    /// holds. False if it did already.
+    fn waits_from_now(&mut self, n: u32) -> bool {
+        if self.waits.contains_key(&n) {
+            return false;
+        }
+        let bytes = self.size(n);
+        self.waits.insert(n, bytes);
+        *self.holds.entry(&self.replies.get(n).author).or_insert(0) += bytes;
+        true
+    }
+
+    /// The reply isn't on its way any more. If it had come before, what
+    /// became of it this time, which is given back: `listed`, for one that
+    /// came from a list.
+    fn ended(&mut self, n: u32, listed: Again) -> Option<Again> {
+        self.exchange.remove(&n);
+        let Some((asked_as, true)) = self.route.remove(&n) else {
+            return None;
+        };
+        let became = match asked_as {
+            Some(AskedAs::Path | AskedAs::Needed) => match listed {
+                Again::Recovered | Again::LeftOver | Again::WithoutRoom => Again::Context,
+                _ => Again::ContextNotKept,
+            },
+            Some(AskedAs::Thread) => Again::Look,
+            Some(AskedAs::List) | None => listed,
+        };
+        self.note_again(n, became);
+        Some(became)
     }
 
     fn note_again(&mut self, n: u32, became: Again) {
@@ -744,15 +791,21 @@ impl<'a> Follow<'a> {
             self.under.entry(parent).or_default().push(n);
         }
         if !reply.newcomers {
-            self.brings_up(n);
+            // One that was taken back before it came keeps nothing by
+            // itself.
+            if !self.taken_back.contains(&n) || self.held_up(n) {
+                self.brings_up(n);
+            }
             // What was stored above it, as its context.
             self.context_met(n);
             return;
         }
         *self.holds.entry(&reply.author).or_insert(0) += size;
-        // One held under it from a member keeps it with the members'.
+        // One held under it from a member keeps it with the members', and
+        // what it's under with it: a line's answer may be logged first.
         if self.held_up(n) {
             self.moves(n, false);
+            self.brings_up(n);
         }
         self.done.traffic.stored += 1;
         self.context_met(n);
@@ -977,16 +1030,27 @@ impl<'a> Follow<'a> {
     }
 
     /// The replies above a member's that was stored count with the
-    /// members' (6.0d).
+    /// members' (6.0d), up to one that does already. A member's that was
+    /// taken back is passed on the way.
     fn brings_up(&mut self, n: u32) {
         let mut next = self.replies.get(n).parent.as_deref();
         while let Some(parent) = next.and_then(|p| self.replies.of(p)) {
-            if !self.held.get(&parent).is_some_and(|here| here.newcomers) {
+            let Some(here) = self.held.get(&parent) else {
+                break;
+            };
+            if !here.newcomers && !self.passed_on(parent) {
                 break;
             }
             self.moves(parent, false);
             next = self.replies.get(parent).parent.as_deref();
         }
+    }
+
+    /// Whether the held reply `n` is a member's that was taken back: it
+    /// counts with the members' and keeps nothing above it there by
+    /// itself.
+    fn passed_on(&self, n: u32) -> bool {
+        !self.replies.get(n).newcomers && self.held.get(&n).is_some_and(|here| here.deleted)
     }
 
     /// The reply `n` went, or was taken back: those above it count with
@@ -1005,12 +1069,15 @@ impl<'a> Follow<'a> {
                 under.retain(|c| *c != below);
             }
             gone = false;
-            let own = self.replies.get(parent).newcomers;
             let with_members = self.held.get(&parent).is_some_and(|here| !here.newcomers);
-            if !own || !with_members || self.held_up(parent) {
+            if !with_members || self.held_up(parent) {
                 break;
             }
-            self.moves(parent, true);
+            if self.replies.get(parent).newcomers {
+                self.moves(parent, true);
+            } else if !self.passed_on(parent) {
+                break;
+            }
             below = parent;
         }
     }
@@ -1141,6 +1208,37 @@ mod tests {
             self
         }
 
+        /// Reply `n`, which came before, is looked at again: `woke`, by one
+        /// it waited for.
+        fn again(&mut self, n: u8, woke: bool, came_as: CameAs) -> &mut Self {
+            let at_ms = self.tick();
+            let (id, community, kind) = (id(n), Some(community()), Some("reply".into()));
+            let (author, from, arrived_ms) = (peer(), Some(peer()), at_ms);
+            self.events.push(match woke {
+                true => StandingEvent::Woke {
+                    id,
+                    community,
+                    kind,
+                    author,
+                    from,
+                    arrived_ms,
+                    came_as,
+                    at_ms,
+                },
+                false => StandingEvent::Retried {
+                    id,
+                    community,
+                    kind,
+                    author,
+                    from,
+                    arrived_ms,
+                    came_as,
+                    at_ms,
+                },
+            });
+            self
+        }
+
         fn stored(&mut self, n: u8) -> &mut Self {
             self.comes(n, AskedAs::List, &[], CameAs::Stored { woke: 0 })
         }
@@ -1195,6 +1293,7 @@ mod tests {
                 reply(5, "Nora", None),
                 reply(6, "Kim", Some(1)),
                 reply(7, "Mallory", None),
+                reply(8, "Nora", None),
             ],
             [(id(30).to_string(), id(4).to_string(), "Ned".to_string())],
         );
@@ -1381,18 +1480,9 @@ mod tests {
 
         // Woken by it, the one under it is logged first.
         let (replies, mut lines) = full();
-        lines.comes(6, AskedAs::List, &[], CameAs::Waiting);
-        let at_ms = lines.tick();
-        lines.events.push(StandingEvent::Woke {
-            id: id(6),
-            community: Some(community()),
-            kind: Some("reply".into()),
-            author: peer(),
-            from: Some(peer()),
-            arrived_ms: at_ms,
-            came_as: STORED,
-            at_ms,
-        });
+        lines
+            .comes(6, AskedAs::List, &[], CameAs::Waiting)
+            .again(6, true, STORED);
         lines.at_ms -= 1000;
         comes(&mut lines);
         let f = lines.followed(&replies, &[]);
@@ -1405,6 +1495,144 @@ mod tests {
         assert_eq!(f.misses.len(), 1);
         assert_eq!(f.traffic.for_nothing(), (1, BYTES));
         assert_eq!(f.traffic.recovery(), (0, 0));
+    }
+
+    /// A reply in hand has come once, and what became of it is said by a
+    /// later line: stored, refused, or left to wait after all.
+    #[test]
+    fn a_reply_in_hand_comes_once_and_ends_by_a_later_line() {
+        let refused = CameAs::NoRoom { essential: false };
+        let (replies, mut lines) = full();
+        lines
+            .comes(7, AskedAs::List, &[], CameAs::InHand)
+            .again(7, false, STORED);
+        let f = lines.followed(&replies, &[]);
+        let t = &f.traffic;
+        assert_eq!((t.came, t.again, t.stored, t.refused), (6, 0, 6, 0));
+
+        // The next lists offer one that went: in hand it finds no room,
+        // or waits, which is no end yet.
+        for (became, class) in [
+            (refused.clone(), Again::NoRoom),
+            (CameAs::Waiting, Again::Waited),
+            (CameAs::Dropped, Again::NotKept),
+        ] {
+            let (replies, mut lines) = full();
+            lines
+                .comes(1, AskedAs::List, &[], CameAs::InHand)
+                .again(1, false, became.clone());
+            let f = lines.followed(&replies, &[]);
+            let t = &f.traffic;
+            assert_eq!((t.again, t.stored_again), (1, 0));
+            assert_eq!(t.refused, u64::from(became == refused));
+            assert_eq!(t.again_became, BTreeMap::from([(class, (1, BYTES))]));
+            assert_eq!(f.misses, []);
+        }
+        // Waiting, it counts with what its author holds: Nora has more
+        // than Ned would then, and with one that was refused she hasn't.
+        for (became, misses) in [(CameAs::Waiting, 0), (refused, 1)] {
+            let (replies, mut lines) = full();
+            lines
+                .comes(8, AskedAs::List, &[], CameAs::InHand)
+                .again(8, false, became)
+                .goes(4, "Ned", GoneWhy::Fit, None)
+                .room(BYTES)
+                .room(0)
+                .comes(4, AskedAs::List, &[(5, "Nora", PAST)], STORED);
+            assert_eq!(lines.followed(&replies, &[]).misses.len(), misses);
+        }
+    }
+
+    /// Refused as a list's and still in hand, a reply is stored after all
+    /// for one under it: that's context, and it wasn't fetched for
+    /// nothing. With nothing under it stored it's a failure like any.
+    #[test]
+    fn a_reply_refused_from_a_list_may_be_context_for_the_next() {
+        let refused = CameAs::NoRoom { essential: false };
+        let (replies, mut lines) = full();
+        lines.comes(1, AskedAs::List, &[], refused.clone()).comes(
+            6,
+            AskedAs::List,
+            &[],
+            CameAs::InHand,
+        );
+        lines.goes(2, "Mallory", PAST, Some(1));
+        lines.again(1, false, STORED).again(6, false, STORED);
+        let f = lines.followed(&replies, &[]);
+        assert_eq!(f.misses, []);
+        assert_eq!(why(&f), [(StoredAgain::Context, 1)]);
+        let t = &f.traffic;
+        assert_eq!((t.came, t.again, t.refused), (6, 1, 0));
+        assert_eq!((t.recovery(), t.for_nothing()), ((1, BYTES), (0, 0)));
+
+        let (replies, mut lines) = full();
+        lines.comes(1, AskedAs::List, &[], refused).tick();
+        lines.goes(2, "Mallory", PAST, Some(1));
+        lines.again(1, false, STORED);
+        let f = lines.followed(&replies, &[]);
+        assert_eq!(f.misses.len(), 1);
+        assert_eq!(f.traffic.for_nothing(), (1, BYTES));
+    }
+
+    /// What a member's answer keeps with the members' is all of what's
+    /// above it, whichever is logged first, and past a member's reply that
+    /// was taken back. Ned's two are under each other, then one Kim took
+    /// back, then her answer. While it's held he holds nothing among the
+    /// newcomers', so Mallory's place is his to take. Once she takes that
+    /// back too he holds both again.
+    #[test]
+    fn what_is_above_a_members_answer_counts_with_the_members() {
+        let replies = Replies::new(
+            [
+                reply(1, "Ned", None),
+                reply(2, "Ned", Some(1)),
+                reply(3, "Kim", Some(2)),
+                reply(4, "Kim", Some(3)),
+                reply(5, "Mallory", None),
+                reply(6, "Mallory", None),
+                reply(7, "Ned", None),
+            ],
+            [
+                (id(30).to_string(), id(3).to_string(), "Kim".to_string()),
+                (id(31).to_string(), id(4).to_string(), "Kim".to_string()),
+            ],
+        );
+        let back = |lines: &mut Lines| {
+            // One more of Ned's went since, room came free and was taken.
+            lines.stored(7).tick();
+            lines
+                .goes(7, "Ned", GoneWhy::Fit, None)
+                .room(BYTES)
+                .room(0)
+                .comes(7, AskedAs::List, &[(5, "Mallory", PAST)], STORED);
+        };
+        // By itself the one she took back keeps nothing.
+        let mut lines = Lines::default();
+        lines.room(6 * BYTES).stored(5).stored(6);
+        lines.comes(30, AskedAs::Needed, &[], CameAs::Waiting);
+        lines.stored(1).stored(2).stored(3);
+        back(&mut lines);
+        assert_eq!(lines.followed(&replies, &[]).misses.len(), 1);
+        for order in [[1, 2, 3, 4], [4, 3, 2, 1], [4, 1, 2, 3], [4, 3, 1, 2]] {
+            let mut lines = Lines::default();
+            lines.room(6 * BYTES).stored(5).stored(6);
+            lines.comes(30, AskedAs::Needed, &[], CameAs::Waiting);
+            for n in order {
+                lines.stored(n);
+            }
+            let mut later = Lines {
+                at_ms: lines.at_ms,
+                requests: lines.requests,
+                events: lines.events.clone(),
+                rows: Vec::new(),
+            };
+            back(&mut lines);
+            assert_eq!(lines.followed(&replies, &[]).misses, [], "{order:?}");
+            later.comes(31, AskedAs::List, &[], STORED);
+            back(&mut later);
+            let f = later.followed(&replies, &[]);
+            assert_eq!(f.misses.len(), 1, "{order:?}");
+        }
     }
 
     /// A page of an opened thread is a reason only if the harness says

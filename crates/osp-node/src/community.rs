@@ -3137,15 +3137,6 @@ pub(crate) struct Unsettled {
     pub hand: Hand,
 }
 
-impl Unsettled {
-    /// The reading ends on an error: what the list has to offer again, with
-    /// the replies that aren't stored since they lack something.
-    fn stopped(mut self) -> HashSet<ObjectId> {
-        self.held_back.extend(self.hand.lacking());
-        self.held_back
-    }
-}
-
 /// A record as a peer sent it.
 pub(crate) struct Sent {
     /// The request it answers, in the event log.
@@ -3675,10 +3666,10 @@ impl Pull<'_> {
             }
         };
         if let Err(e) = fetched {
-            return Ok((left.stopped(), Some(e)));
+            return Ok((self.stopped(left), Some(e)));
         }
         if let Err(e) = self.fetch_tombstones(&unheld, pulled).await {
-            return Ok((left.stopped(), Some(e)));
+            return Ok((self.stopped(left), Some(e)));
         }
         if discussion {
             let offered: HashSet<ObjectId> = offered.into_iter().collect();
@@ -3689,7 +3680,7 @@ impl Pull<'_> {
                     .await
                 {
                     Ok(()) => (left.held_back, None),
-                    Err(e) => (left.stopped(), Some(e)),
+                    Err(e) => (self.stopped(left), Some(e)),
                 },
             );
         }
@@ -3790,13 +3781,23 @@ impl Pull<'_> {
             .map(|r| (r.id, *r))
             .collect();
         let mut left = Unsettled::default();
-        self.fetch_talk(AskedAs::Thread, &lacking, &hints, pulled, &mut left)
-            .await?;
+        let mut path_pages = MAX_PATH_PAGES;
+        let fetched = self
+            .fetch_talk(AskedAs::Thread, &lacking, &hints, pulled, &mut left)
+            .await;
         // One that lacks the reply it's under: this peer stored that one
         // later, or this node let it go. The path above it.
-        let mut path_pages = MAX_PATH_PAGES;
-        self.complete(&records, |_| false, &mut path_pages, pulled, &mut left)
-            .await?;
+        let completed = match fetched {
+            Ok(()) => {
+                self.complete(&records, |_| false, &mut path_pages, pulled, &mut left)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = completed {
+            self.stopped(left);
+            return Err(e);
+        }
         let mut stored = 0;
         let mut unkept = 0;
         for r in &records {
@@ -3964,6 +3965,15 @@ impl Pull<'_> {
             true => self.core.log_again(self.peer, obj, became),
             false => self.core.log_came(sent.request, self.peer, obj, became),
         }
+    }
+
+    /// The reading of a page ends on an error: what the list has to offer
+    /// again, with the replies that aren't stored since they lack
+    /// something.
+    fn stopped(&self, mut left: Unsettled) -> HashSet<ObjectId> {
+        left.held_back.extend(left.hand.lacking());
+        self.log_ends(&mut left, Received::Dropped);
+        left.held_back
     }
 
     /// Runs `came`, an answer of this peer's, through the checking path in

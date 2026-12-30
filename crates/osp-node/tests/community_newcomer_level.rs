@@ -239,6 +239,9 @@ struct Seen {
 
 fn seen(node: &Node, flood: &Flood) -> Seen {
     let mut seen = Seen::default();
+    // What the node had in hand while it read a page: of each the log says
+    // what became of it.
+    let mut in_hand: HashSet<ObjectId> = HashSet::new();
     for line in node.take_standing_events() {
         let (id, came_as, sent) = match line.event {
             StandingEvent::Came {
@@ -273,11 +276,16 @@ fn seen(node: &Node, flood: &Flood) -> Seen {
         if !flood.place.contains_key(&id) {
             continue;
         }
+        match came_as {
+            CameAs::InHand => _ = in_hand.insert(id),
+            _ => _ = in_hand.remove(&id),
+        }
         let one = seen.replies.entry(id).or_default();
         one.times += usize::from(sent);
         one.stored += usize::from(matches!(came_as, CameAs::Stored { .. }));
         one.refused += usize::from(matches!(came_as, CameAs::NoRoom { .. }));
     }
+    assert_eq!(in_hand, HashSet::new(), "in hand, and nothing said after");
     seen
 }
 

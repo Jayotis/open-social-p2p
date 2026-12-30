@@ -879,6 +879,8 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
         // Each record asked for: when, and of which node.
         let mut asked: BTreeMap<String, (i64, Option<usize>)> = BTreeMap::new();
         let mut waiting: HashMap<String, i64> = HashMap::new();
+        // Come and in the node's memory while the page is read: when.
+        let mut in_hand: BTreeMap<String, i64> = BTreeMap::new();
         let file = File::open(&path).with_context(|| path.display().to_string())?;
         for line in BufReader::new(file).lines() {
             let Ok(Logged { event, .. }) = serde_json::from_str::<Logged>(&line?) else {
@@ -909,6 +911,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                         if is_reply(&id, None) == Some(true) {
                             became("asked, and the node restarted");
                         }
+                    }
+                    for _ in std::mem::take(&mut in_hand) {
+                        became("come, and the node restarted before it was stored");
                     }
                 }
                 StandingEvent::Asked {
@@ -976,6 +981,11 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                                 taken.ok();
                             }
                         }
+                        (CameAs::InHand, _) => {
+                            if reply {
+                                in_hand.insert(id, at_ms);
+                            }
+                        }
                         (CameAs::Waiting, _) => {
                             // Its 20 minutes run from when it first
                             // came, whatever came again since.
@@ -1010,10 +1020,14 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     // Looked at and left waiting for something else: it
                     // waits on, from when it first came. What becomes of
                     // it is still owed.
+                    let held = in_hand.remove(&id);
                     if came_as == CameAs::Waiting {
+                        if let Some(since) = held {
+                            waiting.entry(id).or_insert(since);
+                        }
                         continue;
                     }
-                    let since = waiting.remove(&id);
+                    let since = waiting.remove(&id).or(held);
                     let reply = since.is_some();
                     let n = run.rec_n.get(&id).copied();
                     match why_not(&came_as) {
@@ -1190,6 +1204,23 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                     });
                 }
                 _ => {}
+            }
+        }
+        // A page is read in one pull, and says at its end what became of
+        // each it had in hand: also when it breaks off.
+        for (id, at) in in_hand {
+            if at + TAKEN_WITHIN_MS < run.end_ms {
+                became("come, not stored, and no reason logged");
+                taken.fail(|| {
+                    format!(
+                        "{} had reply {} in hand at {}, and nothing says what became of it",
+                        run.name(x),
+                        Run::short(&id),
+                        run.when(at)
+                    )
+                });
+            } else {
+                became("in hand as the run ended");
             }
         }
         // The longest waiting first, so a run's report names the same
