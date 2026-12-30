@@ -75,6 +75,7 @@ use crate::{
     db::{
         BlobHold,
         community::Came,
+        community_discussion::DiscussionRoom,
         community_peers::{Referral, ReferralTurn, TriesOut},
         community_reopened::Before,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
@@ -1226,6 +1227,16 @@ impl Core {
         let mut rechecks = self.db.rechecks_due(community, now)?;
         rechecks.retain(|p| !self.waiting_for(p, BusyPath::Pull));
         potential_order.extend(shuffled(rechecks.clone()));
+        // One peer's list is read again for the newcomers' talk that was
+        // passed by, if there's room for it now (ADR 0049, 6.0f). Of its
+        // kind that peer is asked first. It takes no place of its own: if
+        // it can't be asked now, its list is read when it next is.
+        let again = self.read_again_for_room(community)?;
+        let again_first = |mut peers: Vec<EndpointId>| {
+            // Stable: the others stay as they were.
+            peers.sort_by_key(|peer| Some(*peer) != again);
+            peers
+        };
         let mut used = HashSet::new();
         let mut answered = false;
         let mut answered_by = Vec::new();
@@ -1267,8 +1278,8 @@ impl Core {
                 }
             }
             for (ordered, place) in [
-                (shuffled(partners), PlaceKind::Partner),
-                (shuffled(unworked), PlaceKind::Unworked),
+                (again_first(shuffled(partners)), PlaceKind::Partner),
+                (again_first(shuffled(unworked)), PlaceKind::Unworked),
                 (potential_order, PlaceKind::Potential),
             ] {
                 let mut place = place;
@@ -1276,7 +1287,7 @@ impl Core {
                 candidates.retain(|p| !used.contains(p));
                 if candidates.is_empty() {
                     place = PlaceKind::Fallback;
-                    candidates = shuffled(reachable.clone());
+                    candidates = again_first(shuffled(reachable.clone()));
                     candidates.retain(|p| !used.contains(p));
                 }
                 let mut attempts = 0;
@@ -3357,9 +3368,13 @@ impl Pull<'_> {
     /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
     /// minutes after this peer sent it; in discussion, one the list dates
     /// at or before `since`, this node's horizon, one at or before
-    /// `tried` in the list, any while discussion has no room and none of
-    /// its own to give, and a delete of a record this node doesn't hold. Only a record with no room, in the other scopes,
-    /// marks the community behind.
+    /// `tried` in the list, a reply its author took back, any while
+    /// discussion has no room and none of its own to give, and a delete of
+    /// a record this node doesn't hold. While newcomers' talk is under
+    /// pressure, also a newcomer's reply the store would refuse, and one
+    /// whose entry gives no author or no date: those are offered again
+    /// once there's room (`community_room_again`). Only a record with
+    /// no room, in the other scopes, marks the community behind.
     async fn fetch_lacking(
         &self,
         scope: Scope,
@@ -3379,10 +3394,19 @@ impl Pull<'_> {
             true => self.core.discussion_full(self.community)?,
             false => self.core.ordinary_full(self.community),
         };
+        // Whether newcomers' talk is under pressure here, in the room this
+        // community has for it: then the store is asked of each reply a
+        // newcomer signed whether it would take it (6.0f, amended
+        // 2026-12-30).
+        let pressed_in = match discussion {
+            true => self.core.newcomers_pressed_in(self.community)?,
+            false => None,
+        };
         let now = now_ms();
         let mut lacking = Vec::new();
         let mut deletes = Vec::new();
         let mut passed_over = false;
+        let mut past_level = false;
         // For the simulator's log: the discussion passed by, with why.
         #[cfg(feature = "sim")]
         let mut passed: Vec<(ObjectId, &'static str)> = Vec::new();
@@ -3429,6 +3453,26 @@ impl Pull<'_> {
             {
                 pulled.passed_by += 1;
                 pass(r.id, "day_full");
+                continue;
+            }
+            // A reply its author took back, by a tombstone here (6.0g):
+            // its text wouldn't be taken. It's fetched only where another
+            // reply is held under it (`fetch_path`).
+            if discussion
+                && r.kind == "reply"
+                && let Some(author) = r.author
+                && db.discussion_entombed(&r.id, &author)?
+            {
+                pulled.passed_by += 1;
+                pass(r.id, "entombed");
+                continue;
+            }
+            if let Some(room) = &pressed_in
+                && let Some(why) = self.past_level(r, room)?
+            {
+                past_level = true;
+                pulled.passed_by += 1;
+                pass(r.id, why);
                 continue;
             }
             if full
@@ -3495,6 +3539,9 @@ impl Pull<'_> {
         if passed_over {
             db.set_behind(self.community, true)?;
         }
+        if past_level {
+            db.newcomers_passed_by(self.community)?;
+        }
         if let Some(bytes) = short {
             db.discussion_passed_for_room(self.community, &self.peer, bytes)?;
         }
@@ -3510,7 +3557,6 @@ impl Pull<'_> {
             };
             (r.kind != "delete", dated)
         });
-        let mut ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
         // What the list said of each, to hold what comes against.
         let hints: HashMap<ObjectId, &HeldRecord> = lacking
             .iter()
@@ -3537,14 +3583,14 @@ impl Pull<'_> {
                 )
                 .await
             {
-                Ok(came) => ids.retain(|id| !came.contains(id)),
+                Ok(came) => lacking.retain(|r| !came.contains(&r.id)),
                 Err(e) => return Ok((held_back, Some(e))),
             }
         }
         if let Err(e) = self
-            .fetch(
-                AskedAs::List,
-                &ids,
+            .fetch_listed(
+                scope,
+                &lacking,
                 &hints,
                 pulled,
                 &mut held_back,
@@ -3607,6 +3653,82 @@ impl Pull<'_> {
         Ok((held_back, None))
     }
 
+    /// Whether the reply `entry` names is passed by in this peer's list
+    /// while newcomers' talk is under pressure in `room`, and why (6.0f,
+    /// amended 2026-12-30): a newcomer's reply this node's store would
+    /// refuse, held against what the node has of its author and of the
+    /// others now; or one its entry gives no author or no date of, which
+    /// the store can't be asked of. Fetched, the first would be refused,
+    /// or take the place of one that the next list offers.
+    fn past_level(
+        &self,
+        entry: &HeldRecord,
+        room: &DiscussionRoom,
+    ) -> Result<Option<&'static str>> {
+        if entry.kind != "reply" {
+            return Ok(None);
+        }
+        let (Some(author), Some(published_ms)) = (entry.author, entry.published_ms) else {
+            return Ok(Some("no_hint"));
+        };
+        let refused = self.core.db.discussion_would_refuse(
+            self.community,
+            &author,
+            published_ms,
+            &entry.id,
+            room,
+            &self.core.signer.identity(),
+        )?;
+        Ok(refused.then_some("past_level"))
+    }
+
+    /// Fetches the records that `entries` of this peer's list in `scope`
+    /// name, in that order ([`Pull::fetch`]). A page of a list can be a
+    /// thousand entries, and what this node's store would take of
+    /// newcomers' talk changes as they come: so of discussion it's asked
+    /// again before each request ([`Pull::past_level`]). What's asked for
+    /// before an error ends it is settled, and the rest is held back.
+    async fn fetch_listed(
+        &self,
+        scope: Scope,
+        entries: &[&HeldRecord],
+        hints: &HashMap<ObjectId, &HeldRecord>,
+        pulled: &mut Pulled,
+        held_back: &mut HashSet<ObjectId>,
+        missing: &mut Vec<ObjectId>,
+    ) -> Result<()> {
+        let mut left = entries.iter();
+        while left.len() > 0 {
+            let pressed_in = match scope {
+                Scope::Discussion => self.core.newcomers_pressed_in(self.community)?,
+                _ => None,
+            };
+            let (mut asked, mut passed) = (Vec::new(), Vec::new());
+            while asked.len() < MAX_GET_IDS
+                && let Some(entry) = left.next()
+            {
+                let why = match &pressed_in {
+                    Some(room) => self.past_level(entry, room)?,
+                    None => None,
+                };
+                match why {
+                    Some(why) => passed.push((entry.id, why)),
+                    None => asked.push(entry.id),
+                }
+            }
+            if !passed.is_empty() {
+                pulled.passed_by += passed.len();
+                self.core.db.newcomers_passed_by(self.community)?;
+                #[cfg(feature = "sim")]
+                self.core.log_passed_by(self.community, self.peer, passed);
+            }
+            self.fetch(AskedAs::List, &asked, hints, pulled, held_back, missing)
+                .await
+                .inspect_err(|_| held_back.extend(left.clone().map(|entry| entry.id)))?;
+        }
+        Ok(())
+    }
+
     /// Of the listed replies `lacking`, fetches the oldest of each author
     /// this node holds nothing from, and then what those wait for: their
     /// authors' declarations, and the vouchers their bases name. The rest
@@ -3624,20 +3746,36 @@ impl Pull<'_> {
     ) -> Result<HashSet<ObjectId>> {
         let db = &self.core.db;
         let mut heard: HashMap<iroh::PublicKey, bool> = HashMap::new();
-        let mut first = Vec::new();
+        let mut unheard = Vec::new();
         for r in lacking.iter().filter(|r| r.kind == "reply") {
             let Some(author) = r.author else { continue };
             if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author)
                 && !*new.insert(db.discussion_heard(self.community, &author)?)
             {
-                first.push(r.id);
+                unheard.push(*r);
             }
         }
-        if first.is_empty() {
+        if unheard.is_empty() {
             return Ok(HashSet::new());
         }
-        self.fetch(asked_as, &first, hints, pulled, held_back, missing)
-            .await?;
+        let first: Vec<ObjectId> = unheard.iter().map(|r| r.id).collect();
+        match asked_as {
+            AskedAs::List => {
+                self.fetch_listed(
+                    Scope::Discussion,
+                    &unheard,
+                    hints,
+                    pulled,
+                    held_back,
+                    missing,
+                )
+                .await?;
+            }
+            _ => {
+                self.fetch(asked_as, &first, hints, pulled, held_back, missing)
+                    .await?;
+            }
+        }
         let mut seen = HashSet::new();
         let mut early = Vec::new();
         for id in std::mem::take(missing) {

@@ -394,7 +394,7 @@ fn signed(tx: &Transaction, id: &ObjectId) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn parsed(signed: &str) -> Result<CommunityRecord> {
+pub(super) fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: osp_proto::SignedObject =
         serde_json::from_str(signed).context("corrupt community record")?;
     match obj.stored_payload()? {

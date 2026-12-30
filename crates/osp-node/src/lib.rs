@@ -28,6 +28,7 @@ mod community_opened;
 mod community_placements;
 pub mod community_reading;
 mod community_replies;
+mod community_room_again;
 mod community_sponsorship;
 mod community_traffic;
 pub mod community_visit;

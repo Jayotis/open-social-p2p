@@ -86,6 +86,10 @@ pub(crate) struct Room {
     /// and how room moves it come with replies (6.2); until then no
     /// community has one unless a test sets it.
     pub(crate) horizons: Mutex<std::collections::BTreeMap<CommunityId, i64>>,
+    /// Where this node is in reading each community's lists again for the
+    /// newcomers' talk it passed by (`community_room_again`).
+    pub(crate) turns:
+        Mutex<std::collections::BTreeMap<CommunityId, crate::community_room_again::Turn>>,
     /// For the simulator's log: how each community's newcomers stood to
     /// their room when it was last logged.
     #[cfg(feature = "sim")]
@@ -120,6 +124,7 @@ impl Room {
             own_refused: Mutex::new(BTreeSet::new()),
             tried_room: Mutex::new(Default::default()),
             horizons: Mutex::new(Default::default()),
+            turns: Mutex::new(Default::default()),
             #[cfg(feature = "sim")]
             newcomers_stood: Mutex::new(Default::default()),
             fetching: AtomicUsize::new(0),

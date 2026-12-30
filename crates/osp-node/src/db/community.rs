@@ -32,7 +32,8 @@ use super::{
     community_budget::{
         Admission, Admitted, Freed, GivesRoom, OrdinaryRecords, release_copies_in, remove_former_in,
     },
-    community_discussion::{self, DiscussionRoom, Parked, Part},
+    community_discussion::{self, DiscussionRoom, Parked, Part, Wants},
+    community_level,
     community_placements::{self, Keeping, Taking},
     community_reading,
     community_replies::{self, Checked},
@@ -719,7 +720,6 @@ impl Db {
         }
         let text_json = text.map(serde_json::to_string).transpose()?;
         let waiting = Waiting {
-            conn: &conn,
             obj,
             id: &id,
             community: &community,
@@ -903,43 +903,52 @@ impl Db {
             if let Some((part, size)) = talk
                 && !room.woken
             {
+                let author = record.actor.to_string();
                 // The reply it's under doesn't go for it.
                 let under = reply.as_ref().and_then(|r| r.parent).map(|p| p.to_string());
-                // What went for one that doesn't fit is undone.
-                tx.execute_batch("SAVEPOINT room")?;
+                // A reply takes the place of no newer one of its author's
+                // in the newcomers' part, nor does the declaration that a
+                // reply waits for. A delete is held against none.
+                let dated = if reply.is_some() {
+                    Some((published_ms, id.to_string()))
+                } else if evidence {
+                    community_level::newest_waiting_for(&tx, &id.to_string())?
+                        .map(|(at, reply, _)| (at, reply))
+                } else {
+                    None
+                };
+                let wants = Wants {
+                    own: a.own,
+                    dated: dated.as_ref().map(|(at, id)| (*at, id.as_str())),
+                    older: older.as_deref(),
+                    under: under.as_deref(),
+                    ..Wants::of(part, &author, size)
+                };
                 let mut made = community_discussion::make_room(
                     &tx,
                     &community,
-                    part,
-                    &record.actor.to_string(),
-                    size,
+                    &wants,
                     room,
                     a.owner.as_deref(),
-                    a.own,
-                    older.as_deref(),
-                    under.as_deref(),
-                    None,
                     now,
                 )?;
-                if made.is_none() {
-                    tx.execute_batch("ROLLBACK TO room")?;
-                    // A declaration with no room: the replies waiting for
-                    // it are its author's, and the last of them to come
-                    // give it theirs.
-                    if evidence
-                        && let Some(gone) = community_discussion::give_waiting_for(
-                            &tx,
-                            &id.to_string(),
-                            size.saturating_sub(room.free),
-                        )?
-                    {
-                        made = Some(Freed {
-                            records: vec![(community, gone)],
-                            ..Freed::default()
-                        });
-                    }
+                // A declaration with no room: the replies waiting for it are
+                // its author's, and the last of them to come give it
+                // theirs.
+                if made.is_none()
+                    && evidence
+                    && let Some(gone) = community_discussion::give_waiting_for(
+                        &tx,
+                        &id.to_string(),
+                        size.saturating_sub(room.free),
+                    )?
+                {
+                    community_level::note_newcomers_short(&tx, &community.to_string())?;
+                    made = Some(Freed {
+                        records: vec![(community, gone)],
+                        ..Freed::default()
+                    });
                 }
-                tx.execute_batch("RELEASE room")?;
                 match made {
                     Some(gone) => {
                         freed.records.extend(gone.records);
@@ -948,18 +957,28 @@ impl Db {
                     None => {
                         let c = community.to_string();
                         let mut freed = Freed::default();
+                        let mut with_it = 0;
                         if evidence {
                             // The replies that waited for it go with it:
                             // all of them together don't make its room.
-                            let gone =
-                                community_discussion::drop_waiting_for(&tx, &id.to_string())?;
-                            if gone > 0 {
-                                freed.records.push((community, gone));
+                            with_it = community_discussion::drop_waiting_for(&tx, &id.to_string())?;
+                            if with_it > 0 {
+                                freed.records.push((community, with_it));
                             }
-                        } else if part == Part::Members && !a.own {
-                            // Talk this node would keep, and can't: what
-                            // has to be free before it lists again.
-                            community_discussion::note_short(&tx, &c, from.as_ref(), size)?;
+                        }
+                        // Talk this node would keep, and can't: what has
+                        // to be free before it lists again. A newcomer's
+                        // is owed none, and offered again once there is.
+                        match part {
+                            _ if a.own => {}
+                            Part::Members => {
+                                community_discussion::note_short(&tx, &c, from.as_ref(), size)?;
+                            }
+                            Part::Newcomers => {
+                                community_discussion::newcomers_refused(
+                                    &tx, &community, room, with_it,
+                                )?;
+                            }
                         }
                         tx.commit()?;
                         return Ok((no_room, freed));
@@ -2021,7 +2040,6 @@ fn take_pending(tx: &Transaction, id: &str) -> Result<Option<Ready>> {
 
 /// A record that has to wait, and what's kept of it meanwhile.
 struct Waiting<'a> {
-    conn: &'a Connection,
     obj: &'a SignedObject,
     id: &'a ObjectId,
     community: &'a CommunityId,
@@ -2083,47 +2101,53 @@ impl Waiting<'_> {
             && !room.woken
         {
             // A reply that waits, for its author's declaration or a
-            // voucher, doesn't wait in the room of the reply it's under.
-            let under = ReplyFacts::of(*self.id, self.record)
-                .and_then(|r| r.parent)
-                .map(|p| p.to_string());
+            // voucher, doesn't wait in the room of the reply it's under,
+            // nor in that of a newer one of its author's.
+            let reply = ReplyFacts::of(*self.id, self.record);
+            let (author, id) = (self.record.actor.to_string(), self.id.to_string());
+            let under = reply.as_ref().and_then(|r| r.parent).map(|p| p.to_string());
+            let wants = Wants {
+                own: a.own,
+                dated: reply
+                    .as_ref()
+                    .map(|r| (r.published_ms.min(self.arrived), id.as_str())),
+                under: under.as_deref(),
+                ..Wants::of(Part::Newcomers, &author, bytes as u64)
+            };
             let made = community_discussion::make_room(
                 &tx,
                 self.community,
-                Part::Newcomers,
-                &self.record.actor.to_string(),
-                bytes as u64,
+                &wants,
                 room,
                 a.owner.as_deref(),
-                a.own,
-                None,
-                under.as_deref(),
-                None,
                 self.arrived,
             )?;
             match made {
                 Some(gone) => freed = gone,
                 None => {
-                    // Dropping `tx` undoes what went.
-                    drop(tx);
                     // A recognized member's, by the standing a round last
                     // found: talk this node would keep, and can't. What
                     // has to be free before it lists again, as for a
                     // member's reply that was checked and found no room.
-                    // Anyone else's is owed none.
+                    // Anyone else's is owed none, and offered again once
+                    // there is.
                     let member = matches!(
-                        community_standing::read(self.conn, self.community, &self.record.actor)?
-                            .status,
+                        community_standing::read(&tx, self.community, &self.record.actor)?.status,
                         standing::Status::Member { .. }
                     );
-                    if member && !a.own {
-                        community_discussion::note_short(
-                            self.conn,
+                    match member {
+                        _ if a.own => {}
+                        true => community_discussion::note_short(
+                            &tx,
                             &self.community.to_string(),
                             self.from.as_ref(),
                             bytes as u64,
-                        )?;
+                        )?,
+                        false => {
+                            community_discussion::newcomers_refused(&tx, self.community, room, 0)?
+                        }
                     }
+                    tx.commit()?;
                     return Ok((no_room, Freed::default()));
                 }
             }

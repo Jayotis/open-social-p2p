@@ -169,8 +169,11 @@ pub enum StandingEvent {
     },
     /// Discussion `peer` listed that this node lacks and didn't ask for,
     /// and why (ADR 0049, 6.0f): `waited_out` its 20 minutes from that
-    /// peer, `before_horizon`, its author's `day_full` here, `no_room`,
-    /// or a delete of a record this node doesn't hold (`unheld`). With
+    /// peer, `before_horizon`, its author's `day_full` here, `entombed` by
+    /// its author's delete, `no_room`, or a delete of a record this node
+    /// doesn't hold (`unheld`). While newcomers' talk is under pressure
+    /// also a newcomer's reply the store would refuse (`past_level`), and
+    /// a reply whose entry gives no author or no date (`no_hint`). With
     /// `Asked`, everything a peer listed that this node lacked. Logged by
     /// builds with `sim` only, for stage 6.5's harness.
     PassedBy {
@@ -209,6 +212,15 @@ pub enum StandingEvent {
         free: u64,
         /// The community's room on this node, records and files.
         room: u64,
+        at_ms: i64,
+    },
+    /// This node's cursor in `peer`'s list of `community`'s discussion
+    /// was put back to its start: there's room again for the newcomers'
+    /// talk it passed by (ADR 0049, 6.0f; `community_room_again`). Logged
+    /// by builds with `sim` only, for stage 6.5's harness.
+    ListAgain {
+        community: CommunityId,
+        peer: EndpointId,
         at_ms: i64,
     },
     /// A record in the answer to `request` that it didn't ask for, before

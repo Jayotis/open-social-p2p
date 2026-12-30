@@ -71,7 +71,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use super::{
     Db,
     community_budget::{Admission, Admitted},
-    community_discussion::{Part, held, make_room, tenth},
+    community_discussion::{Part, Wants, held, make_room, tenth},
     community_threads,
 };
 use crate::community::Received;
@@ -781,19 +781,17 @@ impl Db {
             peers.drain(..peers.len().saturating_sub(most as usize));
             // One more than before, and no other thread's in its place.
             if peers.len() > had && forgot == 0 {
-                tx.execute_batch("SAVEPOINT room")?;
+                let wants = Wants {
+                    older: Some(&t),
+                    spared: Some(&t),
+                    ..Wants::of(Part::Members, "", ONE)
+                };
                 match make_room(
                     &tx,
                     community,
-                    Part::Members,
-                    "",
-                    ONE,
+                    &wants,
                     room,
                     admission.owner.as_deref(),
-                    false,
-                    Some(&t),
-                    None,
-                    Some(&t),
                     now,
                 )? {
                     Some(went) => {
@@ -802,11 +800,9 @@ impl Db {
                         read.copies = went.copies;
                     }
                     None => {
-                        tx.execute_batch("ROLLBACK TO room")?;
                         peers.remove(0);
                     }
                 }
-                tx.execute_batch("RELEASE room")?;
             }
             let blob: Vec<u8> = peers.iter().flat_map(|p| *p.as_bytes()).collect();
             tx.prepare_cached(

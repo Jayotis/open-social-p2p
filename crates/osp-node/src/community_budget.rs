@@ -250,6 +250,7 @@ impl RecordRooms {
                 r.free_for_talk(free, free)
             },
             media_room: r.media,
+            all: r.room,
             woken: false,
         })
     }
@@ -517,6 +518,7 @@ impl Core {
                 && room.free_for_talk(unheld, free) >= SMALL_RECORD.max(room.room / 10).max(pushed)
                 && self.db.discussion_room_given(c, now_ms())?
             {
+                self.lists_start_over(c)?;
                 debug!(community = %c.fmt_short(), "room again: discussion is listed from further back");
             }
             // For the records passed over, the room discussion could
@@ -561,6 +563,11 @@ impl Core {
         }
         self.community_room
             .tried_room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c, _| by.contains_key(c));
+        self.community_room
+            .turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|c, _| by.contains_key(c));
