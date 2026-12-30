@@ -129,7 +129,7 @@ Two rules, accepted on review, give every node a thread it can show whole withou
 **The horizon.** A node doesn't keep a community's whole discussion unless it has the room.
 
 - When Jo subscribes, his node's horizon for the community is 30 days back (provisional, accepted for testing). It asks peers only for replies dated after the horizon. Older replies come only as the context of newer ones, or when Jo opens their thread.
-- When discussion needs room (6.0d), the node lets tips go, oldest first, and the horizon moves forward to the date of the newest reply it let go. A reply let go this way isn't asked for again.
+- When discussion needs room (6.0d), the node lets tips go, oldest first, and the horizon moves forward to the date of the newest reply it let go. A reply let go this way isn't asked for again. *(Amended 2026-12-30: neither is a newcomer's that went past their tenth, while the room is as it was: [below](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).)*
 - When Jo gives the community more room, the horizon goes back to where the lack of room pushed it from, no further than 30 days before that day, and his node lists discussion from there again.
 - Tips in threads the owner never opened go before tips in threads she opened or wrote in. Her own replies never go for room, as her own records never do (ADR 0047, 2026-12-11).
 
@@ -163,13 +163,13 @@ ADR 0047's order of room (2026-12-11) gains one place and changes nothing above 
 - Discussion can't push files below half of what's left after the records, so the files Kim opened keep at least a quarter of that protected, whatever is said in the community.
 - When discussion grows, their half shrinks with the room for media, and the least lately opened lose their protected places first, as ADR 0047 has it when records grow. Nothing is deleted at that moment: such a file becomes an ordinary copy and goes only when room is needed.
 
-**Newcomers' replies are sure of a tenth of discussion's half, and of no more** (provisional, accepted for testing). Past its tenth, a newcomer's reply is taken only into room nothing else is using. It never lets a copy or a member's reply go, and it's the first thing to go when anything else wants the room. Inside the tenth, a newcomer's new reply takes the place of the oldest tip of whichever newcomer holds the most there. That's the level cut the budget already uses between communities and between tags: one identity that floods loses its own replies first, and can't take another newcomer's place.
+**Newcomers' replies are sure of a tenth of discussion's half, and of no more** (provisional, accepted for testing). Past its tenth, a newcomer's reply is taken only into room nothing else is using. It never lets a copy or a member's reply go, and it's the first thing to go when anything else wants the room. Inside the tenth, a newcomer's new reply takes the place of the oldest tip of whichever newcomer holds the most there. That's the level cut the budget already uses between communities and between tags: one identity that floods loses its own replies first, and can't take another newcomer's place. *(Amended 2026-12-30: past the tenth, whatever wants the room, whoever holds the most gives first; and a newcomer's reply never takes the place of a newer one of its own author's: [below](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).)*
 
 **Clarified by the maintainer (2026-12-28).** "Newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected." What each sentence means for a node, and what was corrected to hold it, is under [Room, clarified](#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28).
 
 **A reply's part is fixed by what it names.** Its basis (6.2) shows what its author was at its signed date, and that decides its part for as long as it's held. Kim's replies from before she was a member stay in the newcomers' part after she becomes one. Bob's from when he was a member stay in the members' part after he lapses or leaves. Nothing moves when someone's standing changes, so nodes don't differ by when they heard of the change.
 
-**A member's reply is a member's, wherever it sits.** It counts in the members' part and never gives way to a newcomer's. When a member answers a newcomer, the newcomers' replies above that answer, up to the top or to the next member's reply, count with the members' from then on: a node can't keep the member's answer without them (6.0c), and a member chose to answer them. Replies under a member's reply count by their own authors. So welcoming a newcomer never puts a member's words at risk. Mallory can't move her own chain into the members' part by herself; a recognized member has to answer it, which is a [stated limit](#stated-limits).
+**A member's reply is a member's, wherever it sits.** It counts in the members' part and never gives way to a newcomer's. When a member answers a newcomer, the newcomers' replies above that answer, up to the top or to the next member's reply, count with the members' for as long as that answer is held: a node can't keep the member's answer without them (6.0c), and a member chose to answer them. *(Corrected 2026-12-30: as built they stayed there once the answer had gone. And what this node lacks above a member's answer has room as the answer does, stored with it or not at all: [below](#what-a-reply-needs-above-it).)* Replies under a member's reply count by their own authors. So welcoming a newcomer never puts a member's words at risk. Mallory can't move her own chain into the members' part by herself; a recognized member has to answer it, which is a [stated limit](#stated-limits).
 
 **Older threads the owner opened take at most half of discussion's room** (provisional), the thread opened least lately going first. It's the same shape as the bound on opened files, for the same reason: what she read last month shouldn't leave no room for what's said today.
 
@@ -200,9 +200,9 @@ What this leaves Mallory, with any number of free identities that no member's no
 Sync stays pulls only, every 3 minutes, 10 pages a community and peer. Five things change.
 
 1. **A sixth scope, `discussion`,** for replies and their deletes. It's pulled after content and before discovery. Placements, receipts and sponsorships stay in content, listed in full.
-2. **`ids` for discussion takes `since`:** the peer lists only replies dated after it, deletes of such replies, and deletes that are themselves dated after it. Kim's node sends its horizon. Each entry gives the record's author and date as well as its ID and kind, and a delete's entry the record it deletes, so a node passes by what it won't take, over a limit, before its horizon, or a delete of a record it doesn't hold, without fetching it. *(Amended 2026-12-25: the deletes dated after the horizon, and the record a delete's entry names. As first written, a delete of a reply older than the horizon was never listed, so it didn't reach a node that held that reply as the context of a newer one: [a delete of a record held as context](#a-delete-of-a-record-held-as-context).)* A flood then costs a node a line of a list for each record it passes by, not a fetch of up to 4,000 bytes.
+2. **`ids` for discussion takes `since`:** the peer lists only replies dated after it, deletes of such replies, and deletes that are themselves dated after it. Kim's node sends its horizon. Each entry gives the record's author and date as well as its ID and kind, and a delete's entry the record it deletes, so a node passes by what it won't take, over a limit, before its horizon, or a delete of a record it doesn't hold, without fetching it. *(Amended 2026-12-30: and a newcomer's reply its store wouldn't take: [below](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).)* *(Amended 2026-12-25: the deletes dated after the horizon, and the record a delete's entry names. As first written, a delete of a reply older than the horizon was never listed, so it didn't reach a node that held that reply as the context of a newer one: [a delete of a record held as context](#a-delete-of-a-record-held-as-context).)* A flood then costs a node a line of a list for each record it passes by, not a fetch of up to 4,000 bytes.
 3. **`get` answers carry content:** for each structure record the peer holds live, its text or post. For a deleted one, its delete instead.
-4. **Two new requests.** `path { community, record }` lists the records from `record`'s parent up to the top of its thread, nearest first, at most 100 a page, each entry as `ids` gives it. Kim's node reads on until it meets a record it holds, then fetches the ones it lacks from that end down, so every record it stores has its parent already and only the one reply waits. It replaces asking for a missing parent one level a round. `thread { community, thread, after }` lists one thread's records whatever their date, 100 a page, in the order the peer stored them, so each page can be shown as it comes.
+4. **Two new requests.** `path { community, record }` lists the records from `record`'s parent up to the top of its thread, nearest first, at most 100 a page, each entry as `ids` gives it. Kim's node reads on until it meets a record it holds, then fetches the ones it lacks from that end down, so every record it stores has its parent already and only the one reply waits. *(Amended 2026-12-30: they're stored together with that reply or not at all: [below](#what-a-reply-needs-above-it).)* It replaces asking for a missing parent one level a round. `thread { community, thread, after }` lists one thread's records whatever their date, 100 a page, in the order the peer stored them, so each page can be shown as it comes.
 5. **The cursor passes five things and waits for two.** It moves past a record that was stored, refused for good, not taken for a limit, outside the horizon, or still without its evidence when its 20 minutes in the pending table end. It stops before one still waiting or not yet fetched. None of the five marks the community behind.
 
 **A reply nobody can check here is passed, not waited for.** Unknown isn't invalid, and it isn't a reason to stop either. A reply whose evidence a peer can't supply is passed in that peer's list, offered again by the next peer's, and asked for again when its thread is opened. Without this, one such reply would hold up everything after it in a peer's list for good.
@@ -1608,7 +1608,7 @@ Each cause was shown by a test that fails on the code as it was, before the code
 | **The room it had tried was forgotten when the round that tried didn't meet the record again.** That round ends with the community not behind. When the record is met rounds later, from a peer that round didn't pull from, the lists started over once more, at every such meeting | The same part, last stages: a second note that only Kim's node lists, fetched at each of 4 meetings | The room last tried with is kept whether or not the community is behind, and follows the room down |
 | **A reply went for its own answer.** Until a node holds an answer to it, a reply is a tip like any other, and the oldest tips go first. In a full room Kim's reply went to make room for Bob's answer to it, and the answer was then held with nothing above it, against 6.0c. A peer offered the answer asked for the reply above it and got nothing | `a_reply_never_takes_the_room_of_the_one_its_under`; in the harness's world with little room, Alice's node let a reply go and stored its answer 3 ms later, and Jo's node asked her for the reply a round after | The reply one coming in is under doesn't go for it, nor for it to wait. Another tip goes, and with none the answer finds no room |
 
-Three totals are kept by triggers, as [ADR 0052](0052-rounds-do-not-read-history.md) asks: the bytes that wait, the bytes of the owner's own replies, and the bytes of the replies above hers. The mark on those is made by one walk up the path when she writes a reply, and taken off by one when a reply of hers goes. One migration adds them, with a column on each list's cursor for what that list offered and was refused.
+Three totals are kept by triggers, as [ADR 0052](0052-rounds-dont-read-history.md) asks: the bytes that wait, the bytes of the owner's own replies, and the bytes of the replies above hers. The mark on those is made by one walk up the path when she writes a reply, and taken off by one when a reply of hers goes. One migration adds them, with a column on each list's cursor for what that list offered and was refused.
 
 #### What a node does now
 
@@ -1793,6 +1793,123 @@ In the store (`community_reopened.rs`): the cursors stay and the date and end ar
 
 **In the harness, since (2026-12-30).** The threads judge reports what a node received of discussion's lists on each day a thread was reopened, beside the day after and an ordinary day's, the part that was read once more, and what the reopening let in. [Measured](../testing/p12-threads.md#what-a-reopening-costs-measured-2026-12-30): in world A, from before this amendment, a node received 62 MiB of lists on the day of the last reopening against 1.6 on an ordinary day. In a small pair of runs with the amendment and without it, a node's day with a reopening went from 1,663 KiB to 675, of which 13 were read for the reopening. An event log tells a reply declined because its thread was closed from the others a node doesn't hold, in a simulator's build only.
 
+### Amendment: a newcomer's reply that gave way isn't fetched again while the room is as it was (2026-12-30)
+
+**The aim is the maintainer's (2026-12-29):** "I approve the objective of preventing unnecessary automatic refetching while storage pressure remains unchanged." The design was accepted on 2026-12-30 with six refinements, and approved after the external review with one amendment, to the mark that judges it. **Built the same day and brought for review.** It changes no limit, no default, no record and no request, and adds no table. One part isn't from the design and is the developer's proposal: [what a list's reply is asked about as](#proposed-with-it-what-a-lists-reply-is-asked-about-as).
+
+#### Why a full node fetched the same replies again
+
+Past their tenth, newcomers' replies give way to each other (6.0d). One that went is still on the lists of the node's peers. Each list offers it once, and nothing on the node remembers it, on purpose (6.0f). So the node fetched it again from the next list. It came in, in the place of the next one, which the list after that offered.
+
+What was missing wasn't memory. Who goes and who comes in were decided by two different orders. For another newcomer's reply, the oldest tip of whoever held the most went; for a member's, the oldest of any newcomer. What came in was anything whose author didn't hold the most, or anything at all in the place of its own author's oldest, whatever the dates of the two. So the reply that went could be the very one to come in next.
+
+In a world of seven nodes with 1 MiB each, two of Mallory's nodes and three test days, 34,519 newcomers' replies came to the nodes. 21,859 of those had come to the same node before, and 16,476 were stored on a node that had stored them before ([measured](../testing/p12-threads.md#what-comes-again-to-a-full-node-2026-12-30)).
+
+#### The rule: one order, asked three times
+
+Jo's node carries Gardeners. Ned and Nora are newcomers, Kim is a member, and Mallory floods under many identities.
+
+1. **Who gives.** Whenever newcomers' talk past their tenth gives way, whether to another newcomer's reply, a member's or any other record, whoever holds the most gives first: a record of theirs that still waits, or else their oldest tip. So when Kim's reply wants room, one of Mallory's ten goes before Ned's only one. Somebody with nothing that may go is passed. Between identities that hold the same, each node decides by a hash keyed with a secret of its own, so nobody can make keys that others' replies go before.
+2. **Who comes in.** A newcomer's reply comes in others' place only while they hold more than its author would with it, and never in the place of a newer one of its own author's: by date, then by ID. With the first rule, every exchange then leaves what the node holds better by one order, and what went can't come back while the others stand.
+3. **The store is asked before a fetch.** A list's entry gives a reply's author and date, and the node knows what it holds. So it asks its store whether it would take the smallest reply there is, by that author and with that date ([proposed](#proposed-with-it-what-a-lists-reply-is-asked-about-as): the largest reaction instead). If not, the entry is passed by, for the price of a line. Nothing is written down about the reply. The next list's entry for it is asked about afresh, of what the node holds then.
+4. **What a reply needs above it comes with it, or none of it does** ([below](#what-a-reply-needs-above-it)).
+5. **Two checks beside it.** A reply its author took back, by a tombstone here, isn't fetched from a list. Where another reply needs it above itself it's still fetched, as a record without its text. And while nothing is free, an entry that gives no author or no date is passed by, in that one peer's list.
+6. **With room again, the lists are read again, one peer's a round.** The node notes that newcomers' talk went or was passed by for want of room. Once a tenth of the community's room is free, or newcomers hold a tenth less than their tenth (2 KiB at least, in both), it reads one peer's list from its start each round: the next peer's each time, and each once. What it passed by comes then.
+
+#### What a reply needs above it
+
+A reply is held only with the one it's under (6.0c) and with its author's declaration (6.2). One that comes before those are here lacks them.
+
+- **It takes nobody's place to wait.** With room free it waits in the store, as before. With none, the node keeps it in memory while it reads the page it came on, and fetches what it lacks from the same peer. Then it stores all of it in one transaction: what was missing above it, from the top down, their authors' declarations, and the reply itself. If one of them isn't taken, none is, and nothing has gone for any.
+- **Above a newcomer's reply** each takes room as its own author's. It's needed whatever its date, so no newer one of that author's is held against it.
+- **Above a member's answer** all of it takes room as the answer does. Say Kim answers Ned, and this node had let Ned's reply go. As a newcomer's it may find no room, and Kim's answer, which has room, can't be held without it. So Ned's comes with hers, and counts with the members' for as long as hers is held, as 6.0d has it once both are here. That room is lent on nobody's word. The answer is here, with its signature and its own basis checked. It reaches up its own line only, by what each reply signed. And what it's lent to is stored with the answer or not at all.
+- **What isn't decided yet waits in the store,** in room made for it as for a newcomer's reply, as every waiting record did until now: a reply that names a voucher this node hasn't walked, and one with such a reply above it. A new member's first reply is one. It lends nothing while it waits.
+
+#### What building it changed
+
+The design was followed as approved. Its own tests, and measuring it, found places where it didn't yet do what it's for:
+
+| The design | What was found | As built |
+| --- | --- | --- |
+| A reply that lacks the one above it waits in the store, in the place of a stored one | If what it waited for then found no room, all of it went and the stored one was gone for nothing. The next list brought that back. A chain of ten on five lists did it at every list (`a_chain_that_went_from_its_tip_is_asked_for_at_most_once_from_each_list`) | It takes nobody's place to wait, and what it needs is stored with it or not at all, for every reply and not only a member's answer |
+| The author's holdings are held against the others' | The first reply of someone new brings a declaration, which takes room as well. The store refused the two together where the question had looked at the reply alone, so each such reply was fetched, with its declaration, from every list | The two are counted together, in the question and in the store |
+| It's refused if nobody holds more than its author would | Somebody may hold more and have too little to give. That is where a long flood ends up: one identity with one reply more than the others | The question adds up what those who hold more could give |
+| The question is asked while newcomers hold their tenth and nothing is free for the smallest reply | With 970 bytes free, and only first replies on offer that need 1,357, nothing was asked and everything was fetched | It's asked of each entry, by what's free and what that author's reply takes |
+| The smallest reply is a reaction of one character | The first version took a reply without its text for the smallest, 803 bytes. That one comes with its delete, and takes more | 837 bytes, as the design has it, held by a test |
+| Discussion's lists are read again when a flag set by a pass says so | In the design's own case, room given while everything had gone before anything was passed by, nothing set it | What went and what was refused set it too, unless there's room by the same measure already: then the lists would bring back what's refused again, each round |
+| A path's replies are each stored by themselves | *(4, above)* | A path of 1,000 is stored in one transaction. Who holds the most is worked out once for it and followed from there. Worked out for each reply it held the database for 68 seconds on a node with 23,000 newcomers' replies; it takes 1.4 |
+
+A flood of 16,300 replies listed to one node cost it 17,443 fetches as first built and 2,446 with these changes, and it held as many at the end.
+
+**Found and corrected with it: what a member's answer brought into the members' part stayed there.** 6.0d counts a newcomer's reply with the members' because a member's answer under it is held. When that answer went, or its author took it back, nothing counted the replies above it as newcomers' again. They do now, up to the next one that another member's reply keeps. A member's reply that was taken back keeps nothing by itself, and passes on what a reply under it keeps.
+
+**Also found: letting a reply go read every record of the community's discussion,** to look for its delete. That's older than this change. It's looked up by what it deletes.
+
+#### Proposed with it: what a list's reply is asked about as
+
+**This isn't in the approved design. It's the developer's proposal, for the review to keep or to leave out,** and it's a commit of its own. The order in which the store takes and lets go, rules 1 and 2, isn't touched by it.
+
+A list gives no size. By rule 3 the node asks its store about the smallest reply there is, 837 bytes. A reaction takes 845 under a post and 947 under a reply. Say one identity still holds a reply more than the others, and that reply takes 845. For the smallest reply there is that's room enough, so the answer is yes. For a reaction to a reply it isn't, so the store refuses it once it's here. Nothing has changed by that. The next reaction gets the same yes and the same refusal, and so does every other in that list and in the next peer's, and in the same peer's if it offers its list again each round. A flood that has levelled out comes to rest near such a point, because that's where the exchanges end. In the measured world 7,257 replies were fetched and refused by the rules alone, on one node 1,259 in a row with nothing stored between them. In a second world, whose flood nearly fits, more came to the nodes than before the amendment.
+
+So a list's reply is asked about as if it took **1,100 bytes,** a little more than the largest reaction without a basis (1,071), and what would go for it is counted without the entry the node may keep of it. A reaction that's then fetched for another's place is taken, unless one that came with it took that place first.
+
+| Seven nodes with 1 MiB, three test days | Before | The rules alone | With this |
+| --- | ---: | ---: | ---: |
+| Newcomers' replies that came to a node | 34,519 | 20,026 | 14,357 |
+| of them again, and for nothing | 9,385 | 6,875 | 1,708 |
+| Fetched and refused | 2,963 | 7,257 | 909 |
+| Stored again where there was no room | 5,417 | 0 | 0 |
+
+**The price is a reaction that would just have fitted.** It's passed by, for as long as nothing changes. That leaves less room unused than a reply takes, or somebody with one reply more here than another newcomer who could have had its place. And somebody new is heard, declaration and all, where those who hold two or more can give three between them; by the rules alone two are enough. The nodes held as many of the flood at the end as without it, of as many people.
+
+#### What it costs a node
+
+Asked before a fetch, an entry costs 104 steps of SQLite's engine, whether the node holds 3,500 newcomers' replies or 100,000, by ten identities or a hundred thousand: it reads what its own author holds. Who holds the most is one pass over the newcomers' replies, once for each time what they hold changes. The plan has [the table](../testing/p12-threads.md#what-asking-before-a-fetch-costs-2026-12-30). At 100,000 replies that pass takes a fifth to a third of a second in a build that isn't optimized. Totals kept for each identity, as ADR 0052 has them, would end it, and weren't built first.
+
+#### Readings, where the design left the how to the code
+
+- **"Checked" is the answer's own basis.** Kim may be a member the node knows well: while a voucher her answer names isn't walked here, it lends nothing.
+- **An answer with an undecided reply above it counts as undecided.** Its line can't be stored before all of it is decided.
+- **A peer that names a path and doesn't send all of it** has its reply passed by in its list, and nothing of the path is stored: a peer holds what's above the replies it lists.
+- **A member's answer whose path is longer than a pull may read** waits in the store as before, within its 20 minutes, and the next pull tries again. A newcomer's, with nothing free, is passed by.
+- **If a page breaks off,** what's in memory is offered by the list again.
+- **A reply still in memory isn't fetched twice in one page,** whichever other reply turns out to need it.
+- **A reply stored from memory is work of the peer that sent it** (ADR 0048, 5.1b), as one stored when it comes is, and only if its own basis is a member's (6.0i). An answer with a bad record in it still counts for nothing, also where that shows only once the line is stored.
+- **An opened thread is read whatever the level** (6.4): the owner asked. What finds no room is told to her as found and not kept.
+- **After a restart** the lists are read again if newcomers hold their tenth, as the node can't know what it passed by.
+
+#### Limits it leaves
+
+- **A list gives no size.** By the rules alone a reaction may be fetched and refused for being larger than the smallest reply, each time a list offers it. With [what is proposed above](#proposed-with-it-what-a-lists-reply-is-asked-about-as) that leaves three: a reply of more than 1,100 bytes, which the words of a vouched newcomer can take; a reaction for which only an older one of the same author's could go, and that one is too small; and a reaction offered while newcomers are less than a reply short of their tenth. A node passes nothing by there, as that room is theirs, and the reaction may be a few bytes too large for it. Nothing is stored for any of them.
+- **Nor does it say what a reply is under.** A reply whose place could only be that of the one it's under, and a chain that finds no room as a whole, are fetched and refused each time a list offers them. The plan has [the figures](../testing/p12-threads.md#what-comes-again-to-a-full-node-2026-12-30).
+- **A member's reply from before they were a member** is a newcomer's by its basis. The list doesn't say so, and it's asked for as a member's.
+- **When everyone holds one reply, somebody new isn't heard** until someone holds more or there's room. That's the limit 6.0d has had: Mallory crowds other newcomers and nobody else. It costs a line now and no fetch.
+- **Room is found again one list a round.** A reply that only the last peer of a turn holds comes after as many rounds as the node has peers.
+- **Nodes don't agree on who gives** between identities that hold the same. They hold different things already, and nothing compares them.
+- **What's undecided can still take a place for nothing.** A reply that names a voucher nobody sends waits its 20 minutes in the place of a newcomer's, as [before](#limits-it-leaves).
+
+#### Tests
+
+In the store (`community_level.rs`, `community_line.rs`, `community_discussion.rs`): the design's first seven and its 7a to 7c, among them one over holdings made at random that holds the question to what the store then does; that a reply takes nobody's place to wait; that a first reply is held with its declaration or takes nothing; that a line leaves nothing if one of it isn't taken; that what a member's answer brought up goes back with it; and, for what is proposed, that a reaction fetched for another's place is taken however little is free. `community_level_cost.rs` holds that an entry and a reply of a line cost the same beside ten times as much talk.
+
+With real nodes (`community_newcomer_level.rs`):
+
+| Test | Holds |
+| --- | --- |
+| `a_newcomers_reply_that_went_is_fetched_once_however_many_peers_list_it` | 600 reactions on five peers' lists, room for 230: each comes once, none is stored twice, and rounds after that fetch nothing. Before: 2,084 arrivals and 431 stored more than once. By the rules alone: some 900 arrivals, and none stored twice |
+| `a_peer_that_lists_the_flood_again_every_round_costs_lines_and_no_fetch` | Before: a fetch, a store and a reply let go for each line, every round |
+| `once_everyone_holds_one_reply_a_new_identitys_first_costs_a_line` | 600 identities with one reply each, on three lists: the second and the third cost no fetch |
+| `a_newcomers_first_reply_still_comes_in_a_flood` | Ned is heard within a round |
+| `when_room_is_given_one_list_is_read_again_and_what_was_passed_by_comes_once`, `a_flood_that_is_closed_out_leaves_its_room_to_what_was_passed_by_for_it`, `recovery_reads_another_peers_list_each_attempt` | Recovery, by either measure of room, one peer after the other |
+| `a_members_answer_under_a_newcomers_reply_that_went_is_held_with_it`, `a_members_answer_that_isnt_held_leaves_nothing_of_its_line`, `a_new_members_answer_waits_for_its_walk_though_what_its_under_has_no_room`, `what_a_new_member_says_and_an_answer_to_it_come_though_nothing_is_free`, `a_members_answer_whose_path_a_pull_cant_read_to_its_end_waits` | What a member's answer lends, and what it doesn't |
+| `an_answer_whose_path_doesnt_come_is_offered_again_and_takes_nothing` | A peer that withholds part of a path, and one that breaks off |
+| `a_deleted_reply_is_fetched_as_a_parent_without_its_text`, `a_delete_of_a_reply_that_was_passed_by_leaves_a_tombstone_and_the_reply_isnt_fetched_after` | Deletes |
+| `a_false_hint_hides_a_reply_in_the_liars_list_only`, `an_entry_without_hints_is_passed_by_in_its_own_peers_list_only` | What a dishonest list can do |
+| `a_reply_that_was_in_hand_is_work_unless_its_answer_had_a_bad_record`, `vouchers_that_come_with_a_bad_declaration_are_no_work`, `a_members_reply_that_came_in_a_path_with_a_bad_one_is_no_work` | What counts as work |
+| `an_opened_thread_is_read_whatever_the_level`, `a_chain_that_went_from_its_tip_is_asked_for_at_most_once_from_each_list` | A look, and the limit held to its bound |
+
+The harness has a mark for it, "no newcomer's reply that a node let go for room is stored on that node again while the room there is as it was", and counts the traffic apart from it.
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
@@ -1808,6 +1925,7 @@ In the store (`community_reopened.rs`): the cursors stay and the date and end ar
 - **Someone who reaches a node first with receipts it can't check can keep a member's not-yet-checked receipt from it** ([6.1 as built](#corrected-on-review-receipts-a-node-cant-check-yet)). The node gets the receipt only if another peer offers it later, which isn't promised. Accepted for the prototype (2026-12-26).
 - **A reply taken from a node that hasn't heard of its delete isn't passed on by a node that has,** until the signed delete reaches that node again ([6.2 as built](#limits-it-leaves)). The text is never shown there meanwhile.
 - **Replies that never complete take newcomers' room on a full node for 20 minutes at a time** ([6.2 as built](#limits-it-leaves)). Members' replies lose nothing: what waits counts against the newcomers' tenth ([Room, clarified](#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28)).
+- **A full node still fetches some newcomers' replies each time a list offers them and keeps none of them,** since a list gives no size and doesn't say what a reply is under ([amended 2026-12-30](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30)).
 - **A node goes back for discussion it let go only when all of it fits,** and newcomers' declarations aren't counted against their tenth ([Room, clarified](#limits-it-leaves-1)).
 - **A newcomer author's deleted post can come back on a node that never held its placement,** if tombstones made with free identities push its own out of the newcomers' tenth ([6.3 as built](#limits-63-leaves)). A member's post, and any node that holds the placement, aren't exposed to it.
 - **A node that has heard nothing of a delete shows the post a peer brings it,** until any peer brings the delete, and a node paused for room forgets what it had checked ([6.3 as built](#what-the-maintainer-asked-to-be-looked-at)). The second is assigned to stage 12.2 with the tombstones' limit above, to be closed before any public release.
