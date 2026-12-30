@@ -82,6 +82,24 @@ What was built:
 
 **Held by tests:** the three statements give the same rows in the same order read three ways, on rows made at random; they take the same steps beside 200 replies of the week and beside 20,000; and the migration tests hold each file's date to its record's on the databases from before. A test build checks the same as each database closes.
 
+### A list asked for from a date (2026-12-30)
+
+**What was against the rule:** a node asks for a peer's discussion from a date on. That's its horizon when it reads the list for the first time, and since ADR 0049's amendment of 2026-12-29 a reopening's date. The peer read its list from the first record and left out what was older, at 45 engine steps a reply. A founder's node keeps all of a community's talk, so there it had no bound.
+
+**Corrected:** a list asked for from its start begins at the first record dated after the date, or at a delete of one. The peer looks for that place from both sides in turn, each time four times as far: among all that's dated after the date, by the index on dates there already was, and from the list's start on. So finding it costs a few times the cheaper of the two. The list is made by the same query as before, and a request from further on in a list is as it was.
+
+| Replies before the date | Dated after it | Listed | Steps, read from the list's start | Steps now |
+| --- | --- | --- | --- | --- |
+| 200 | 5 | 5 | 9,358 | 531 |
+| 20,000 | 5 | 5 | 900,358 | 531 |
+| 100 | 20,000 | 1,000 | 55,602 | 69,032 |
+| 1,000 | 20,000 | 1,000 | 96,102 | 135,295 |
+| 20,000 | 20,000 | 1,000 | 951,102 | 1,025,377 |
+
+The first two are what a reopening asks for. The others are a newcomer's first page, asked for once a peer. Listing its thousand records takes about 51,000 steps by itself, and finding where they begin adds to that. With 20,000 on both sides the search is most of it: 10 ms in a development build. The first version of the change used the index alone, and there a first page took 99,145 steps with 2,000 to list and 531,145 with 20,000.
+
+**Held by tests:** the list has the same records in the same order as one read whole, on rows made at random. It takes the same steps behind 200 older replies and behind 20,000, and for a first page with 2,000 to list and with 20,000.
+
 Still against the rule, each to be fixed with its own test and measurement:
 
 | What | Grows with | Why it is left for now |

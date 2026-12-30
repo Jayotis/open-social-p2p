@@ -259,6 +259,42 @@ pub struct Liar {
     /// Replies it adds to every thread it lists, with the text it sends
     /// beside each: ones the node behind it doesn't hold.
     added: Arc<Mutex<Vec<(SignedObject, osp_proto::reply::ReplyText)>>>,
+    /// The pages of discussion it was asked for since the last look
+    /// (`Liar::pages`).
+    pages: Arc<Mutex<Vec<Page>>>,
+    /// The most records of discussion it lists to a page, if it lists
+    /// fewer than the node behind it does.
+    page: Arc<Mutex<Option<usize>>>,
+    /// The answer it holds back, until it has (`Liar::holds`).
+    held: Arc<Mutex<Option<Arc<Held>>>>,
+}
+
+/// An answer a peer holds back until the test lets it go.
+#[derive(Debug)]
+pub struct Held {
+    record: ObjectId,
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+impl Held {
+    /// Returns once the peer was asked for the record.
+    pub async fn asked(&self) {
+        self.asked.notified().await;
+    }
+
+    pub fn let_go(&self) {
+        self.go.notify_one();
+    }
+}
+
+/// A page of a peer's list of discussion: what it was asked with, and
+/// what it listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub after: u64,
+    pub since_ms: Option<i64>,
+    pub listed: Vec<ObjectId>,
 }
 
 impl ProtocolHandler for Liar {
@@ -305,6 +341,15 @@ impl ProtocolHandler for Liar {
                 CommunityRequest::Get { ids, .. } => {
                     self.fetched.lock().unwrap().extend(ids.iter().copied());
                     let mut answer = self.pass_on(&req).await;
+                    let held = self
+                        .held
+                        .lock()
+                        .unwrap()
+                        .take_if(|held| ids.contains(&held.record));
+                    if let Some(held) = held {
+                        held.asked.notify_one();
+                        held.go.notified().await;
+                    }
                     let listed = self
                         .asked
                         .lock()
@@ -376,7 +421,24 @@ impl ProtocolHandler for Liar {
                         records.truncate(page);
                         *more = true;
                     }
-                    if discussion && let CommunityResponse::Ids { records, .. } = &mut answer {
+                    if discussion && let CommunityResponse::Ids { records, more, .. } = &mut answer
+                    {
+                        if let Some(page) = *self.page.lock().unwrap()
+                            && records.len() > page
+                        {
+                            records.truncate(page);
+                            *more = true;
+                        }
+                        if let CommunityRequest::Ids {
+                            after, since_ms, ..
+                        } = &req
+                        {
+                            self.pages.lock().unwrap().push(Page {
+                                after: *after,
+                                since_ms: *since_ms,
+                                listed: records.iter().map(|r| r.id).collect(),
+                            });
+                        }
                         for r in records.iter_mut() {
                             let delete = r.kind == "delete";
                             match self.lie {
@@ -451,6 +513,9 @@ impl Liar {
             fetched: Arc::default(),
             asked: Arc::default(),
             added: Arc::default(),
+            pages: Arc::default(),
+            page: Arc::default(),
+            held: Arc::default(),
         };
         let router = Router::builder(endpoint)
             .accept(COMMUNITY_ALPN, liar.clone())
@@ -472,6 +537,35 @@ impl Liar {
     /// behind it lists, and sends it with `text` beside it.
     pub fn adds(&self, reply: SignedObject, text: osp_proto::reply::ReplyText) {
         self.added.lock().unwrap().push((reply, text));
+    }
+
+    /// The pages of discussion it was asked for since the last look, in
+    /// order.
+    pub fn pages(&self) -> Vec<Page> {
+        std::mem::take(&mut *self.pages.lock().unwrap())
+    }
+
+    /// From now on it lists at most `page` records of discussion to a
+    /// page, as a node may, and says when the list goes on.
+    pub fn lists_at_most(&self, page: usize) {
+        *self.page.lock().unwrap() = Some(page);
+    }
+
+    /// It holds back its answer the next time it's asked to send
+    /// `record`, until the test lets it go.
+    pub fn holds(&self, record: ObjectId) -> Arc<Held> {
+        let held = Arc::new(Held {
+            record,
+            asked: tokio::sync::Notify::new(),
+            go: tokio::sync::Notify::new(),
+        });
+        *self.held.lock().unwrap() = Some(held.clone());
+        held
+    }
+
+    /// What it answers `req` with: what the node behind it does.
+    pub async fn ask(&self, req: &CommunityRequest) -> CommunityResponse {
+        self.pass_on(req).await
     }
 
     /// Every kind of request it was sent, each once.

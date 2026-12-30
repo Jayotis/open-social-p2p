@@ -353,6 +353,7 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_subscriptions", "resumed_ms"),
     ("community_peers", "joined_ms"),
     ("community_pending", "actor"),
+    ("community_cursors", "reopened_ms"),
 ];
 
 /// Columns a migration added since with a value that every row from
@@ -365,6 +366,10 @@ const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_records", "with_target", 0),
     ("community_cursors", "tried_seq", 0),
     ("community_cursors", "short_bytes", 0),
+    ("community_cursors", "reopened_after", 0),
+    ("community_cursors", "reopened_tried", 0),
+    ("community_cursors", "reopened_until", 0),
+    ("community_cursors", "reopened_short", 0),
 ];
 
 /// Columns a migration added since that every row from before holds

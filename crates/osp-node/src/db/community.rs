@@ -1328,10 +1328,16 @@ impl Db {
     ) -> Result<Vec<HeldRecord>> {
         use rusqlite::types::Value;
         let conn = self.conn();
+        let after = match (scope, since) {
+            (Scope::Discussion, Some(since)) if after == 0 => {
+                discussion_from(&conn, &community.to_string(), since)?
+            }
+            _ => i64::try_from(after).unwrap_or(i64::MAX),
+        };
         let mut args = vec![
             Value::Text(community.to_string()),
             Value::Text(scope.as_str().to_string()),
-            Value::Integer(i64::try_from(after).unwrap_or(i64::MAX)),
+            Value::Integer(after),
             Value::Integer(limit as i64),
         ];
         if scope == Scope::Discussion {
@@ -1586,7 +1592,8 @@ impl Db {
 
     /// How far `peer`'s list of `community`'s `scope` was tried already,
     /// in the epoch its cursor is in: the cursor itself, or further when
-    /// the cursor waits behind a record that waits (`set_community_tried`).
+    /// the cursor waits behind a record that waits
+    /// (`set_discussion_cursor`).
     pub(crate) fn community_tried(
         &self,
         peer: &EndpointId,
@@ -1607,34 +1614,9 @@ impl Db {
             .unwrap_or(0))
     }
 
-    /// Notes that `peer`'s list was tried as far as `tried`: every record
-    /// up to there was fetched and settled, or waits. A cursor stays
-    /// behind a record that waits, for its 20 minutes at most, and the
-    /// list is read from there again each round. What was settled in
-    /// between and isn't here, let go or refused for room, isn't fetched
-    /// again (ADR 0049, 6.0f). It goes with the cursor when the lists
-    /// start again.
-    pub(crate) fn set_community_tried(
-        &self,
-        peer: &EndpointId,
-        community: &CommunityId,
-        scope: Scope,
-        tried: u64,
-    ) -> Result<()> {
-        self.conn()
-            .prepare_cached(
-                "UPDATE community_cursors SET tried_seq = ?4
-                 WHERE peer = ?1 AND community = ?2 AND scope = ?3",
-            )?
-            .execute(params![
-                peer.to_string(),
-                community.to_string(),
-                scope.as_str(),
-                i64::try_from(tried).unwrap_or(i64::MAX)
-            ])?;
-        Ok(())
-    }
-
+    /// Notes where this node's pull from `peer` in `community` and `scope`
+    /// got to, in the peer's `epoch`. Discussion's is noted with more
+    /// beside it (`set_discussion_cursor`).
     pub(crate) fn set_community_cursor(
         &self,
         peer: &EndpointId,
@@ -1815,6 +1797,66 @@ pub(super) fn discussion_ids_sql() -> String {
                                 WHERE t.id = r.target AND t.published_ms > ?6)))
          ORDER BY r.seq LIMIT ?4"
     )
+}
+
+/// Of the records of community `?1` dated after `?2`, the first `?3` by
+/// their dates: how many there are, and the first place in the list that
+/// one of them has, or a delete of one. No more rows than that are read,
+/// by the index on dates.
+const DATED_AFTER: &str = "
+    SELECT COUNT(*), MIN(first) FROM (
+        SELECT MIN(t.seq, COALESCE((SELECT MIN(d.seq) FROM community_records d
+                                    WHERE d.target = t.id), t.seq)) AS first
+        FROM community_records t
+        WHERE t.community = ?1 AND t.published_ms > ?2
+        LIMIT ?3)";
+
+/// The first record dated after `?2`, or delete of one, among the first
+/// `?3` places of the discussion list of community `?1`, if there's one.
+const DATED_AFTER_NEAR_THE_START: &str = "
+    SELECT r.seq FROM community_records r
+    WHERE r.community = ?1 AND r.scope = 'discussion'
+      AND r.seq < ?3 + (SELECT MIN(seq) FROM community_records
+                        WHERE community = ?1 AND scope = 'discussion')
+      AND (r.published_ms > ?2
+           OR EXISTS (SELECT 1 FROM community_records t
+                      WHERE t.id = r.target AND t.published_ms > ?2))
+    ORDER BY r.seq LIMIT 1";
+
+/// Where a list of discussion begins that's asked for from its start, for
+/// what's dated after `since`: the `seq` to list after. It's just before
+/// the first record dated after it, or before a delete of such a record,
+/// which is listed with it. All that comes before would be read by
+/// `discussion_ids_sql` and left out. No record is dated later than it was
+/// stored, so what's read from there on came since that date.
+///
+/// It's looked for from both sides in turn, each time further: among all
+/// that's dated after `since`, by the index on dates, and from the list's
+/// start on. So finding it costs a few times the cheaper of the two. A long
+/// history before the date doesn't make a request costly, and neither does
+/// a long list after it (ADR 0052: what a request costs depends on what it
+/// asks for).
+pub(super) fn discussion_from(conn: &Connection, community: &str, since: i64) -> Result<i64> {
+    let mut rows: i64 = 100;
+    loop {
+        let (dated, first): (i64, Option<i64>) = conn
+            .prepare_cached(DATED_AFTER)?
+            .query_row(params![community, since, rows], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        if dated < rows {
+            // Those are all of them.
+            return Ok(first.map_or(i64::MAX, |seq| seq - 1));
+        }
+        let near: Option<i64> = conn
+            .prepare_cached(DATED_AFTER_NEAR_THE_START)?
+            .query_row(params![community, since, rows], |r| r.get(0))
+            .optional()?;
+        if let Some(seq) = near {
+            return Ok(seq - 1);
+        }
+        rows = rows.saturating_mul(4);
+    }
 }
 
 /// A list's row with its hints: `seq`, ID, kind, author, date, and for a

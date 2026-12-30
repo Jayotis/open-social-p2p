@@ -76,6 +76,7 @@ use crate::{
         BlobHold,
         community::Came,
         community_peers::{Referral, ReferralTurn, TriesOut},
+        community_reopened::Before,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
         partners::Way,
@@ -3142,15 +3143,11 @@ impl Pull<'_> {
                     }
                     0
                 };
-                ensure!(
-                    records.len() <= MAX_IDS_PAGE,
-                    "it listed more than a page holds"
-                );
-                let mut last = after;
-                for r in &records {
-                    ensure!(r.seq > last, "it listed records out of order");
-                    last = r.seq;
-                }
+                let before = match scope {
+                    Scope::Discussion => db.discussion_before(&self.peer, self.community)?,
+                    _ => Before::default(),
+                };
+                let last = last_listed(after, &records)?;
                 pulled.listed += records.len();
                 // How far this list of discussion was tried already, when
                 // its cursor waits behind a record that waits.
@@ -3174,22 +3171,32 @@ impl Pull<'_> {
                 let cursor = cursor_after(after, &records, |id| {
                     Ok(held_back.contains(id) || db.community_pending(id)?)
                 })?;
-                db.set_community_cursor(&self.peer, self.community, scope, cursor, &theirs)?;
                 // In discussion a record let go or refused for room isn't
                 // asked for again. While the cursor waits behind a record
                 // that waits, what was settled past it is noted, so a
                 // round doesn't fetch it all again for those 20 minutes.
-                if scope == Scope::Discussion {
+                let noted = if scope == Scope::Discussion {
                     let settled = cursor_after(after, &records, |id| Ok(held_back.contains(id)))?;
-                    db.set_community_tried(
+                    let tried = settled.max(tried).max(cursor);
+                    db.set_discussion_cursor(
                         &self.peer,
                         self.community,
-                        scope,
-                        settled.max(tried).max(cursor),
-                    )?;
-                }
+                        cursor,
+                        tried,
+                        &theirs,
+                        before,
+                    )?
+                } else {
+                    db.set_community_cursor(&self.peer, self.community, scope, cursor, &theirs)?;
+                    true
+                };
                 if let Some(e) = fetch_error {
                     return Err(e);
+                }
+                // A thread was reopened while this page was read, and what
+                // it passed by may be in now: it's read again.
+                if !noted {
+                    continue;
                 }
                 if cursor != last {
                     break;
@@ -3213,6 +3220,89 @@ impl Pull<'_> {
                     }
                     break;
                 }
+            }
+        }
+        // Last, in what's left of the pull's pages: after a reopening
+        // dated far back it lists a great deal, and what's new doesn't
+        // wait for it.
+        self.read_reopened(pages, path_pages, pulled).await
+    }
+
+    /// After a thread was reopened, reads this peer's list of discussion
+    /// once more: from its start to where this node's cursor was when the
+    /// reopening came, and only what's dated from the reopening on, less
+    /// the 10 minutes a clock may run ahead (ADR 0049, amended
+    /// 2026-12-29; `community_reopened`). What the node passed by or let
+    /// go while the thread was closed, and is in again, is all there.
+    /// Each record is treated as in any page of the list.
+    async fn read_reopened(
+        &self,
+        mut pages: usize,
+        mut path_pages: usize,
+        pulled: &mut Pulled,
+    ) -> Result<()> {
+        let db = &self.core.db;
+        while pages < MAX_PAGES && !self.core.interrupted(self.community, self.run)? {
+            let Some((again, before)) = db.discussion_again(&self.peer, self.community)? else {
+                break;
+            };
+            pages += 1;
+            // No further back than this node's horizon is now.
+            let since = match self.core.discussion_since(self.community) {
+                Some(horizon) => again.since_ms.max(horizon),
+                None => again.since_ms,
+            };
+            let req = CommunityRequest::Ids {
+                community: *self.community,
+                scope: Scope::Discussion,
+                after: again.after,
+                epoch: again.epoch.clone(),
+                since_ms: Some(since),
+            };
+            let CommunityResponse::Ids {
+                epoch,
+                mut records,
+                more,
+            } = self.ask(&req).await?
+            else {
+                bail!("it answered `ids` with something else");
+            };
+            // A new epoch: the cursor starts over at the next pull, and
+            // what the reopening lets in is offered with the rest.
+            if epoch != again.epoch {
+                db.set_discussion_again(&self.peer, self.community, None, before)?;
+                break;
+            }
+            let last = last_listed(again.after, &records)?;
+            pulled.listed += records.len();
+            // What's past the reading's end is the cursor's.
+            records.retain(|r| r.seq <= again.until);
+            let (held_back, fetch_error) = self
+                .fetch_lacking(
+                    Scope::Discussion,
+                    Some(since),
+                    again.tried,
+                    &records,
+                    &mut path_pages,
+                    pulled,
+                )
+                .await?;
+            let after = cursor_after(again.after, &records, |id| {
+                Ok(held_back.contains(id) || db.community_pending(id)?)
+            })?;
+            let settled = cursor_after(again.after, &records, |id| Ok(held_back.contains(id)))?;
+            let waits = records.last().is_some_and(|r| after < r.seq);
+            let to = match waits || (more && last < again.until) {
+                true => Some((after, settled.max(again.tried).max(after))),
+                false => None,
+            };
+            db.set_discussion_again(&self.peer, self.community, to, before)?;
+            if let Some(e) = fetch_error {
+                return Err(e);
+            }
+            // It's listed again next time, as any record that waits is.
+            if waits {
+                break;
             }
         }
         Ok(())
@@ -3314,7 +3404,7 @@ impl Pull<'_> {
                 continue;
             }
             // Tried from this list already, and not here: let go since,
-            // or refused for room (`Db::set_community_tried`).
+            // or refused for room (`Db::set_discussion_cursor`).
             if discussion && r.seq <= tried {
                 pulled.passed_by += 1;
                 pass(r.id, "tried");
@@ -4228,6 +4318,21 @@ fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
             .is_none_or(|target| record.deletes() == Some(target))
 }
 
+/// The last place in a page of a list read after `after`: its records come
+/// in the list's order, and are no more than a page holds.
+fn last_listed(after: u64, records: &[HeldRecord]) -> Result<u64> {
+    ensure!(
+        records.len() <= MAX_IDS_PAGE,
+        "it listed more than a page holds"
+    );
+    let mut last = after;
+    for r in records {
+        ensure!(r.seq > last, "it listed records out of order");
+        last = r.seq;
+    }
+    Ok(last)
+}
+
 /// Where a cursor moves to after a page listed after `after`: past each
 /// record in turn until the first one `held` (still waiting, dropped or
 /// not fetched), which is listed again next time.
@@ -4271,6 +4376,19 @@ impl Node {
         from: Option<EndpointId>,
     ) -> Result<Received> {
         self.core.receive_community(obj, from)
+    }
+
+    /// `receive_community` for a reply, with its text beside it: for a
+    /// test that signs for someone whose node it doesn't run.
+    #[cfg(feature = "community-fixtures")]
+    pub fn receive_reply(
+        &self,
+        obj: &SignedObject,
+        text: &osp_proto::reply::ReplyText,
+    ) -> Result<Received> {
+        let beside = Came::Text(text.clone());
+        self.core
+            .receive_community_beside(obj, Some(&beside), None, None)
     }
 
     /// A stored community record, as it was signed.

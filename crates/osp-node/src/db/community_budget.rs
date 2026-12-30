@@ -1601,7 +1601,7 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
 
 /// This node's own cursors for `community` start again, so with room it
 /// fetches back what it removed.
-fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
+pub(super) fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM community_cursors WHERE community = ?1",
         params![community],

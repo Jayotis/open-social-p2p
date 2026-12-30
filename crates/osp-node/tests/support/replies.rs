@@ -149,9 +149,21 @@ pub async fn open_thread_with(
     jimmy: &Node,
     others: &[PublicKey],
 ) -> (CommunityId, ObjectId) {
+    open_thread_by(alice, kim, jimmy, &[], others).await
+}
+
+/// The same, with some of the `others` founders beside Alice.
+pub async fn open_thread_by(
+    alice: &Node,
+    kim: &Node,
+    jimmy: &Node,
+    founders: &[PublicKey],
+    others: &[PublicKey],
+) -> (CommunityId, ObjectId) {
     let (a, k, j) = (alice.identity(), kim.identity(), jimmy.identity());
     let members = [a, k, j].into_iter().chain(others.iter().copied());
-    let community = found(alice, vec![a], members.collect()).await;
+    let founders = [a].into_iter().chain(founders.iter().copied());
+    let community = found(alice, founders.collect(), members.collect()).await;
     let tomatoes = post(alice, "Tomatoes are in").await;
     let place = ClientRequest::CommunityPlace {
         community,
