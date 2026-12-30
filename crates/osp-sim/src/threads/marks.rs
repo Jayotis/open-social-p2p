@@ -851,6 +851,9 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
             }
             _ => None,
         });
+        let own = run.recs.iter().filter(|r| {
+            r.author == run.nodes[x].identity && matches!(r.kind.as_str(), "reply" | "delete")
+        });
         let mut follow = Follow::new(
             &replies,
             gone.rows
@@ -858,6 +861,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
                 .filter(|(of, _)| *of == x)
                 .map(|(_, row)| row),
             looks.collect(),
+            own.map(|r| (r.published_ms, r.id.clone())).collect(),
         );
         let stream = check_stream(&path)?;
         whole.check(stream.complete(), || {

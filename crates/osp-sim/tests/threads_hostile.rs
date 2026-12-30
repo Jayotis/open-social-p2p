@@ -9,7 +9,7 @@
 //! that the control has none of it. What the nodes do under the flood
 //! is the measured world's to say; what this one showed is in the plan.
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use osp_sim::threads::{
     Settings, Talk, compare,
@@ -80,6 +80,222 @@ fn changed(from: &Path, to: &Path, file: &str, change: impl Fn(&str) -> String) 
     let text = std::fs::read_to_string(to.join(file)).unwrap();
     std::fs::write(to.join(file), change(&text)).unwrap();
     judge(to)
+}
+
+/// How a reply of the flood that a node let go for room is stored there
+/// again, by the files of a copy of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Planted {
+    /// From a list right after it went, in the place of another
+    /// newcomer's.
+    InAnothersPlace,
+    /// The same, and a list was read again for room between the two.
+    AfterAListReadAgain,
+    /// As the run has it already, from a list and in room that was free;
+    /// but the files say that another newcomer's reply went for it, and
+    /// nowhere that there was room.
+    WhereRoomWasFree,
+}
+
+/// One node's files, as lines of JSON.
+struct Files {
+    dir: std::path::PathBuf,
+    rows: Vec<serde_json::Value>,
+    events: Vec<serde_json::Value>,
+}
+
+/// A line's kind, what it says, and when.
+fn said(line: &serde_json::Value) -> Option<(&str, &serde_json::Value, i64)> {
+    let (kind, what) = line["event"].as_object()?.iter().next()?;
+    Some((kind, what, what["at_ms"].as_i64()?))
+}
+
+impl Files {
+    fn read(dir: std::path::PathBuf) -> Files {
+        let lines = |file: &str| {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+            lines.collect()
+        };
+        Files {
+            rows: lines("gone.jsonl"),
+            events: lines("events.jsonl"),
+            dir,
+        }
+    }
+
+    fn write(&self) {
+        for (file, lines) in [("gone.jsonl", &self.rows), ("events.jsonl", &self.events)] {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(self.dir.join(file), text).unwrap();
+        }
+    }
+
+    /// The newcomers' replies that went for room, and when.
+    fn went(&self) -> impl Iterator<Item = (&str, i64)> {
+        self.rows
+            .iter()
+            .filter(|row| row["kind"] == "reply" && row["part"] == "newcomers")
+            .filter(|row| {
+                ["newcomers_past", "members", "fit"]
+                    .iter()
+                    .any(|why| row["why"] == *why)
+            })
+            .filter_map(|row| Some((row["id"].as_str()?, row["at_ms"].as_i64()?)))
+    }
+
+    /// The replies stored at once as they came, when, and from a list or
+    /// not.
+    fn stored(&self) -> impl Iterator<Item = (&str, i64, bool)> {
+        let listed: HashSet<u64> = self
+            .events
+            .iter()
+            .filter(|line| line["event"]["Asked"]["asked_as"] == "list")
+            .filter_map(|line| line["event"]["Asked"]["request"].as_u64())
+            .collect();
+        self.events.iter().filter_map(move |line| {
+            let (kind, came, at) = said(line)?;
+            let stored = kind == "Came" && came["came_as"].get("Stored").is_some();
+            let from_list = came["request"]
+                .as_u64()
+                .is_some_and(|r| listed.contains(&r));
+            stored.then_some((came["id"].as_str()?, at, from_list))
+        })
+    }
+
+    /// Whether the node said between the two that there was room.
+    fn room_between(&self, from: i64, to: i64) -> bool {
+        self.events.iter().filter_map(said).any(|(kind, what, at)| {
+            kind == "NewcomersRoom" && what["pressed"] == false && at > from && at <= to
+        })
+    }
+
+    /// Another of the flood's replies that's held at `at`.
+    fn other_held(&self, flood: &HashSet<String>, not: &str, at: i64) -> Option<String> {
+        let before = |id: &str| self.went().any(|(went, when)| went == id && when <= at);
+        self.stored()
+            .find(|(id, when, _)| *when < at && *id != not && flood.contains(*id) && !before(id))
+            .map(|(id, ..)| id.to_string())
+    }
+
+    /// The row that says `gone` went at `at` for the reply `made_for`.
+    fn goes_for(&mut self, gone: &str, made_for: &str, at: i64) {
+        let like = |row: &&serde_json::Value| row["kind"] == "reply" && row["part"] == "newcomers";
+        let mut row = self.rows.iter().find(like).unwrap().clone();
+        row["id"] = gone.into();
+        row["made_for"] = made_for.into();
+        row["why"] = "newcomers_past".into();
+        row["at_ms"] = at.into();
+        self.rows.push(row);
+        self.rows.sort_by_key(|row| row["at_ms"].as_i64());
+    }
+
+    /// Makes the change. False if this node's files have no place for it.
+    fn plant(&mut self, planted: Planted, flood: &HashSet<String>) -> bool {
+        if planted == Planted::WhereRoomWasFree {
+            let read_again = |line| said(line).is_some_and(|(kind, ..)| kind == "ListAgain");
+            let taken: HashSet<&str> = self
+                .rows
+                .iter()
+                .filter_map(|row| row["made_for"].as_str())
+                .collect();
+            let found = self.stored().find_map(|(id, at, from_list)| {
+                let (_, went) = self.went().find(|(gone, when)| *gone == id && *when < at)?;
+                let room = from_list && flood.contains(id) && !taken.contains(id);
+                room.then(|| (id.to_string(), went, at))
+            });
+            let Some((id, went, at)) = found.filter(|_| !self.events.iter().any(read_again)) else {
+                return false;
+            };
+            let Some(other) = self.other_held(flood, &id, at) else {
+                return false;
+            };
+            self.goes_for(&other, &id, at);
+            for line in &mut self.events {
+                let room = said(line).is_some_and(|(_, _, when)| when > went && when <= at);
+                if room && line["event"]["NewcomersRoom"].is_object() {
+                    line["event"]["NewcomersRoom"]["pressed"] = true.into();
+                }
+            }
+            return true;
+        }
+        let found = self.went().find_map(|(id, went)| {
+            let at = went + 2;
+            let quiet = flood.contains(id) && !self.room_between(went, at);
+            let other = quiet.then(|| self.other_held(flood, id, at))??;
+            Some((id.to_string(), other, went, at))
+        });
+        let Some((id, other, went, at)) = found else {
+            return false;
+        };
+        self.goes_for(&other, &id, at);
+        // Its line, like one of a reply that came from a list and was
+        // stored.
+        let (like, ..) = self.stored().find(|(_, _, from_list)| *from_list).unwrap();
+        let came = |line: &&serde_json::Value| line["event"]["Came"]["id"] == like;
+        let mut line = self.events.iter().find(came).unwrap().clone();
+        line["event"]["Came"]["id"] = id.into();
+        line["event"]["Came"]["at_ms"] = at.into();
+        let mut lines = vec![line];
+        if planted == Planted::AfterAListReadAgain {
+            let peer = lines[0]["event"]["Came"]["peer"].clone();
+            let community = lines[0]["event"]["Came"]["community"].clone();
+            let again =
+                serde_json::json!({ "community": community, "peer": peer, "at_ms": went + 1 });
+            lines.insert(
+                0,
+                serde_json::json!({ "seq": 0, "event": { "ListAgain": again } }),
+            );
+        }
+        let after = |line| said(line).is_some_and(|(.., when)| when > went);
+        let place = self.events.iter().position(after);
+        let place = place.unwrap_or(self.events.len());
+        self.events.splice(place..place, lines);
+        true
+    }
+}
+
+/// Each of the changes that has a reply stored again, made to a copy of
+/// the run at `from` on the first node whose files have a place for it:
+/// the mark fails. The run itself fails it nowhere, though its nodes did
+/// store replies again, in room that was free.
+fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
+    let text = std::fs::read_to_string(from.join("flood.jsonl")).unwrap();
+    let flood: HashSet<String> = text
+        .lines()
+        .map(|line| serde_json::from_str::<marks::FloodLine>(line).unwrap().id)
+        .collect();
+    for planted in [
+        Planted::InAnothersPlace,
+        Planted::AfterAListReadAgain,
+        Planted::WhereRoomWasFree,
+    ] {
+        let to = dir.join(format!("{planted:?}"));
+        osp_sim::hosting::copy_dir(from, &to).unwrap();
+        let mut nodes: Vec<std::path::PathBuf> = std::fs::read_dir(to.join("nodes"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        nodes.sort();
+        let changed = nodes.into_iter().any(|node| {
+            let mut files = Files::read(node);
+            let changed = files.plant(planted, &flood);
+            if changed {
+                files.write();
+            }
+            changed
+        });
+        assert!(changed, "{planted:?}: no node's files have a place for it");
+        let judged = judge(&to);
+        let mark = judged.mark(key).unwrap();
+        assert_eq!(mark.verdict, Verdict::Missed, "{planted:?}");
+        assert!(
+            mark.examples[0].contains("no room had come free since"),
+            "{planted:?}: {:?}",
+            mark.examples
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -394,6 +610,25 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     assert_eq!(mark.verdict, Verdict::Met, "{:?}", mark.examples);
     let mark = judged.mark("files_not_let_go_for_newcomers").unwrap();
     assert_ne!(mark.verdict, Verdict::Missed, "{:?}", mark.examples);
+    // What gave way isn't stored again with the room as it was, whichever
+    // peer lists it, and what comes back finds room. The mark for that
+    // notices when it doesn't: not a list read again, but where the reply
+    // found its room, decides.
+    let key = "newcomers_not_stored_again_without_room";
+    let mark = judged.mark(key).unwrap();
+    assert!(mark.judged > 0, "no newcomer's reply went for room");
+    assert!(n("newcomers_stored_again") > 0, "none came back");
+    assert_eq!(mark.verdict, Verdict::Met, "{:?}", mark.examples);
+    eprintln!(
+        "little room: {} newcomers' replies came, {} of them again: {} recovery, {} in room left over, {} for nothing; {} stored again",
+        n("newcomer_arrivals"),
+        n("newcomer_arrivals_again"),
+        n("newcomer_arrivals_recovery"),
+        n("newcomer_arrivals_left_over"),
+        n("newcomer_arrivals_for_nothing"),
+        n("newcomers_stored_again"),
+    );
+    the_mark_notices_what_is_stored_again(&little, dir, key);
 }
 
 /// The same world with 1 MiB a node for its three days, and a tenth of

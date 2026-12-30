@@ -5,8 +5,8 @@
 //!
 //! Read from a node's event log, its rows of what left (`gone.jsonl`) and
 //! the run's register, a node at a time ([`Follow`]). Who held how much
-//! at an exchange is added up here, from what came and what left and the
-//! register's sizes. It isn't taken from the node.
+//! at an exchange is added up here, from what came, what its owner wrote,
+//! what left and the register's sizes. It isn't taken from the node.
 //!
 //! **Stored again without room** is a failure (the mark
 //! `newcomers_not_stored_again_without_room`). A reply that went for room
@@ -309,6 +309,9 @@ pub struct Follow<'a> {
     rows: VecDeque<&'a DiscussionGone>,
     /// The threads its owner opened, and when each look was done.
     looks: Vec<(String, i64)>,
+    /// The replies and deletes its owner wrote there, and when, not yet
+    /// seen: a node's log says what came to it, and these didn't.
+    own: VecDeque<(i64, String)>,
     asked: HashMap<u64, AskedAs>,
     held: HashMap<u32, Here>,
     /// The replies held under each.
@@ -400,11 +403,14 @@ impl<'a> Follow<'a> {
         replies: &'a Replies,
         rows: impl IntoIterator<Item = &'a DiscussionGone>,
         looks: Vec<(String, i64)>,
+        mut own: Vec<(i64, String)>,
     ) -> Self {
+        own.sort();
         Follow {
             replies,
             rows: rows.into_iter().collect(),
             looks,
+            own: own.into(),
             asked: HashMap::new(),
             held: HashMap::new(),
             under: HashMap::new(),
@@ -557,9 +563,33 @@ impl<'a> Follow<'a> {
         }
     }
 
-    /// Takes up the rows of what left by `at_ms`, and with them those
-    /// that made room for `taken_in`, whose line this is.
+    /// Takes up what the owner wrote and what left by `at_ms`, and with it
+    /// the rows of what made room for `taken_in`, whose line this is.
     fn rows_until(&mut self, at_ms: i64, taken_in: Option<&str>) {
+        while self.own.front().is_some_and(|(at, _)| *at <= at_ms)
+            && let Some((at, id)) = self.own.pop_front()
+        {
+            self.left_until(at, Some(&id));
+            if let Some(n) = self.replies.of(&id) {
+                self.wrote(n, at);
+            } else if let Some(&n) = self.replies.deletes.get(&id) {
+                self.took_back(n);
+            }
+        }
+        self.left_until(at_ms, taken_in);
+    }
+
+    /// The node's owner wrote the reply `n` there: it's held from then on,
+    /// and is no traffic.
+    fn wrote(&mut self, n: u32, at_ms: i64) {
+        self.order += 1;
+        self.stored.insert(n);
+        self.stored_ms.insert(n, at_ms);
+        self.holds_now(n);
+        self.context_met(n);
+    }
+
+    fn left_until(&mut self, at_ms: i64, taken_in: Option<&str>) {
         let mut take = 0;
         for (i, row) in self.rows.iter().enumerate() {
             if row.at_ms > at_ms {
@@ -779,33 +809,11 @@ impl<'a> Follow<'a> {
         let again = !self.stored.insert(n);
         self.stored_ms.insert(n, at_ms);
         let size = self.size(n);
-        // Held now, and counted.
-        self.held.insert(
-            n,
-            Here {
-                newcomers: reply.newcomers,
-                deleted: self.taken_back.contains(&n),
-            },
-        );
-        if let Some(parent) = reply.parent.as_deref().and_then(|p| self.replies.of(p)) {
-            self.under.entry(parent).or_default().push(n);
-        }
+        self.holds_now(n);
         if !reply.newcomers {
-            // One that was taken back before it came keeps nothing by
-            // itself.
-            if !self.taken_back.contains(&n) || self.held_up(n) {
-                self.brings_up(n);
-            }
             // What was stored above it, as its context.
             self.context_met(n);
             return;
-        }
-        *self.holds.entry(&reply.author).or_insert(0) += size;
-        // One held under it from a member keeps it with the members', and
-        // what it's under with it: a line's answer may be logged first.
-        if self.held_up(n) {
-            self.moves(n, false);
-            self.brings_up(n);
         }
         self.done.traffic.stored += 1;
         self.context_met(n);
@@ -858,6 +866,36 @@ impl<'a> Follow<'a> {
             }
         }
         self.ended(n, became);
+    }
+
+    /// The reply `n` is held from now on, and counted.
+    fn holds_now(&mut self, n: u32) {
+        let reply = self.replies.get(n);
+        self.held.insert(
+            n,
+            Here {
+                newcomers: reply.newcomers,
+                deleted: self.taken_back.contains(&n),
+            },
+        );
+        if let Some(parent) = reply.parent.as_deref().and_then(|p| self.replies.of(p)) {
+            self.under.entry(parent).or_default().push(n);
+        }
+        if !reply.newcomers {
+            // One that was taken back before it came keeps nothing by
+            // itself.
+            if !self.taken_back.contains(&n) || self.held_up(n) {
+                self.brings_up(n);
+            }
+            return;
+        }
+        *self.holds.entry(&reply.author).or_insert(0) += self.size(n);
+        // One held under it from a member keeps it with the members', and
+        // what it's under with it: a line's answer may be logged first.
+        if self.held_up(n) {
+            self.moves(n, false);
+            self.brings_up(n);
+        }
     }
 
     /// Why a reply that went for room is stored again, or what's wrong
@@ -1148,6 +1186,7 @@ mod tests {
         requests: u64,
         events: Vec<StandingEvent>,
         rows: Vec<DiscussionGone>,
+        own: Vec<(i64, String)>,
     }
 
     impl Lines {
@@ -1262,7 +1301,7 @@ mod tests {
 
         fn followed(&self, replies: &Replies, looks: &[i64]) -> Followed {
             let looks = looks.iter().map(|at| ("tomatoes".into(), *at)).collect();
-            let mut follow = Follow::new(replies, &self.rows, looks);
+            let mut follow = Follow::new(replies, &self.rows, looks, self.own.clone());
             for event in &self.events {
                 follow.saw(event);
             }
@@ -1435,7 +1474,7 @@ mod tests {
                 reply(5, "Kim", Some(2)),
                 reply(6, "Nora", None),
             ],
-            [],
+            [(id(31).to_string(), id(5).to_string(), "Kim".to_string())],
         );
         let ned_goes = |lines: &mut Lines| {
             lines.room(4 * BYTES);
@@ -1456,6 +1495,22 @@ mod tests {
         let f = lines.followed(&replies, &[]);
         assert_eq!(f.misses, []);
         assert_eq!(why(&f), [(StoredAgain::RoomSince, 1)]);
+        // The same where Kim wrote it on her own node, which nothing came
+        // to. It's no traffic. Taken back again, it keeps nothing.
+        for (deleted, misses) in [(false, 0), (true, 1)] {
+            let mut lines = Lines::default();
+            ned_goes(&mut lines);
+            let at = lines.tick();
+            lines.own.push((at, id(5).to_string()));
+            if deleted {
+                let at = lines.tick();
+                lines.own.push((at, id(31).to_string()));
+            }
+            back(&mut lines);
+            let f = lines.followed(&replies, &[]);
+            assert_eq!(f.misses.len(), misses);
+            assert_eq!((f.traffic.came, f.traffic.stored), (6, 6));
+        }
         // Not answered, he holds as much as she does with it.
         let mut lines = Lines::default();
         ned_goes(&mut lines);
@@ -1624,7 +1679,7 @@ mod tests {
                 at_ms: lines.at_ms,
                 requests: lines.requests,
                 events: lines.events.clone(),
-                rows: Vec::new(),
+                ..Lines::default()
             };
             back(&mut lines);
             assert_eq!(lines.followed(&replies, &[]).misses, [], "{order:?}");
