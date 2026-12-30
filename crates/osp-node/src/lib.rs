@@ -30,6 +30,7 @@ pub mod community_reading;
 mod community_replies;
 mod community_room_again;
 mod community_sponsorship;
+mod community_talk;
 mod community_traffic;
 pub mod community_visit;
 mod community_vouching;

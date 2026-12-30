@@ -97,6 +97,14 @@ impl Turn {
     }
 }
 
+/// The room of a community whose newcomers hold their tenth of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FullOf {
+    pub room: DiscussionRoom,
+    /// Nothing is free there either, not even for the smallest reply.
+    pub pressed: bool,
+}
+
 impl Core {
     /// The room `community`'s discussion has on this node now, if the
     /// community was given any.
@@ -108,18 +116,26 @@ impl Core {
             .talk_room(community)
     }
 
-    /// The room `community`'s discussion has on this node, if what
-    /// newcomers hold of it is under pressure there: then a list's entry
-    /// is held against what the store would do with it. None if it isn't,
-    /// or the community hasn't been given room.
-    pub(crate) fn newcomers_pressed_in(
-        &self,
-        community: &CommunityId,
-    ) -> Result<Option<DiscussionRoom>> {
-        Ok(match self.talk_room(community) {
-            Some(room) if self.db.newcomers_pressed(community, &room)? => Some(room),
-            _ => None,
-        })
+    /// The room `community`'s discussion has on this node, if newcomers
+    /// hold their tenth of it there: then a list's entry is held against
+    /// what the store would do with it. None if they don't, or the
+    /// community hasn't been given room.
+    pub(crate) fn newcomers_full_in(&self, community: &CommunityId) -> Result<Option<FullOf>> {
+        let Some(room) = self.talk_room(community) else {
+            return Ok(None);
+        };
+        let full = self.db.newcomers_full(community, &room)?;
+        Ok(full.map(|pressed| FullOf { room, pressed }))
+    }
+
+    /// Newcomers' replies in a list of `community` weren't stored for want
+    /// of room and of what they lack: they're offered again once there is
+    /// ([`crate::db::Db::newcomers_left_out`]).
+    pub(crate) fn newcomers_left_out(&self, community: &CommunityId) -> Result<()> {
+        match self.talk_room(community) {
+            Some(room) => self.db.newcomers_left_out(community, &room),
+            None => Ok(()),
+        }
     }
 
     /// The horizon of `community`'s discussion went back and this node's
@@ -195,6 +211,7 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+    use crate::db::community_level::{SMALLEST_DECLARATION, SMALLEST_REPLY};
 
     const MB: u64 = 1024 * 1024;
 
@@ -235,11 +252,26 @@ mod tests {
     fn under_pressure_there_is_never_room_again() {
         for all in [6_000, 100_000, MB, 64 * MB, 400 * MB] {
             let sure = tenth(all / 2);
-            for free in [0, 1, 802, 803, 2_047, 2_048, tenth(all), all] {
+            for free in [
+                0,
+                1,
+                SMALLEST_REPLY - 1,
+                SMALLEST_REPLY,
+                2_047,
+                2_048,
+                tenth(all),
+                all,
+            ] {
                 for newcomers in [0, sure / 2, sure - sure / 10, sure, 2 * sure] {
                     let room = room(all, free);
+                    // A list's entry is passed by for want of room where not
+                    // even the smallest reply fits, with the declaration it
+                    // may bring.
+                    let passes = room.newcomers_full(newcomers)
+                        && room.free < SMALLEST_REPLY + SMALLEST_DECLARATION;
+                    assert!(!room.newcomers_pressed(newcomers) || passes);
                     assert!(
-                        !(room.newcomers_pressed(newcomers) && room.room_again(newcomers)),
+                        !(passes && room.room_again(newcomers)),
                         "{room:?} {newcomers}"
                     );
                 }

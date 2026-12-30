@@ -1095,7 +1095,7 @@ mod tests {
             let at_ms = self.tick();
             self.events.push(StandingEvent::NewcomersRoom {
                 community: community(),
-                pressed: free < 803,
+                pressed: free < 837,
                 newcomers: 10_000,
                 tenth: 9_000,
                 free,

@@ -24,12 +24,12 @@ use std::{
     path::Path,
 };
 
-use discussion::{DAY, MINUTE, delete, media, now, sign, start, write};
+use discussion::{DAY, MINUTE, delete, media, now, rows, sign, start, write};
 use flood::{Drop, Flood, Hints, Mallory};
 use iroh::{EndpointId, protocol::Router};
 use osp_node::{
     Node,
-    community::{CameAs, StandingEvent},
+    community::{AskedAs, CameAs, StandingEvent},
     simnet::SimNet,
 };
 use osp_proto::{
@@ -37,12 +37,14 @@ use osp_proto::{
     closing::ThreadClosure,
     community::{ThreadId, thread_id},
     rpc::ClientRequest,
+    standing::{IssuerBasis, MembershipVoucher, POLICY},
 };
 use replies::*;
 
 /// Gardeners on the nodes of three of its founding members, with Alice's
 /// thread open in it, and Jo's node, which subscribes. Gail is a founder
-/// and a founding member too, whose key the test holds.
+/// and a founding member too, and Hal a founding member, whose keys the
+/// test holds.
 struct Garden {
     net: SimNet,
     alice: Node,
@@ -50,6 +52,7 @@ struct Garden {
     jimmy: Node,
     jo: Node,
     gail: SecretKey,
+    hal: SecretKey,
     community: CommunityId,
     tomatoes: ObjectId,
 }
@@ -64,9 +67,9 @@ impl Garden {
         let kim = start(dir, &net, "Kim").await;
         let jimmy = start(dir, &net, "Jimmy").await;
         let jo = start(dir, &net, "Jo").await;
-        let gail = SecretKey::generate();
-        let hers = [gail.public()];
-        let (community, tomatoes) = open_thread_by(&alice, &kim, &jimmy, &hers, &hers).await;
+        let (gail, hal) = (SecretKey::generate(), SecretKey::generate());
+        let (founders, others) = ([gail.public()], [gail.public(), hal.public()]);
+        let (community, tomatoes) = open_thread_by(&alice, &kim, &jimmy, &founders, &others).await;
         jo.subscribe_community(&community, Some(media(&alice).await))
             .await
             .unwrap();
@@ -78,6 +81,7 @@ impl Garden {
             jimmy,
             jo,
             gail,
+            hal,
             community,
             tomatoes,
         }
@@ -112,6 +116,28 @@ impl Garden {
         (router, mallory)
     }
 
+    /// Gail and Hal vouch for `subject` at `at`, and Alice's node has it.
+    /// The basis a reply of theirs stands on from then on.
+    fn vouched_for(&self, subject: &PublicKey, at: i64) -> Option<IssuerBasis> {
+        let vouchers = [&self.gail, &self.hal].map(|by| {
+            let voucher = MembershipVoucher {
+                subject: *subject,
+                renews: None,
+                issuer_basis: IssuerBasis::Founding,
+                policy: POLICY,
+            };
+            let body = CommunityBody::MembershipVoucher(voucher);
+            let voucher = sign(by, Some(self.community), body, at);
+            write(&self.alice, &voucher);
+            voucher.id()
+        });
+        // It serves them once it has walked them itself.
+        self.alice.walk_community_vouchers(&self.community).unwrap();
+        Some(IssuerBasis::Vouchers {
+            vouchers: vouchers.into(),
+        })
+    }
+
     /// Jo's rounds may pull from `peer` as well, from now on.
     async fn meets(&self, peer: EndpointId) {
         let contact = ClientRequest::CommunityContact {
@@ -138,6 +164,34 @@ fn crowd(garden: &Garden, people: usize) -> Flood {
         }
     }
     flood
+}
+
+/// One reaction each by `people` identities, a second apart in the last
+/// hour.
+fn one_each(garden: &Garden, people: usize) -> Flood {
+    let mut flood = Flood::default();
+    let from = now() - 60 * MINUTE;
+    for n in 0..people {
+        let by = flood.stranger(garden.community, from - 1000);
+        let at = from + 1000 * n as i64;
+        flood.reacts(&by, garden.community, garden.thread(), None, at);
+    }
+    flood
+}
+
+/// Ned's ten replies, each under the one before, said before anything of
+/// a [`crowd`]; and that crowd after them. Gives the chain from the top.
+fn chain_and_crowd(garden: &Garden, people: usize) -> (Vec<ObjectId>, Flood) {
+    let mut neds = Flood::default();
+    let from = now() - 120 * MINUTE;
+    let ned = neds.stranger(garden.community, from - 1000);
+    let mut chain: Vec<ObjectId> = Vec::new();
+    for n in 0..10 {
+        let under = chain.last().copied();
+        let at = from + n * 1000;
+        chain.push(neds.reacts(&ned, garden.community, garden.thread(), under, at));
+    }
+    (chain, neds.and(&crowd(garden, people)))
 }
 
 /// One identity's reactions under the post, ten a day for `days` days up
@@ -174,6 +228,8 @@ struct Seen {
     /// Of the flood's, those passed by in a list without being fetched,
     /// each with why.
     passed: Vec<(ObjectId, String)>,
+    /// Every record that was asked for as an entry of a peer's list.
+    from_lists: HashSet<ObjectId>,
     /// The peers whose lists are read again from their start, there being
     /// room.
     again: Vec<EndpointId>,
@@ -202,6 +258,14 @@ fn seen(node: &Node, flood: &Flood) -> Seen {
             }
             StandingEvent::ListAgain { peer, .. } => {
                 seen.again.push(peer);
+                continue;
+            }
+            StandingEvent::Asked {
+                ids,
+                asked_as: Some(AskedAs::List),
+                ..
+            } => {
+                seen.from_lists.extend(ids);
                 continue;
             }
             _ => continue,
@@ -358,6 +422,51 @@ async fn a_peer_that_lists_the_flood_again_every_round_costs_lines_and_no_fetch(
     }
 }
 
+/// Gail, a member, answers Ned, a newcomer, when she has said a hundred
+/// things that day. Her answer comes to Jo's node before the last of
+/// them, waits for what Ned said, and is then past her day's limit: it
+/// isn't held, and nor is what was fetched for it. What Ned said used to
+/// stay, under nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_answer_that_isnt_held_leaves_nothing_of_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 913).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    let mut flood = Flood::default();
+    // From now on: she's a founding member since the community began.
+    let from = now();
+    let ned = flood.stranger(community, from);
+    let gail = flood.person(garden.gail.clone(), community, from);
+    // Held by Mallory's peer, and in no list of its.
+    let neds = flood.reacts(&ned, community, thread, None, from);
+    flood.unlisted = 0..1;
+    let say = |flood: &mut Flood, under, n: i64| {
+        let (text, at) = (format!("Row {n}"), from + n);
+        let basis = Some(IssuerBasis::Founding);
+        flood.says(&gail, community, thread, under, basis, &text, at)
+    };
+    // Sixty of hers and forty of a crowd are the list's first page; the
+    // rest of hers and the answer the second.
+    let hers: Vec<ObjectId> = (1..=60).map(|n| say(&mut flood, None, n)).collect();
+    for _ in 0..4 {
+        let who = flood.stranger(community, from);
+        for n in 1..=10 {
+            flood.reacts(&who, community, thread, None, from + n);
+        }
+    }
+    let more: Vec<ObjectId> = (61..=100).map(|n| say(&mut flood, None, n)).collect();
+    let answer = say(&mut flood, Some(neds), 101);
+    let (_router, mallory) = garden.mallory(flood).await;
+
+    jo.pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    let held = |id: &ObjectId| jo.community_stored(id).unwrap();
+    assert!(hers.iter().chain(&more).all(held), "a hundred of a day");
+    assert!(!held(&answer), "the hundred and first");
+    assert!(!held(&neds), "nor what was fetched for it");
+}
+
 /// The thread is full of the flood on Jo's node when Ned, whom nobody has
 /// heard of, reacts for the first time. It's there with the next round:
 /// his list entry is asked for, as others hold more than he would. Those
@@ -397,6 +506,255 @@ async fn a_newcomers_first_reply_still_comes_in_a_flood() {
         assert_eq!(before[who], *most, "of those who held the most");
         assert_eq!(after[who].1, before[who].1 - 1, "one each");
     }
+}
+
+/// The flood that costs Mallory least: 600 identities that react once
+/// each, more than Jo's node has room for, on three peers' lists. Once
+/// everyone the node holds has one reply there, another of the kind finds
+/// no room: with it and the declaration it brings its author would hold
+/// more than anybody. The node knows that before it asks, and the second
+/// list and the third cost it lines. It used to look at the reply alone,
+/// fetch each with its declaration from every list, and refuse it. The
+/// third finds room for a reply and not for a declaration with it, which
+/// is no room for any of them.
+///
+/// That's the limit of the rule as it is: Ned, who has said nothing
+/// before, isn't heard here either until somebody holds more, or there's
+/// room.
+#[tokio::test(flavor = "multi_thread")]
+async fn once_everyone_holds_one_reply_a_new_identitys_first_costs_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 925).await;
+    let (community, jo) = (garden.community, &garden.jo);
+    garden.has_room_for(150).await;
+    let flood = one_each(&garden, 600);
+    let mut here = 0;
+    for list in 1..=3 {
+        let (_router, peer) = garden.mallory(flood.clone()).await;
+        if list == 3 {
+            garden.more_room(1).await;
+            jo.pull_communities().await.unwrap();
+        }
+        let pulled = jo.pull_community_from(&community, peer.id()).await.unwrap();
+        let came = seen(jo, &flood);
+        let arrivals: usize = came.replies.values().map(|c| c.times).sum();
+        eprintln!(
+            "list {list}: {arrivals} came, {} passed by",
+            came.passed.len()
+        );
+        assert!(came.passed.iter().all(|(_, why)| why == "past_level"));
+        if list == 1 {
+            here = holds(jo, &flood);
+            assert!(here > 80 && arrivals < 250, "{here} held");
+            continue;
+        }
+        assert_eq!(
+            (arrivals, pulled.fetched),
+            (0, 0),
+            "list {list}: {pulled:?}"
+        );
+        assert_eq!(came.passed.len(), 600 - here);
+        assert_eq!(holds(jo, &flood), here);
+    }
+}
+
+/// Zoe has just become a member, and Jo's node, which is full of the
+/// flood, hears of it with what she said and what Nora, a newcomer,
+/// answered her. None of that can be stored before a round has walked the
+/// vouchers she stands on. Both wait for it, in room made for them as for
+/// newcomers' replies, and are there after it: each came once, and hers
+/// is shown as a member's.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_new_member_says_and_an_answer_to_it_come_though_nothing_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 926).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    garden.has_room_for(100).await;
+    let (_crowds, full) = garden.mallory(crowd(&garden, 30)).await;
+    jo.pull_community_from(&community, full.id()).await.unwrap();
+    assert!(!lacks(jo, &full.flood).is_empty());
+
+    let from = now();
+    let mut said = Flood::default();
+    let zoe = said.stranger(community, from);
+    let basis = garden.vouched_for(&zoe.key.public(), from);
+    let hers = said.says(&zoe, community, thread, None, basis, "Mine too", from + 1);
+    let nora = said.stranger(community, from);
+    let noras = said.reacts(&nora, community, thread, Some(hers), from + 2);
+    let (_faye, faye) = garden.mallory(said).await;
+    seen(jo, &faye.flood);
+
+    let pulled = jo.pull_community_from(&community, faye.id()).await.unwrap();
+    // Hers is under the post and Nora's under hers, which is here: there's
+    // no path to ask for.
+    assert_eq!(pulled.path_pages, 0, "{pulled:?}");
+    let here = |id: &ObjectId| jo.community_stored(id).unwrap();
+    assert!(!here(&hers) && !here(&noras), "before the walk");
+    assert_eq!(rows(jo, "community_pending"), 2);
+    jo.pull_communities().await.unwrap();
+    assert!(here(&hers) && here(&noras));
+    let came = seen(jo, &faye.flood).replies;
+    for id in [hers, noras] {
+        assert_eq!(
+            (came[&id].times, came[&id].stored),
+            (1, 1),
+            "{:?}",
+            came[&id]
+        );
+    }
+    let shown = lines(jo, community, garden.tomatoes).await;
+    let stands = |id: &ObjectId| shown.iter().find(|line| line.0 == *id).unwrap().2.clone();
+    assert_eq!(
+        (stands(&hers), stands(&noras)),
+        ("member".into(), "newcomer".into())
+    );
+}
+
+/// Zoe has just become a member and answers a reply of Ned's that Jo's
+/// node has no room for: he'd hold the most with it, and the only one of
+/// his that could go is the one it's under. While the vouchers she stands
+/// on aren't walked, hers lends his no room, and isn't let go for it
+/// either. Once they are, the next pull asks for the path again, and both
+/// are held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_members_answer_waits_for_its_walk_though_what_its_under_has_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 929).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    let (chain, flood) = chain_and_crowd(&garden, 29);
+    garden.has_room_for(100).await;
+    let (_crowds, full) = garden.mallory(flood.clone()).await;
+    jo.pull_community_from(&community, full.id()).await.unwrap();
+    let here = |id: &ObjectId| jo.community_stored(id).unwrap();
+    let top = chain.iter().take_while(|id| here(id)).count();
+    assert!(top > 0 && top < 9, "{top} of Ned's");
+    let neds = chain[top];
+
+    let from = now();
+    let mut said = flood;
+    said.unlisted = 0..said.all.len();
+    let zoe = said.stranger(community, from);
+    let basis = garden.vouched_for(&zoe.key.public(), from);
+    let hers = said.says(
+        &zoe,
+        community,
+        thread,
+        Some(neds),
+        basis,
+        "So did I",
+        from + 1,
+    );
+    let (_faye, faye) = garden.mallory(said).await;
+    jo.pull_community_from(&community, faye.id()).await.unwrap();
+    assert!(!here(&neds) && !here(&hers));
+    assert_eq!(rows(jo, "community_pending"), 1, "hers");
+
+    jo.walk_community_vouchers(&community).unwrap();
+    jo.pull_community_from(&community, faye.id()).await.unwrap();
+    assert!(here(&neds) && here(&hers));
+    let shown = lines(jo, community, garden.tomatoes).await;
+    let stands = |id: &ObjectId| shown.iter().find(|line| line.0 == *id).unwrap().2.clone();
+    assert_eq!(
+        (stands(&neds), stands(&hers)),
+        ("newcomer".into(), "member".into())
+    );
+}
+
+/// Nora, a newcomer, answers the second of two things Ned said before all
+/// that Jo's node holds, which is full of the flood. Two peers list her
+/// answer. One of them names both above it, sends the first and not the
+/// second: nothing is stored, nothing goes, and her answer is passed by
+/// in its list. The other ends the connection when it's asked for the
+/// path. It lists her answer again with the next pull, and then all three
+/// are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_whose_path_doesnt_come_is_offered_again_and_takes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 928).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    garden.has_room_for(100).await;
+    let theirs = crowd(&garden, 30);
+    let (_crowds, full) = garden.mallory(theirs.clone()).await;
+    jo.pull_community_from(&community, full.id()).await.unwrap();
+    let before = by_whom(jo, &theirs);
+
+    let mut said = Flood::default();
+    let ned = said.stranger(community, now() - 90 * MINUTE);
+    let first = said.reacts(&ned, community, thread, None, now() - 80 * MINUTE);
+    let neds = said.reacts(&ned, community, thread, Some(first), now() - 79 * MINUTE);
+    said.unlisted = 0..2;
+    let nora = said.stranger(community, now() - MINUTE);
+    let hers = said.reacts(&nora, community, thread, Some(neds), now() - 1000);
+    let here = |id: &ObjectId| jo.community_stored(id).unwrap();
+
+    let (_mallorys, mallory) = garden.mallory(said.clone()).await;
+    mallory.withholds(neds);
+    jo.pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    assert!(!here(&hers) && !here(&first));
+    assert_eq!(by_whom(jo, &theirs), before, "nothing went for them");
+    assert_eq!(rows(jo, "community_pending"), 0);
+    let sent = came(jo, &said);
+    assert!(sent.len() == 2 && sent.contains_key(&hers) && sent.contains_key(&first));
+    let pulled = jo
+        .pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    assert_eq!((pulled.listed, pulled.fetched), (0, 0), "{pulled:?}");
+
+    let (_fayes, faye) = garden.mallory(said.clone()).await;
+    faye.ends_on("path");
+    jo.pull_community_from(&community, faye.id())
+        .await
+        .unwrap_err();
+    assert!(!here(&hers) && !here(&first));
+    assert_eq!(by_whom(jo, &theirs), before);
+    jo.pull_community_from(&community, faye.id()).await.unwrap();
+    assert!([first, neds, hers].iter().all(here));
+}
+
+/// Gail, a member, answers the last of a thousand and more replies, each
+/// under the one before, that are too old for Jo's node, which is full.
+/// The path above her answer is longer than a pull reads of paths, so
+/// nothing of it is fetched. Her answer waits, in room made for it as for
+/// a newcomer's reply: it came once, and the next pull tries again with
+/// pages of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_answer_whose_path_a_pull_cant_read_to_its_end_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 927).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    let mut old = Flood::default();
+    let from = now() - 40 * DAY;
+    let mut under = None;
+    for _ in 0..101 {
+        let by = old.stranger(community, from);
+        for n in 0..10 {
+            under = Some(old.reacts(&by, community, thread, under, from + n));
+        }
+    }
+    let gail = old.person(garden.gail.clone(), community, now());
+    let basis = Some(IssuerBasis::Founding);
+    let answer = old.says(&gail, community, thread, under, basis, "Still so", now());
+    garden.has_room_for(100).await;
+    jo.set_discussion_horizon(&community, Some(now() - DAY));
+    let (_crowds, full) = garden.mallory(crowd(&garden, 30)).await;
+    jo.pull_community_from(&community, full.id()).await.unwrap();
+    let (_faye, faye) = garden.mallory(old).await;
+
+    for round in 1..=2 {
+        let pulled = jo.pull_community_from(&community, faye.id()).await.unwrap();
+        assert_eq!(pulled.path_pages, 10, "round {round}: {pulled:?}");
+        assert_eq!(rows(jo, "community_pending"), 1, "round {round}");
+        let came = came(jo, &faye.flood);
+        let expected = match round {
+            1 => vec![answer],
+            _ => Vec::new(),
+        };
+        assert_eq!(came.keys().copied().collect::<Vec<_>>(), expected);
+    }
+    assert!(!jo.community_stored(&answer).unwrap());
 }
 
 /// Two peers list three times what Jo's node has room for. While it has
@@ -485,11 +843,12 @@ async fn a_flood_that_is_closed_out_leaves_its_room_to_what_was_passed_by_for_it
     }
     garden.has_room_for(100).await;
     hears(jo, community, &[&garden.alice, &garden.kim]).await;
-    let missing: Vec<ObjectId> = lacks(jo, &neds).iter().map(|d| d.reply.id()).collect();
-    assert!(!missing.is_empty() && missing.len() < 10, "{missing:?}");
+    let lacked = lacks(jo, &neds).len();
+    assert!(lacked > 0 && lacked < 10, "{lacked}");
 
     // Someone takes back what Jo's node holds of theirs: it keeps the
-    // records, and reads no list again.
+    // records, and reads no list again. The deletes want room as well, and
+    // another of Ned's may go for them.
     let first = flood.all[10].reply.signer();
     let taken_back = flood.all.iter().filter(|d| d.reply.signer() == first);
     for drop in taken_back {
@@ -502,6 +861,7 @@ async fn a_flood_that_is_closed_out_leaves_its_room_to_what_was_passed_by_for_it
         jo.pull_communities().await.unwrap();
     }
     assert_eq!(seen(jo, &flood).again, [], "no room yet");
+    let missing: Vec<ObjectId> = lacks(jo, &neds).iter().map(|d| d.reply.id()).collect();
 
     let closure = CommunityBody::ThreadClosure(ThreadClosure {
         thread,
@@ -583,10 +943,10 @@ async fn a_delete_of_a_reply_that_was_passed_by_leaves_a_tombstone_and_the_reply
 }
 
 /// Jo's node is full of the flood. Mallory's peer says of Ned's first
-/// reply that one of the flood signed it, before anything else. That
-/// can't be checked without fetching it, and Jo's node passes it by. In
-/// Mallory's list: it remembers nothing of it, and takes it from the next
-/// peer that lists it.
+/// reply that whoever of the flood holds the most there signed it, before
+/// anything else. That can't be checked without fetching it, and Jo's node
+/// passes it by. In Mallory's list: it remembers nothing of it, and takes
+/// it from the next peer that lists it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_false_hint_hides_a_reply_in_the_liars_list_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -602,12 +962,13 @@ async fn a_false_hint_hides_a_reply_in_the_liars_list_only() {
     seen(jo, &full.flood);
     let (_mallorys, mallory) = garden.mallory(theirs.clone().and(&honest)).await;
     let (_fayes, faye) = garden.mallory(honest).await;
-    let first = &theirs.all[0];
+    let holds = by_whom(jo, &theirs).into_iter();
+    let (most, _) = holds.max_by_key(|(_, holds)| *holds).unwrap();
     mallory.says_of(
         neds,
         Hints {
-            author: Some(first.reply.signer()),
-            published_ms: Some(first.published_ms - 1),
+            author: Some(most),
+            published_ms: Some(theirs.all[0].published_ms - 1),
         },
     );
 
@@ -751,4 +1112,252 @@ async fn recovery_reads_another_peers_list_each_attempt() {
         assert!(read.contains(&peer.id()), "each had its turn");
     }
     assert!(!lacks(jo, &gone.flood).is_empty(), "nobody else has it");
+}
+
+/// Ned's replies are a chain, and Jo's node has room for the top of it.
+/// With one more he'd hold the most of any newcomer, and the only one of
+/// his that could go for it is the one it's under: so the next finds no
+/// room, and what's under that one neither.
+///
+/// Kim, a member, answers the second that Jo's node lacks. Her answer is
+/// held there with both above it, in room as a member's reply has it.
+/// Each of them comes once from her node's list. They're shown as a
+/// newcomer's, and what's below them stays away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_answer_under_a_newcomers_reply_that_went_is_held_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 921).await;
+    let (community, jo, kim) = (garden.community, &garden.jo, &garden.kim);
+    let (chain, flood) = chain_and_crowd(&garden, 29);
+    let (_router, mallory) = garden.mallory(flood.clone()).await;
+    for node in [&garden.alice, kim] {
+        node.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        assert_eq!(holds(node, &flood), 300);
+    }
+    garden.has_room_for(100).await;
+    hears(jo, community, &[&garden.alice]).await;
+    let here = |id: &ObjectId| jo.community_stored(id).unwrap();
+    let top = chain.iter().take_while(|id| here(id)).count();
+    assert!(top > 0 && top < 8, "{top} of Ned's");
+    assert_eq!(chain.iter().filter(|id| here(id)).count(), top);
+
+    let answered = chain[top + 1];
+    let hers = reply(kim, community, garden.tomatoes, Some(answered), "Well said").await;
+    seen(jo, &flood);
+    hears(jo, community, &[kim]).await;
+    let of_kims = seen(jo, &flood).replies;
+    assert!(here(&hers), "Kim's answer");
+    for id in &chain[top..top + 2] {
+        assert!(here(id), "what it's under");
+        let came = of_kims[id];
+        assert_eq!((came.times, came.stored), (1, 1), "{came:?}");
+    }
+    assert!(chain[top + 2..].iter().all(|id| !here(id)));
+    let shown = lines(jo, community, garden.tomatoes).await;
+    let stands = |id: &ObjectId| shown.iter().find(|line| line.0 == *id).unwrap().2.clone();
+    assert_eq!(stands(&answered), "newcomer");
+    assert_eq!(stands(&hers), "member");
+
+    let mut later = 0;
+    for _ in 0..3 {
+        later += jo.pull_communities().await.unwrap().fetched;
+    }
+    assert_eq!(later, 0);
+    assert!(here(&hers) && here(&answered));
+}
+
+/// Two of the flood's replies that Jo's node doesn't hold are taken back,
+/// and it hears of that: it keeps a mark for each, and no list's entry of
+/// them is fetched. Nora, a newcomer, answered one of them, and Kim, a
+/// member, the other. Each answer is held under the reply it names, which
+/// comes with its delete and without its text. The marks go then, the
+/// deletes being here; and Kim's node, which hasn't heard, still lists
+/// the text, and it isn't taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_reply_is_fetched_as_a_parent_without_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 922).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    let (_router, mallory) = garden.mallory(crowd(&garden, 30)).await;
+    let flood = &mallory.flood;
+    for node in [&garden.alice, &garden.kim] {
+        node.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        assert_eq!(holds(node, flood), 300);
+    }
+    garden.has_room_for(100).await;
+    hears(jo, community, &[&garden.alice]).await;
+    let gone: Vec<_> = lacks(jo, flood)[..2]
+        .iter()
+        .map(|d| d.reply.clone())
+        .collect();
+    let ids: Vec<ObjectId> = gone.iter().map(|reply| reply.id()).collect();
+    seen(jo, flood);
+    for reply in &gone {
+        let taken_back = delete(&flood.keys[&reply.signer()], community, reply);
+        write(&garden.alice, &taken_back);
+    }
+    let heard = hears(jo, community, &[&garden.alice]).await;
+    assert_eq!((heard.fetched, heard.tombstones), (2, 2), "{heard:?}");
+    assert_eq!(rows(jo, "community_reply_tombstones"), 2);
+
+    let mut noras = Flood::default();
+    let nora = noras.stranger(community, now() - MINUTE);
+    let hers = noras.reacts(&nora, community, thread, Some(ids[0]), now());
+    let (_noras, faye) = garden.mallory(noras).await;
+    garden
+        .alice
+        .pull_community_from(&community, faye.id())
+        .await
+        .unwrap();
+    let kims = reply(
+        &garden.kim,
+        community,
+        garden.tomatoes,
+        Some(ids[1]),
+        "Well said",
+    )
+    .await;
+    hears(&garden.alice, community, &[&garden.kim]).await;
+    hears(jo, community, &[&garden.alice]).await;
+    let came = seen(jo, flood);
+    assert!(ids.iter().all(|id| !came.from_lists.contains(id)));
+    let text = async |id: ObjectId| text_of(jo, community, garden.tomatoes, id).await;
+    for (id, answer) in ids.iter().zip([hers, kims]) {
+        let came = came.replies[id];
+        assert_eq!((came.times, came.stored), (1, 1), "{came:?}");
+        assert!(jo.community_stored(id).unwrap());
+        assert_eq!(text(*id).await, None);
+        assert!(text(answer).await.is_some(), "held under it");
+    }
+    assert_eq!(rows(jo, "community_reply_tombstones"), 0);
+
+    hears(jo, community, &[&garden.kim]).await;
+    let came = seen(jo, flood);
+    for id in &ids {
+        assert!(!came.from_lists.contains(id) && !came.replies.contains_key(id));
+        assert_eq!(text(*id).await, None);
+    }
+}
+
+/// Jo's node is full of the flood when Jo opens the thread. Looking for
+/// more asks a peer for every reply of the thread the node lacks, which
+/// its rounds pass by: the owner asked. What there's no room for is told
+/// to Jo as found and not kept. The rounds after that fetch none of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_thread_is_read_whatever_the_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 923).await;
+    let (community, jo) = (garden.community, &garden.jo);
+    let (_router, mallory) = garden.mallory(crowd(&garden, 30)).await;
+    let flood = &mallory.flood;
+    garden
+        .alice
+        .pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    garden.has_room_for(100).await;
+    hears(jo, community, &[&garden.alice]).await;
+    let lacked: HashSet<ObjectId> = lacks(jo, flood).iter().map(|d| d.reply.id()).collect();
+    seen(jo, flood);
+
+    let (mut brought, mut not_kept, mut pages) = (0, 0, 0);
+    loop {
+        let looked = look(jo, community, garden.tomatoes).await;
+        brought += looked.replies as usize;
+        not_kept += looked.not_kept as usize;
+        pages += 1;
+        if !looked.reading.more {
+            break;
+        }
+        assert!(pages < 10, "{looked:?}");
+    }
+    let came = seen(jo, flood);
+    let stored: usize = came.replies.values().map(|c| c.stored).sum();
+    eprintln!(
+        "{pages} pages: {} of {} it lacked came, {brought} brought, {not_kept} not kept",
+        came.replies.len(),
+        lacked.len(),
+    );
+    assert!(lacked.iter().all(|id| came.replies.contains_key(id)));
+    assert!(came.replies.values().all(|c| c.times == 1));
+    assert_eq!(brought, stored);
+    assert!(not_kept > 0 && not_kept + brought >= lacked.len());
+    assert_eq!(came.from_lists, HashSet::new());
+
+    let here = holds(jo, flood);
+    let mut later = 0;
+    for _ in 0..5 {
+        later += jo.pull_communities().await.unwrap().fetched;
+    }
+    assert_eq!((later, holds(jo, flood)), (0, here));
+}
+
+/// What a list can't tell: what a reply is under. Ned's replies are a
+/// chain, and Jo's node has room for the top of it. The next would only
+/// fit in the place of the one it's under, and the node can't know that
+/// before it has it. So the rest of the chain is asked for, once from
+/// each of five lists, though each of them is under one that has just been
+/// refused. None of it is stored, and once the lists are read the rounds
+/// fetch nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_that_went_from_its_tip_is_asked_for_at_most_once_from_each_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 924).await;
+    let (community, jo) = (garden.community, &garden.jo);
+    let faye = start(dir.path(), &garden.net, "Faye").await;
+    faye.subscribe_community(&community, Some(media(&garden.alice).await))
+        .await
+        .unwrap();
+    hears(&faye, community, &[&garden.alice, &garden.alice]).await;
+    let (chain, flood) = chain_and_crowd(&garden, 29);
+    let (_router, mallory) = garden.mallory(flood.clone()).await;
+    let honest = [&garden.alice, &garden.kim, &garden.jimmy, &faye];
+    for node in honest {
+        node.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        assert_eq!(holds(node, &flood), 300);
+    }
+    garden.has_room_for(100).await;
+    let mut times: HashMap<ObjectId, usize> = HashMap::new();
+    let mut stored: HashMap<ObjectId, usize> = HashMap::new();
+    let mut tops = Vec::new();
+    let lists = honest.len() + 1;
+    for n in 0..lists {
+        match honest.get(n) {
+            Some(node) => hears(jo, community, &[node]).await,
+            None => jo
+                .pull_community_from(&community, mallory.id())
+                .await
+                .unwrap(),
+        };
+        let came = came(jo, &flood);
+        for id in &chain {
+            let one = came.get(id).copied().unwrap_or_default();
+            assert!(one.times <= 1, "once from a list: {one:?}");
+            *times.entry(*id).or_default() += one.times;
+            *stored.entry(*id).or_default() += one.stored;
+        }
+        let here = |id: &&ObjectId| jo.community_stored(id).unwrap();
+        tops.push(chain.iter().take_while(here).count());
+        assert_eq!(chain.iter().filter(here).count(), tops[n], "from the top");
+    }
+    let all: usize = times.values().sum();
+    eprintln!("{all} arrivals of ten over {lists} lists; held after each: {tops:?}");
+    assert!(tops.iter().all(|top| *top > 0 && *top < 10));
+    assert!(stored.values().all(|times| *times <= 1), "{stored:?}");
+
+    for node in honest {
+        garden.meets(media(node).await).await;
+    }
+    garden.meets(mallory.id()).await;
+    let mut later = 0;
+    for _ in 0..5 {
+        later += jo.pull_communities().await.unwrap().fetched;
+    }
+    assert_eq!(later, 0);
 }

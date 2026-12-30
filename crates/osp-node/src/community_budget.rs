@@ -428,7 +428,7 @@ pub(crate) enum Gate {
         community: CommunityId,
         size: u64,
         essential: bool,
-        admission: Admission,
+        admission: Box<Admission>,
     },
     /// No room: it's only checked.
     Full {
@@ -443,7 +443,7 @@ impl Gate {
     pub(crate) fn admission(&self) -> Option<Admission> {
         match self {
             Gate::Open => None,
-            Gate::Reserved { admission, .. } => Some(admission.clone()),
+            Gate::Reserved { admission, .. } => Some(Admission::clone(admission)),
             Gate::Full { .. } => Some(Admission {
                 check_only: true,
                 ..Admission::default()
@@ -730,7 +730,7 @@ impl Core {
                     community,
                     size,
                     essential,
-                    admission,
+                    admission: Box::new(admission),
                 }
             }
             None => Gate::Full {
@@ -759,13 +759,13 @@ impl Core {
             community: *community,
             size,
             essential: false,
-            admission: Admission {
+            admission: Box::new(Admission {
                 short,
                 discussion: Some(room),
                 owner: Some(self.signer.identity().to_string()),
                 own,
                 ..Admission::default()
-            },
+            }),
         })
     }
 

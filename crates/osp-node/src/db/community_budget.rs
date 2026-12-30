@@ -97,6 +97,29 @@ pub(crate) struct Admission {
     /// for it this round: the store makes the room by discussion's own
     /// rules, once the record has passed its checks (ADR 0049, 6.0d).
     pub discussion: Option<super::community_discussion::DiscussionRoom>,
+    /// What of discussion's that is here needs the record.
+    pub needed: Needed,
+    /// Whoever asks has it in hand while what it lacks is fetched: a reply
+    /// that could be stored but for that waits only in room nothing uses
+    /// (`Received::NoRoomToWait`).
+    pub in_hand: bool,
+}
+
+/// Whether a reply that is here needs a record of discussion, and how it
+/// then takes its room (ADR 0049, 6.0d, amended 2026-12-30).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Needed {
+    /// None does: a list offered it, say.
+    #[default]
+    No,
+    /// A reply waits here for it, or for one under it: it was fetched as
+    /// that one's context, and is stored by itself. It takes room in its
+    /// own part, and no newer reply of its author's is held against it.
+    Context,
+    /// It's of a line that's stored whole or not at all, and the room for
+    /// it was made (`community_line`). `members`: as a member's reply has
+    /// it, whoever's this is.
+    Line { members: bool },
 }
 
 /// A part of a community's records that gives room back when the budget

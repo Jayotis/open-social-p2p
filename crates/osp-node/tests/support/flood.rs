@@ -7,8 +7,9 @@
 //! dates, sends each reply with its text when asked, answers for the
 //! path above one, and passes every other request on to the node behind
 //! it, so to a subscriber's node it's a peer that holds more than the
-//! others. A test may have it start its list over (`starts_over`), or
-//! say of a reply what isn't so, or nothing (`says_of`).
+//! others. A test may have it start its list over (`starts_over`), say
+//! of a reply what isn't so, or nothing (`says_of`), keep one back
+//! (`withholds`), or end a connection (`ends_on`).
 
 #![allow(dead_code)]
 
@@ -189,6 +190,10 @@ pub struct Mallory {
     over: Arc<AtomicU64>,
     /// What its list says of a reply in place of what's true.
     says: Arc<Mutex<HashMap<ObjectId, Hints>>>,
+    /// The kind of request it ends the connection on, once.
+    ends_on: Arc<Mutex<Option<&'static str>>>,
+    /// The replies it lists and doesn't send.
+    withholds: Arc<Mutex<Vec<ObjectId>>>,
 }
 
 impl Mallory {
@@ -210,6 +215,8 @@ impl Mallory {
             asked: Arc::default(),
             over: Arc::default(),
             says: Arc::default(),
+            ends_on: Arc::default(),
+            withholds: Arc::default(),
         };
         let router = Router::builder(endpoint)
             .accept(COMMUNITY_ALPN, mallory.clone())
@@ -251,6 +258,17 @@ impl Mallory {
     /// From now on its list gives `hints` of `reply`, true or not.
     pub fn says_of(&self, reply: ObjectId, hints: Hints) {
         self.says.lock().unwrap().insert(reply, hints);
+    }
+
+    /// The next request of `kind` ends the connection it comes by.
+    pub fn ends_on(&self, kind: &'static str) {
+        *self.ends_on.lock().unwrap() = Some(kind);
+    }
+
+    /// From now on it lists `reply`, in its list and in paths, and doesn't
+    /// send it.
+    pub fn withholds(&self, reply: ObjectId) {
+        self.withholds.lock().unwrap().push(reply);
     }
 
     fn entry(&self, n: usize) -> HeldRecord {
@@ -328,7 +346,8 @@ impl Mallory {
         let (mut records, mut beside) = (Vec::new(), Vec::new());
         let mut others = Vec::new();
         let mut bytes = 0;
-        for id in ids {
+        let withheld = self.withholds.lock().unwrap().clone();
+        for id in ids.iter().filter(|id| !withheld.contains(id)) {
             let found = match (flood.place.get(id), flood.declarations.get(id)) {
                 (Some(n), _) => {
                     let drop = &flood.all[*n];
@@ -415,6 +434,16 @@ impl ProtocolHandler for Mallory {
                 _ => "other",
             };
             self.asked.lock().unwrap().push(kind);
+            if self
+                .ends_on
+                .lock()
+                .unwrap()
+                .take_if(|k| *k == kind)
+                .is_some()
+            {
+                conn.close(0u32.into(), b"not today");
+                break;
+            }
             let answer = match &req {
                 CommunityRequest::Ids {
                     scope: Scope::Discussion,

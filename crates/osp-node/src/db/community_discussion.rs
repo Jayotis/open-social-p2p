@@ -579,12 +579,20 @@ pub(crate) struct DiscussionRoom {
 pub(super) const LEAST_AGAIN: u64 = 2048;
 
 impl DiscussionRoom {
+    /// Whether newcomers who hold `newcomers` bytes here, what waits with
+    /// it, have no room for the smallest reply left inside their tenth of
+    /// discussion's half. One that comes then takes what's free, or
+    /// another newcomer's place.
+    pub(crate) fn newcomers_full(&self, newcomers: u64) -> bool {
+        newcomers + SMALLEST_REPLY > tenth(self.half)
+    }
+
     /// Whether newcomers' talk is under pressure here when they hold
     /// `newcomers` bytes, what waits with it: not even the smallest reply
     /// fits inside their tenth of discussion's half, and nothing is free.
     /// One that comes now comes in another's place, or not at all.
     pub(crate) fn newcomers_pressed(&self, newcomers: u64) -> bool {
-        newcomers + SMALLEST_REPLY > tenth(self.half) && self.free < SMALLEST_REPLY
+        self.newcomers_full(newcomers) && self.free < SMALLEST_REPLY
     }
 
     /// Whether there's room for newcomers' talk again where they hold
@@ -607,6 +615,10 @@ pub(crate) struct Parked {
     pub room: DiscussionRoom,
     pub owner: Option<String>,
     pub own: bool,
+    /// Another reply here is under it: neither it nor the declaration
+    /// that comes for it is held against its date.
+    #[serde(default)]
+    pub needed: bool,
 }
 
 /// A tenth: the newcomers' sure part of discussion's half, and
@@ -639,6 +651,11 @@ pub(super) struct Wants<'a> {
     pub under: Option<&'a str>,
     /// A thread none of whose replies goes for it.
     pub spared: Option<&'a str>,
+    /// Of `size`, what isn't the reply itself but comes with it, its
+    /// author's declaration or their delete: it has to have room too, and
+    /// is more that its author would hold, but it doesn't count against
+    /// the newcomers' tenth.
+    pub beside: u64,
 }
 
 impl<'a> Wants<'a> {
@@ -652,6 +669,7 @@ impl<'a> Wants<'a> {
             older: None,
             under: None,
             spared: None,
+            beside: 0,
         }
     }
 }
@@ -688,13 +706,26 @@ pub(super) fn make_room(
     Ok(made.map(|went| went.freed))
 }
 
+/// Whether newcomers would hold more than their tenth of `community`'s
+/// discussion in `room` with `bytes` more: one that comes then takes only
+/// another newcomer's place.
+pub(super) fn past_their_tenth(
+    conn: &Connection,
+    community: &CommunityId,
+    room: &DiscussionRoom,
+    bytes: u64,
+) -> Result<bool> {
+    let held = held(conn, &community.to_string())?.newcomers_hold();
+    Ok(held + bytes > tenth(room.half))
+}
+
 /// A newcomer's record found no room in `room`, and `with_it` bytes of
 /// theirs that waited for it went with it: noted, as what goes for room is
 /// ([`make_room`]). Unless what's left is room by the measure the lists
 /// are read again by: then they'd bring it back, and it would be refused
 /// again, each round.
 pub(super) fn newcomers_refused(
-    tx: &Transaction,
+    conn: &Connection,
     community: &CommunityId,
     room: &DiscussionRoom,
     with_it: u64,
@@ -704,8 +735,8 @@ pub(super) fn newcomers_refused(
         free: room.free + with_it,
         ..*room
     };
-    if !left.room_again(held(tx, &c)?.newcomers_hold()) {
-        community_level::note_newcomers_short(tx, &c)?;
+    if !left.room_again(held(conn, &c)?.newcomers_hold()) {
+        community_level::note_newcomers_short(conn, &c)?;
     }
     Ok(())
 }
@@ -737,6 +768,7 @@ fn let_go_for(
         older,
         under,
         spared,
+        beside,
     } = *wants;
     let mut freed = Freed::default();
     #[cfg(feature = "sim")]
@@ -760,7 +792,7 @@ fn let_go_for(
     // copy.
     let theirs = opened_room(room.half);
     if let Some(thread) = older.filter(|_| !own)
-        && d.opened + size > theirs
+        && d.opened + size - beside > theirs
     {
         let gave = give_opened(tx, &c, owner, Some(thread), under, need, room.half, now)?;
         if gave < need {
@@ -776,7 +808,7 @@ fn let_go_for(
     // for a newcomer's reply past the newcomers' tenth, which lets
     // nothing go but a newcomer's.
     // What waits counts with the newcomers' while it waits.
-    let level = !own && part != Part::Members && d.newcomers_hold() + size > sure;
+    let level = !own && part != Part::Members && d.newcomers_hold() + size - beside > sure;
     #[cfg(feature = "sim")]
     let _past =
         level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
@@ -1239,7 +1271,7 @@ pub(super) fn let_go_with_answers(
     Ok(gone + 1)
 }
 
-fn entomb(
+pub(super) fn entomb(
     tx: &Transaction,
     community: &str,
     target: &str,

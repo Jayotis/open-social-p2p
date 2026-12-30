@@ -542,7 +542,10 @@ pub(super) fn check(
 /// Keeps what the node decided of the stored reply `r`, whose record is
 /// `bytes` long. A member's reply brings the newcomers' replies above it
 /// into the members' part with it (6.0d), unless its author took it back
-/// before it came.
+/// before it came. So does one `in_line`, which is stored with a member's
+/// answer under it, and is in the members' part itself from the start,
+/// whoever wrote it and whether or not they took it back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stored(
     tx: &Transaction,
     r: &ReplyFacts,
@@ -551,8 +554,12 @@ pub(super) fn stored(
     bytes: usize,
     opened: bool,
     own: bool,
+    in_line: bool,
 ) -> Result<()> {
-    let part = Part::of(standing);
+    let part = match in_line {
+        true => Part::Members,
+        false => Part::of(standing),
+    };
     tx.prepare_cached(
         "INSERT INTO community_replies
          (id, community, thread, parent, author, day, published_ms, standing, salt, text,
@@ -576,7 +583,10 @@ pub(super) fn stored(
         opened,
         own,
     ])?;
-    if let (Part::Members, Some(_), Some(parent)) = (part, text, &r.parent) {
+    if let Some(parent) = &r.parent
+        && part == Part::Members
+        && (text.is_some() || in_line)
+    {
         community_discussion::bring_up(tx, parent)?;
     }
     // Hers never goes, so what it answers doesn't either.

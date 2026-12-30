@@ -65,7 +65,10 @@
 
 use anyhow::Result;
 use iroh::EndpointId;
-use osp_proto::community::{CommunityId, ThreadId};
+use osp_proto::{
+    community::{CommunityId, ThreadId},
+    reply::ReplyFacts,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
@@ -328,6 +331,13 @@ pub(super) fn counts_as_opened(
         .query_row(params![community, thread, published_ms], |_| Ok(()))
         .optional()?
         .is_some())
+}
+
+/// The thread of the reply `r`, if `r` counts as opened there.
+pub(super) fn opened_in(conn: &Connection, r: &ReplyFacts) -> Result<Option<String>> {
+    let (community, thread) = (r.community.to_string(), r.thread.to_string());
+    let opened = counts_as_opened(conn, &community, &thread, r.published_ms)?;
+    Ok(opened.then_some(thread))
 }
 
 /// A reply this node held and let go for room, as it's remembered.

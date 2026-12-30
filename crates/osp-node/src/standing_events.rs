@@ -58,6 +58,11 @@ pub enum CameAs {
     Had,
     /// Waiting for records it names.
     Waiting,
+    /// A reply of discussion that lacks a record it names and has no free
+    /// room to wait in: in hand while the page it came in is read, and
+    /// `Retried` then, whatever became of it. Not in logs from before
+    /// 2026-12-30.
+    InHand,
     /// Would have waited, but too many wait already.
     Dropped,
     /// No room in its community.
@@ -253,7 +258,10 @@ pub enum StandingEvent {
     /// receipts may count now. With the endpoint that sent it (None: the
     /// owner's own) and when, and what became of it: stored, not held
     /// with its reason, or `Waiting` again, its 20 minutes still counted
-    /// from when it first came.
+    /// from when it first came. Or a reply that came in the page being
+    /// read and found no room, looked at again once what it lacked has
+    /// come or since another needs it above itself (6.0d, amended
+    /// 2026-12-30): sent once.
     Retried {
         id: ObjectId,
         community: Option<CommunityId>,
@@ -955,6 +963,31 @@ impl Core {
         });
     }
 
+    /// Logs what became of a reply that `peer` sent before in the page
+    /// this node reads of its list, and that found no room then: it was in
+    /// hand, and another reply here needs it above itself.
+    pub(crate) fn log_again(
+        &self,
+        peer: EndpointId,
+        obj: &SignedObject,
+        received: &Result<Received>,
+    ) {
+        self.db.standing_log().push(|| {
+            let (community, kind) = claims(obj);
+            let now = now_ms();
+            StandingEvent::Retried {
+                id: obj.id(),
+                community,
+                kind,
+                author: obj.signer(),
+                from: Some(peer),
+                arrived_ms: now,
+                came_as: came_as(received.as_ref()),
+                at_ms: now,
+            }
+        });
+    }
+
     /// One batch of `community`'s voucher walks, logged.
     pub(crate) fn walk_logged(&self, community: &CommunityId) -> Result<WalkStep> {
         let started = Instant::now();
@@ -1030,6 +1063,7 @@ pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
         Ok(Received::NoRoom { essential }) => CameAs::NoRoom {
             essential: *essential,
         },
+        Ok(Received::NoRoomToWait { .. }) => CameAs::InHand,
         Ok(Received::Unneeded) => CameAs::Unneeded,
         Ok(Received::NotHeld { .. }) => CameAs::NotHeld,
         Err(e) => CameAs::Refused(format!("{e:#}")),
