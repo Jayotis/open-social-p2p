@@ -1795,7 +1795,7 @@ In the store (`community_reopened.rs`): the cursors stay and the date and end ar
 
 ### Amendment: a newcomer's reply that gave way isn't fetched again while the room is as it was (2026-12-30)
 
-**The aim is the maintainer's (2026-12-29):** "I approve the objective of preventing unnecessary automatic refetching while storage pressure remains unchanged." The design was accepted on 2026-12-30 with six refinements, and approved after the external review with one amendment, to the mark that judges it. **Built the same day and brought for review.** It changes no limit, no default, no record and no request, and adds no table. One part isn't from the design and is the developer's proposal: [what a list's reply is asked about as](#proposed-with-it-what-a-lists-reply-is-asked-about-as).
+**The aim is the maintainer's (2026-12-29):** "I approve the objective of preventing unnecessary automatic refetching while storage pressure remains unchanged." The design was accepted on 2026-12-30 with six refinements, and approved after the external review with one amendment, to the mark that judges it. **Built the same day, and accepted on review** with every departure from the design named below, and with one part that isn't from the design: [what a list's reply is asked about as](#what-a-lists-reply-is-asked-about-as). The review asked for one correction, to [what an answer with a bad record is worth](#readings-where-the-design-left-the-how-to-the-code). It changes no limit, no default, no record and no request, and adds no table.
 
 #### Why a full node fetched the same replies again
 
@@ -1811,7 +1811,7 @@ Jo's node carries Gardeners. Ned and Nora are newcomers, Kim is a member, and Ma
 
 1. **Who gives.** Whenever newcomers' talk past their tenth gives way, whether to another newcomer's reply, a member's or any other record, whoever holds the most gives first: a record of theirs that still waits, or else their oldest tip. So when Kim's reply wants room, one of Mallory's ten goes before Ned's only one. Somebody with nothing that may go is passed. Between identities that hold the same, each node decides by a hash keyed with a secret of its own, so nobody can make keys that others' replies go before.
 2. **Who comes in.** A newcomer's reply comes in others' place only while they hold more than its author would with it, and never in the place of a newer one of its own author's: by date, then by ID. With the first rule, every exchange then leaves what the node holds better by one order, and what went can't come back while the others stand.
-3. **The store is asked before a fetch.** A list's entry gives a reply's author and date, and the node knows what it holds. So it asks its store whether it would take the smallest reply there is, by that author and with that date ([proposed](#proposed-with-it-what-a-lists-reply-is-asked-about-as): the largest reaction instead). If not, the entry is passed by, for the price of a line. Nothing is written down about the reply. The next list's entry for it is asked about afresh, of what the node holds then.
+3. **The store is asked before a fetch.** A list's entry gives a reply's author and date, and the node knows what it holds. So it asks its store whether it would take the smallest reply there is, by that author and with that date ([as built](#what-a-lists-reply-is-asked-about-as): the largest reaction instead). If not, the entry is passed by, for the price of a line. Nothing is written down about the reply. The next list's entry for it is asked about afresh, of what the node holds then.
 4. **What a reply needs above it comes with it, or none of it does** ([below](#what-a-reply-needs-above-it)).
 5. **Two checks beside it.** A reply its author took back, by a tombstone here, isn't fetched from a list. Where another reply needs it above itself it's still fetched, as a record without its text. And while nothing is free, an entry that gives no author or no date is passed by, in that one peer's list.
 6. **With room again, the lists are read again, one peer's a round.** The node notes that newcomers' talk went or was passed by for want of room. Once a tenth of the community's room is free, or newcomers hold a tenth less than their tenth (2 KiB at least, in both), it reads one peer's list from its start each round: the next peer's each time, and each once. What it passed by comes then.
@@ -1845,9 +1845,9 @@ A flood of 16,300 replies listed to one node cost it 17,443 fetches as first bui
 
 **Also found: letting a reply go read every record of the community's discussion,** to look for its delete. That's older than this change. It's looked up by what it deletes.
 
-#### Proposed with it: what a list's reply is asked about as
+#### What a list's reply is asked about as
 
-**This isn't in the approved design. It's the developer's proposal, for the review to keep or to leave out,** and it's a commit of its own. The order in which the store takes and lets go, rules 1 and 2, isn't touched by it.
+**This wasn't in the approved design. It was the developer's proposal, and the review accepted it with its price (2026-12-30).** The order in which the store takes and lets go, rules 1 and 2, isn't touched by it.
 
 A list gives no size. By rule 3 the node asks its store about the smallest reply there is, 837 bytes. A reaction takes 845 under a post and 947 under a reply. Say one identity still holds a reply more than the others, and that reply takes 845. For the smallest reply there is that's room enough, so the answer is yes. For a reaction to a reply it isn't, so the store refuses it once it's here. Nothing has changed by that. The next reaction gets the same yes and the same refusal, and so does every other in that list and in the next peer's, and in the same peer's if it offers its list again each round. A flood that has levelled out comes to rest near such a point, because that's where the exchanges end. In the measured world 7,257 replies were fetched and refused by the rules alone, on one node 1,259 in a row with nothing stored between them. In a second world, whose flood nearly fits, more came to the nodes than before the amendment.
 
@@ -1874,14 +1874,15 @@ Asked before a fetch, an entry costs 104 steps of SQLite's engine, whether the n
 - **A member's answer whose path is longer than a pull may read** waits in the store as before, within its 20 minutes, and the next pull tries again. A newcomer's, with nothing free, is passed by.
 - **If a page breaks off,** what's in memory is offered by the list again.
 - **A reply still in memory isn't fetched twice in one page,** whichever other reply turns out to need it.
-- **A reply stored from memory is work of the peer that sent it** (ADR 0048, 5.1b), as one stored when it comes is, and only if its own basis is a member's (6.0i). An answer with a bad record in it still counts for nothing, also where that shows only once the line is stored.
+- **A reply stored from memory is work of the peer that sent it** (ADR 0048, 5.1b), as one stored when it comes is, and only if its own basis is a member's (6.0i).
+- **An answer with a bad record in it counts for nothing, however late that shows** (corrected 2026-12-30, on the review of this amendment). A reply is checked once what it lacked is here. That may be as its line is stored, in a later pull, or in the round that has walked a voucher it names. What else came in its answer had been credited by then. It's credited now once all of the answer has been checked ([ADR 0048](0048-community-standing-and-sponsorship.md#decided-while-building), 5.1b). That holds for every kind of record that waits, not for replies alone.
 - **An opened thread is read whatever the level** (6.4): the owner asked. What finds no room is told to her as found and not kept.
 - **After a restart** the lists are read again if newcomers hold their tenth, as the node can't know what it passed by.
 
 #### Limits it leaves
 
-- **A list gives no size.** By the rules alone a reaction may be fetched and refused for being larger than the smallest reply, each time a list offers it. With [what is proposed above](#proposed-with-it-what-a-lists-reply-is-asked-about-as) that leaves three: a reply of more than 1,100 bytes, which the words of a vouched newcomer can take; a reaction for which only an older one of the same author's could go, and that one is too small; and a reaction offered while newcomers are less than a reply short of their tenth. A node passes nothing by there, as that room is theirs, and the reaction may be a few bytes too large for it. Nothing is stored for any of them.
-- **Nor does it say what a reply is under.** A reply whose place could only be that of the one it's under, and a chain that finds no room as a whole, are fetched and refused each time a list offers them. The plan has [the figures](../testing/p12-threads.md#what-comes-again-to-a-full-node-2026-12-30).
+- **A list gives no size.** By the rules alone a reaction may be fetched and refused for being larger than the smallest reply, each time a list offers it. Asked about [as a large reaction](#what-a-lists-reply-is-asked-about-as), that leaves three: a reply of more than 1,100 bytes, which the words of a vouched newcomer can take; a reaction for which only an older one of the same author's could go, and that one is too small; and a reaction offered while newcomers are less than a reply short of their tenth. A node passes nothing by there, as that room is theirs, and the reaction may be a few bytes too large for it. Nothing is stored for any of them.
+- **Nor does it say what a reply is under.** A reply whose place could only be that of the one it's under, and a chain that finds no room as a whole, are fetched and refused each time a list offers them. The plan has [the figures](../testing/p12-threads.md#what-comes-again-to-a-full-node-2026-12-30). The review left both for the backlog.
 - **A member's reply from before they were a member** is a newcomer's by its basis. The list doesn't say so, and it's asked for as a member's.
 - **When everyone holds one reply, somebody new isn't heard** until someone holds more or there's room. That's the limit 6.0d has had: Mallory crowds other newcomers and nobody else. It costs a line now and no fetch.
 - **Room is found again one list a round.** A reply that only the last peer of a turn holds comes after as many rounds as the node has peers.
@@ -1890,7 +1891,7 @@ Asked before a fetch, an entry costs 104 steps of SQLite's engine, whether the n
 
 #### Tests
 
-In the store (`community_level.rs`, `community_line.rs`, `community_discussion.rs`): the design's first seven and its 7a to 7c, among them one over holdings made at random that holds the question to what the store then does; that a reply takes nobody's place to wait; that a first reply is held with its declaration or takes nothing; that a line leaves nothing if one of it isn't taken; that what a member's answer brought up goes back with it; and, for what is proposed, that a reaction fetched for another's place is taken however little is free. `community_level_cost.rs` holds that an entry and a reply of a line cost the same beside ten times as much talk.
+In the store (`community_level.rs`, `community_line.rs`, `community_discussion.rs`): the design's first seven and its 7a to 7c, among them one over holdings made at random that holds the question to what the store then does; that a reply takes nobody's place to wait; that a first reply is held with its declaration or takes nothing; that a line leaves nothing if one of it isn't taken; that what a member's answer brought up goes back with it; and that a reaction fetched for another's place is taken however little is free. `community_level_cost.rs` holds that an entry and a reply of a line cost the same beside ten times as much talk.
 
 With real nodes (`community_newcomer_level.rs`):
 
@@ -1906,7 +1907,10 @@ With real nodes (`community_newcomer_level.rs`):
 | `a_deleted_reply_is_fetched_as_a_parent_without_its_text`, `a_delete_of_a_reply_that_was_passed_by_leaves_a_tombstone_and_the_reply_isnt_fetched_after` | Deletes |
 | `a_false_hint_hides_a_reply_in_the_liars_list_only`, `an_entry_without_hints_is_passed_by_in_its_own_peers_list_only` | What a dishonest list can do |
 | `a_reply_that_was_in_hand_is_work_unless_its_answer_had_a_bad_record`, `vouchers_that_come_with_a_bad_declaration_are_no_work`, `a_members_reply_that_came_in_a_path_with_a_bad_one_is_no_work` | What counts as work |
+| `an_answer_is_no_work_once_a_reply_of_it_in_hand_is_refused`, `an_answer_is_no_work_once_a_reply_of_it_that_waited_is_refused`, `an_answer_is_no_work_until_a_later_pull_decides_a_reply_of_it_that_waits`, `an_answer_is_no_work_until_a_round_decides_a_reply_of_it_that_waits`, `an_answer_is_no_work_until_a_round_decides_what_a_reply_of_it_is_under`, `a_reply_with_somebody_elses_delete_beside_it_is_no_work`, `a_placement_with_somebody_elses_withdrawal_beside_it_is_no_work` | The same where the bad record is refused only later. In each, something a member stands behind came in the same answer and was stored at once. Before, it was credited, in the partner record too |
 | `an_opened_thread_is_read_whatever_the_level`, `a_chain_that_went_from_its_tip_is_asked_for_at_most_once_from_each_list` | A look, and the limit held to its bound |
+
+`community_discussion_waits.rs` holds the other end: a record that waits out its 20 minutes isn't refused, and what came with it is credited then, for the day it came.
 
 The harness has a mark for it, "no newcomer's reply that a node let go for room is stored on that node again while the room there is as it was", and counts the traffic apart from it.
 

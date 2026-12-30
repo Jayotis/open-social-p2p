@@ -541,6 +541,8 @@ A day the rules allow that was never credited is participation, reported with st
 
 **Corrected after the external review (2026-12-30).** The first version of this judge, of 2026-12-29, gave "the rules allow it" as its only good verdict, and three things it read generously could make a day pass that it hadn't established: a record the register never saw counted as one that can be work; a voucher the register never saw counted as another issuer's, and a reply that named two issuers counted as a member's without either issuer's own standing being looked at, with founding standing read as lasting the run; and a copy's first day, with the tables of a node that had left or had no log, was left out without the mark saying so. Each is closed below. The first readings are kept, and the corrected ones are given beside them.
 
+**Corrected again, on the review of #655 (2026-12-30): an answer with a refused record.** Such an answer counts for nothing ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#decided-while-building), 5.1b), and the judge allowed a day that rested on one alone. It noted that the answer held a refused record, and used that only to say why a day was never credited. A record that had waited and was refused later wasn't followed to its answer at all, and nor was one that had waited and was stored. Now such a day is wrongly credited, by "data that failed a check", however late the record was refused, and a day with something from another answer is judged by that. Shown in the judge's own tests and in this mark's, each failing first. The six saved worlds and the runs of [what comes again to a full node](#what-comes-again-to-a-full-node-2026-12-30) were judged again with it, their files read and nothing rewritten: no verdict and no count differs. That says little about this case. Of some 547,000 answers in the six worlds three held a refused record, each refused as it came, and no day rested on one alone.
+
 **What stands behind a record is read from the register by the protocol's own rules** (`osp_proto::standing`: the walk of a voucher's basis and what a basis shows), never from what a node made of the record:
 
 | A record or a file | Established as work when | Never work when |
@@ -684,7 +686,7 @@ Before, 601 of the replies that came again were here already or went to wait, wh
 - **Recovery fell as well,** since less goes that has to come back, and nobody lost by it. At the end a node held 602 of the flood's replies where it was 566, of 151 identities on every node where it was 106 to 161, and at most seven of one where it was ten. The flood has 171 identities, and the other 20 wrote the chain (below).
 - **A node received 6.4 MiB in all where it was 11.2.** Answers with records fell from 37 MiB to 17 for the seven together, and discussion's lists and paths from 29 to 16. Most of what's left are the lists a node reads every round, whether or not anything is new.
 
-**By the design's rules alone, and with what is proposed beside them** ([what a list's reply is asked about as](../decisions/0049-community-threads-and-replies.md#proposed-with-it-what-a-lists-reply-is-asked-about-as)). The seven nodes together:
+**By the design's rules alone, and with what was proposed beside them** ([what a list's reply is asked about as](../decisions/0049-community-threads-and-replies.md#what-a-lists-reply-is-asked-about-as)). The review accepted the proposal (2026-12-30), so the last column is the node as built. The seven nodes together:
 
 | | Before | The rules alone | With the proposal |
 | --- | ---: | ---: | ---: |
@@ -710,6 +712,8 @@ By the rules alone the mark is met too. But 5,682 replies were fetched from a li
 - **1,190 are one chain,** 170 replies on each node. Mallory's lists name only the lowest 30 of a chain of 200, so a node fetches the 170 above them as what those need. They found no room as a whole the first time, nor when the second of Mallory's nodes offered them. An honest list offers a reply after the one it's under, and a chain is then held from its top as far as there's room. A list doesn't say what a reply is under, but the chain's path does, so the whole could be asked about before it's fetched. The design leaves what a reply needs above it out of that question, and this isn't built.
 - **515 were asked for together with others.** A node asks for up to a hundred replies at a time, and what would have gone for one of them went for another before it.
 - Three came from a list and could no longer be kept when it was their turn.
+
+The review left the chain and the batch for the backlog (2026-12-30).
 
 **The small world's own check with less room** (two days, half that flood) is nearly at rest: the flood just about fits. So it shows what the rules alone cost where room is nearly enough: 7,039 replies came and 334 of them for nothing, against 6,564 and 132 before. With the proposal it's 6,484 and 32. None of the 470 that went was stored again without room, where it was 132 of 635. What a node received stayed as it was, 27,312 KiB for the seven before and 27,316 after.
 
