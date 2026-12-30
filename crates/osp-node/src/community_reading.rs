@@ -53,8 +53,9 @@ use tracing::debug;
 
 use crate::{
     community::{Pull, Pulled},
+    community_budget::Gate,
     community_diag::ConnKind,
-    db::now_ms,
+    db::{community_reading::PEER_BYTES, now_ms},
     node::Core,
     viewing::ViewingFor,
 };
@@ -227,27 +228,38 @@ impl Core {
         let got = pull.thread_page(thread, after, &mut pulled).await;
         conn.close(0u32.into(), b"done");
         let got = got?;
-        self.db.thread_page_read(
-            community,
-            thread,
-            &peer,
-            got.after,
-            got.more,
-            self.discussion_half(community),
-        )?;
+        self.page_read(community, thread, &peer, &got)?;
         Ok(got)
     }
 
-    /// Discussion's half of `community`'s room as the round last gave
-    /// it, if it has.
-    fn discussion_half(&self, community: &CommunityId) -> Option<u64> {
-        self.community_room
-            .records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .by
-            .get(community)
-            .map(|r| r.discussion_half())
+    /// Keeps where `peer`'s list of `thread` was read to and, once it's
+    /// read to its end, that it was. The 32 bytes that takes go through
+    /// the budget's gate as a reply's do, so a node whose budget is full
+    /// stays inside it: what gives way is what would for an older reply
+    /// of the thread. Written past the gate, a look's three left such a
+    /// node 96 bytes over its budget until its next round.
+    fn page_read(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+        peer: &EndpointId,
+        got: &PageRead,
+    ) -> Result<()> {
+        let size = match got.more {
+            true => 0,
+            false => PEER_BYTES as u64,
+        };
+        let gate = self.gate_talk(community, size, false).unwrap_or(Gate::Open);
+        let read = self.db.thread_page_read(
+            community,
+            thread,
+            peer,
+            (got.after, got.more),
+            gate.admission().as_ref(),
+            now_ms(),
+        );
+        self.settle(&gate, &read, true)?;
+        read.map(|_| ())
     }
 
     /// What this node keeps of `thread` in `community` (6.0h).

@@ -585,11 +585,13 @@ pub(crate) fn tenth(of: u64) -> u64 {
 }
 
 /// Makes room for `size` bytes of discussion in `community`: a reply in
-/// `part` by `author`, a delete, or a declaration (the module's rules).
+/// `part` by `author`, a delete, a declaration, or a peer an opened
+/// thread remembers (the module's rules).
 /// `older`: the reply counts as opened, in this thread (6.4).
 /// `under`: the reply it's under, which doesn't go for it: a reply is
 /// held only with its parent (6.0c), and with no answer here yet the
 /// parent is a tip like any other.
+/// `spared`: a thread none of whose replies goes for it.
 /// What went for it, or none if it doesn't fit: then the caller stores
 /// nothing, and dropping its transaction undoes what went here.
 #[allow(clippy::too_many_arguments)]
@@ -604,6 +606,7 @@ pub(super) fn make_room(
     own: bool,
     older: Option<&str>,
     under: Option<&str>,
+    spared: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
     let mut freed = Freed::default();
@@ -685,6 +688,7 @@ pub(super) fn make_room(
         only: Some(Part::Members),
         moves_horizon: true,
         under,
+        spared,
         half: room.half,
     };
     if own {
@@ -1199,6 +1203,9 @@ struct Tips<'a> {
     /// The reply the one room is made for is under: it doesn't go for
     /// its own answer.
     under: Option<&'a str>,
+    /// A thread none of whose replies goes: the one a look is reading,
+    /// for the peers it remembers.
+    spared: Option<&'a str>,
     /// Discussion's half: what the entries for the replies that go are
     /// bounded by (`community_reading::note_let_go`).
     half: u64,
@@ -1219,7 +1226,7 @@ impl Tips<'_> {
             let sql = format!(
                 "SELECT r.id FROM community_replies r INDEXED BY community_replies_by_age
                  WHERE r.community = ?1 AND r.author <> ?2 AND (?3 IS NULL OR r.part = ?3)
-                   AND r.id IS NOT ?4
+                   AND r.id IS NOT ?4 AND r.thread IS NOT ?5
                    AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)
                    AND {} (EXISTS (SELECT 1 FROM community_replies mine
                                    WHERE mine.community = r.community AND mine.thread = r.thread
@@ -1233,7 +1240,10 @@ impl Tips<'_> {
             'tips: loop {
                 let batch: Vec<String> = tx
                     .prepare_cached(&sql)?
-                    .query_map(params![community, owner, part, self.under], |r| r.get(0))?
+                    .query_map(
+                        params![community, owner, part, self.under, self.spared],
+                        |r| r.get(0),
+                    )?
                     .collect::<rusqlite::Result<_>>()?;
                 if batch.is_empty() {
                     break;
@@ -1320,6 +1330,7 @@ impl GivesRoom for Discussion<'_> {
             only: None,
             moves_horizon: true,
             under: None,
+            spared: None,
             half: self.half,
         };
         let mut removed = 0;
@@ -1685,7 +1696,7 @@ impl Db {
         for part in [Part::Members, Part::Newcomers] {
             community_reading::bound_gone(&tx, &c, part, half, now)?;
         }
-        community_reading::bound_peers(&tx, &c, half)?;
+        community_reading::bound_peers(&tx, &c, half, 0, None)?;
         tx.commit()?;
         Ok(gone)
     }

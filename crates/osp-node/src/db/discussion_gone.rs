@@ -42,7 +42,8 @@ pub enum Why {
     NewcomersPast,
     /// Room for the owner's own.
     Own,
-    /// Room for an older reply of a thread the owner opened.
+    /// Room for an older reply of a thread the owner opened, or for a
+    /// peer such a thread remembers having been read from.
     Opened,
     /// Its thread was closed at its date.
     Closed,

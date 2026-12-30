@@ -55,7 +55,13 @@
 //! [`PEERS_A_THREAD`] whose list of it was read to its end, 32 bytes
 //! each in the thread's row, the one read longest ago first. Counted in
 //! discussion's room, at most a hundredth of the half for a community,
-//! past which the thread opened least lately forgets its peers.
+//! past which the thread opened least lately forgets its peers. A peer
+//! takes its bytes as an older reply of the thread takes its own, in the
+//! transaction that writes it, so a full node stays inside its budget;
+//! but no reply of the thread goes for one: looking for more of a thread
+//! never costs it a reply. Where nothing else may go, the peer read
+//! longest ago gives its place, and with none before it the new one isn't
+//! remembered.
 
 use anyhow::Result;
 use iroh::EndpointId;
@@ -64,9 +70,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     Db,
-    community_discussion::{Part, tenth},
+    community_budget::{Admission, Admitted},
+    community_discussion::{Part, held, make_room, tenth},
     community_threads,
 };
+use crate::community::Received;
 
 /// The migration for stage 6.4.
 ///
@@ -457,28 +465,27 @@ pub(super) fn bound_gone(
 }
 
 /// Keeps what `community`'s threads remember of the peers they were read
-/// from inside a hundredth of `half`: past it, the thread opened least
-/// lately forgets its peers first (point 5). Returns how many forgot.
-pub(super) fn bound_peers(tx: &Transaction, community: &str, half: u64) -> Result<usize> {
+/// from inside a hundredth of `half`, with `coming` bytes more: past it,
+/// the thread opened least lately forgets its peers first (point 5), and
+/// `spared` none. Returns how many threads forgot.
+pub(super) fn bound_peers(
+    tx: &Transaction,
+    community: &str,
+    half: u64,
+    coming: u64,
+    spared: Option<&str>,
+) -> Result<usize> {
     let room = peers_room(half);
     let mut forgot = 0;
-    loop {
-        let held: i64 = tx
-            .prepare_cached("SELECT peers_read FROM community_discussion WHERE community = ?1")?
-            .query_row(params![community], |r| r.get(0))
-            .optional()?
-            .unwrap_or(0);
-        if held.max(0) as u64 <= room {
-            break;
-        }
+    while held(tx, community)?.peers_read + coming > room {
         let changed = tx
             .prepare_cached(
                 "UPDATE community_threads_read SET peers = NULL
                  WHERE n = (SELECT n FROM community_threads_read
-                            WHERE community = ?1 AND peers IS NOT NULL
+                            WHERE community = ?1 AND peers IS NOT NULL AND thread IS NOT ?2
                             ORDER BY opened_ms, n LIMIT 1)",
             )?
-            .execute(params![community])?;
+            .execute(params![community, spared])?;
         if changed == 0 {
             break;
         }
@@ -702,11 +709,17 @@ impl Db {
         Ok(held.max(0) as u64)
     }
 
-    /// `peer`'s list of `thread` was read up to `after`, and goes on or
-    /// not. A list read to its end is remembered: the thread keeps the
-    /// last [`PEERS_A_THREAD`] such peers, this one now the latest. With
-    /// `half`, discussion's half, the community's remembered peers are
-    /// kept inside their hundredth of it here; a round does it anyway.
+    /// `peer`'s list of `thread` was read up to a place, and goes on or
+    /// not (`read`). A list read to its end is remembered: the thread
+    /// keeps the last [`PEERS_A_THREAD`] such peers, this one now the
+    /// latest, inside the community's hundredth of discussion's half.
+    ///
+    /// A peer more takes [`PEER_BYTES`], in the room `admission` has for
+    /// discussion, as an older reply of the thread takes its own and
+    /// never in place of a reply of the thread (the module's "The peers a
+    /// thread remembers"). `Stored` with what went
+    /// for it, or `Had` if the thread takes no more than before. Without
+    /// `admission` no room is known, and it isn't remembered.
     ///
     /// Nothing here says what the list held: no reading of a peer's list
     /// ends an entry, or says a thread is whole (the amendment, point 2).
@@ -715,13 +728,19 @@ impl Db {
         community: &CommunityId,
         thread: &ThreadId,
         peer: &EndpointId,
-        after: u64,
-        more: bool,
-        half: Option<u64>,
-    ) -> Result<()> {
+        (after, more): (u64, bool),
+        admission: Option<&Admission>,
+        now: i64,
+    ) -> Result<Admitted> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, t) = (community.to_string(), thread.to_string());
+        let mut read = Admitted {
+            received: Received::Had,
+            freed: Vec::new(),
+            talk: Vec::new(),
+            copies: Vec::new(),
+        };
         let was: Option<Option<Vec<u8>>> = tx
             .prepare_cached(
                 "SELECT peers FROM community_threads_read
@@ -730,7 +749,7 @@ impl Db {
             .query_row(params![c, t], |r| r.get(0))
             .optional()?;
         let Some(was) = was else {
-            return Ok(());
+            return Ok(read);
         };
         tx.prepare_cached(
             "UPDATE community_threads_read SET peer = ?3, after = ?4, more = ?5
@@ -743,26 +762,61 @@ impl Db {
             i64::try_from(after).unwrap_or(i64::MAX),
             more
         ])?;
-        if !more {
+        if !more
+            && let Some(admission) = admission
+            && let Some(room) = &admission.discussion
+        {
+            const ONE: u64 = PEER_BYTES as u64;
             let mut peers = peers_of(was);
+            let had = peers.len();
             peers.retain(|p| p != peer);
             peers.push(*peer);
-            let first = peers.len().saturating_sub(PEERS_A_THREAD);
-            let blob: Vec<u8> = peers[first..]
-                .iter()
-                .flat_map(|p| p.as_bytes().to_vec())
-                .collect();
+            peers.drain(..peers.len().saturating_sub(PEERS_A_THREAD));
+            // Inside the hundredth first: the other threads forget theirs,
+            // and then this one has what they leave.
+            let coming = (peers.len() - had) as u64 * ONE;
+            let forgot = bound_peers(&tx, &c, room.half, coming, Some(&t))?;
+            let others = held(&tx, &c)?.peers_read - had as u64 * ONE;
+            let most = peers_room(room.half).saturating_sub(others) / ONE;
+            peers.drain(..peers.len().saturating_sub(most as usize));
+            // One more than before, and no other thread's in its place.
+            if peers.len() > had && forgot == 0 {
+                tx.execute_batch("SAVEPOINT room")?;
+                match make_room(
+                    &tx,
+                    community,
+                    Part::Members,
+                    "",
+                    ONE,
+                    room,
+                    admission.owner.as_deref(),
+                    false,
+                    Some(&t),
+                    None,
+                    Some(&t),
+                    now,
+                )? {
+                    Some(went) => {
+                        read.received = Received::Stored { woke: 0 };
+                        read.freed = went.records;
+                        read.copies = went.copies;
+                    }
+                    None => {
+                        tx.execute_batch("ROLLBACK TO room")?;
+                        peers.remove(0);
+                    }
+                }
+                tx.execute_batch("RELEASE room")?;
+            }
+            let blob: Vec<u8> = peers.iter().flat_map(|p| *p.as_bytes()).collect();
             tx.prepare_cached(
                 "UPDATE community_threads_read SET peers = ?3
                  WHERE community = ?1 AND thread = ?2",
             )?
-            .execute(params![c, t, blob])?;
-            if let Some(half) = half {
-                bound_peers(&tx, &c, half)?;
-            }
+            .execute(params![c, t, (!blob.is_empty()).then_some(blob)])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(read)
     }
 
     /// The date of the first placement this node holds of `thread` in
@@ -837,14 +891,15 @@ impl Db {
 mod tests {
     use iroh::SecretKey;
     use osp_proto::{
-        ObjectId, SignedObject,
+        BlobHash, ObjectId, SignedObject,
         closing::ThreadClosure,
         community::{CommunityBody, thread_id},
     };
 
     use super::*;
-    use crate::db::community_discussion::Discussion;
+    use crate::db::BlobHold;
     use crate::db::community_discussion::tests::{founding, room, since, size, taken};
+    use crate::db::community_discussion::{Discussion, DiscussionRoom, opened_room};
     use crate::db::community_placements::tests::{
         HOUR, at, held, place, post, take_placed, world, writer,
     };
@@ -1082,6 +1137,25 @@ mod tests {
             .map_or(0, |g| g.removed)
     }
 
+    /// What the budget's gate gives a peer: `room`, on `owner`'s node.
+    fn given(room: DiscussionRoom, owner: Option<&SecretKey>) -> Admission {
+        Admission {
+            discussion: Some(room),
+            owner: owner.map(|k| k.public().to_string()),
+            ..Admission::default()
+        }
+    }
+
+    /// `peer`'s list of the thread was read to its end, on a node with
+    /// room to spare.
+    fn read_whole(db: &Db, t: &Talk, peer: &EndpointId, now: i64) {
+        let spare = given(room(u64::MAX, u64::MAX), None);
+        let read = db
+            .thread_page_read(&t.w.c, &t.thread, peer, (40, false), Some(&spare), now)
+            .unwrap();
+        assert!(read.freed.is_empty() && read.copies.is_empty(), "{read:?}");
+    }
+
     /// A half whose tenth holds 100 entries: 90 of members' replies and
     /// 10 of newcomers'.
     const HALF_OF_100: u64 = 100 * 10 * GONE_BYTES;
@@ -1151,12 +1225,10 @@ mod tests {
             iroh::SecretKey::from_bytes(&[98; 32]).public(),
         );
         db.thread_opened(&c, &t.thread, now).unwrap();
-        db.thread_page_read(&c, &t.thread, &lee, 17, false, None)
-            .unwrap();
+        read_whole(&db, &t, &lee, now);
         assert_eq!(missing(&db, &t), 31, "a list read to its end ends nothing");
         // And Sam's, the same.
-        db.thread_page_read(&c, &t.thread, &sam, 17, false, None)
-            .unwrap();
+        read_whole(&db, &t, &sam, now);
         assert_eq!(missing(&db, &t), 31);
         let read = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!(read.peers, vec![lee, sam], "both are remembered as read");
@@ -1444,8 +1516,7 @@ mod tests {
             key_of_peer(),
             iroh::SecretKey::from_bytes(&[98; 32]).public(),
         );
-        db.thread_page_read(&c, &t.thread, &lee, 17, false, None)
-            .unwrap();
+        read_whole(&db, &t, &lee, now);
         assert_eq!(db.thread_found(&c, &t.thread).unwrap(), 17);
         assert_eq!(missing(&db, &t), 0);
         assert!(db.thread_began(&c, &t.thread).unwrap().unwrap() <= at(10));
@@ -1453,8 +1524,7 @@ mod tests {
         for r in &said[17..] {
             hear(&db, r, now).unwrap();
         }
-        db.thread_page_read(&c, &t.thread, &sam, 48, false, None)
-            .unwrap();
+        read_whole(&db, &t, &sam, now);
         assert_eq!(db.thread_found(&c, &t.thread).unwrap(), 48);
         let read = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!((read.back, read.peers.len()), (0, 2));
@@ -1634,8 +1704,7 @@ mod tests {
 
         // Fallen back stays fallen back: after a list read to its end.
         let lee = key_of_peer();
-        db.thread_page_read(&c, &t.thread, &lee, 40, false, Some(half))
-            .unwrap();
+        read_whole(&db, &t, &lee, now + 17);
         assert_eq!(gone(&db, &t), (0, 0, true, false));
         // Newcomers' replies of those threads were never touched.
         assert!(goes(&db, &t, 9_000, Part::Newcomers, half, now + 18));
@@ -1770,7 +1839,8 @@ mod tests {
     ///   to the end. A list left partway isn't one of them.
     /// - Each is 32 bytes in discussion's room.
     /// - Past a hundredth of discussion's half the thread opened least
-    ///   lately forgets its peers, and one opened today keeps them.
+    ///   lately forgets its peers, and one opened today keeps them. One
+    ///   that has the hundredth to itself keeps the last that fit.
     #[test]
     fn the_peers_a_thread_remembers_are_counted_and_the_oldest_opened_forgets_first() {
         let t = talk();
@@ -1779,9 +1849,18 @@ mod tests {
         let beans = another(&t, &db, "Beans");
         let now = at(9);
         let peer = |n: u8| iroh::SecretKey::from_bytes(&[n; 32]).public();
+        // The `n`th peer's list of a thread was read to its end, with room
+        // free and this half.
+        let whole = |of: &Talk, n: u8, half: u64| {
+            let spare = given(room(half, u64::MAX), None);
+            let read = db
+                .thread_page_read(&c, &of.thread, &peer(n), (120, false), Some(&spare), now)
+                .unwrap();
+            assert!(read.freed.is_empty() && read.copies.is_empty(), "{read:?}");
+            read.received
+        };
         // Not opened: a page read keeps nothing.
-        db.thread_page_read(&c, &t.thread, &peer(1), 5, false, None)
-            .unwrap();
+        assert!(matches!(whole(&t, 1, u64::MAX), Received::Had));
         assert_eq!(
             db.thread_read(&c, &t.thread).unwrap(),
             ThreadRead::default()
@@ -1789,21 +1868,24 @@ mod tests {
 
         db.thread_opened(&c, &t.thread, now).unwrap();
         // Partway through the first peer's list.
-        db.thread_page_read(&c, &t.thread, &peer(1), 100, true, None)
+        db.thread_page_read(&c, &t.thread, &peer(1), (100, true), None, now)
             .unwrap();
         let r = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!((r.peer, r.after, r.more), (Some(peer(1)), 100, true));
         assert!(r.peers.is_empty());
         // Seventeen lists read to their ends.
-        for n in 1..=17 {
-            db.thread_page_read(&c, &t.thread, &peer(n), 120, false, None)
-                .unwrap();
+        for n in 1..=16 {
+            assert!(matches!(
+                whole(&t, n, u64::MAX),
+                Received::Stored { woke: 0 }
+            ));
         }
+        // The seventeenth takes the first one's place, and no more room.
+        assert!(matches!(whole(&t, 17, u64::MAX), Received::Had));
         let r = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!(r.peers, (2..=17).map(peer).collect::<Vec<_>>());
         // The third read again: the latest now.
-        db.thread_page_read(&c, &t.thread, &peer(3), 120, false, None)
-            .unwrap();
+        assert!(matches!(whole(&t, 3, u64::MAX), Received::Had));
         let r = db.thread_read(&c, &t.thread).unwrap();
         assert_eq!(r.peers.len(), PEERS_A_THREAD);
         assert_eq!((r.peers[0], r.peers[15]), (peer(2), peer(3)));
@@ -1815,22 +1897,182 @@ mod tests {
         // whose hundredth holds 16 peers and not 17.
         db.thread_opened(&c, &beans.thread, now + HOUR).unwrap();
         let half = 100 * 16 * PEER_BYTES as u64;
-        db.thread_page_read(&c, &beans.thread, &peer(1), 9, false, Some(half))
-            .unwrap();
+        whole(&beans, 1, half);
         assert!(db.thread_read(&c, &t.thread).unwrap().peers.is_empty());
         assert_eq!(
             db.thread_read(&c, &beans.thread).unwrap().peers,
             vec![peer(1)]
         );
-        db.thread_page_read(&c, &beans.thread, &peer(2), 9, false, Some(half))
-            .unwrap();
+        whole(&beans, 2, half);
         assert_eq!(
             db.discussion_bytes(&c).unwrap().peers_read,
             2 * PEER_BYTES as u64
         );
+        // The community's hundredth holds three now, and only the beans
+        // have any: the fourth and the fifth take the oldest two's place.
+        for n in 3..=5 {
+            whole(&beans, n, 100 * 3 * PEER_BYTES as u64);
+        }
+        assert_eq!(
+            db.thread_read(&c, &beans.thread).unwrap().peers,
+            (3..=5).map(peer).collect::<Vec<_>>()
+        );
         // A round with less room: none fits.
         db.discussion_round(&c, 100).unwrap();
         assert_eq!(db.discussion_bytes(&c).unwrap().peers_read, 0);
+    }
+
+    /// A peer takes its 32 bytes where they're written, as an older reply
+    /// of the thread takes its own (point 5; 6.0d and 6.4). Not a byte is
+    /// free on Jo's node, which holds replies of Kim's under Bob's
+    /// tomatoes and under his beans, and two copies of files. Jo opened
+    /// the tomatoes.
+    ///
+    /// - Discussion past its half: the oldest reply under the beans goes,
+    ///   which Jo never opened, and no copy.
+    /// - Only the tomatoes' replies are left: none of them goes for it,
+    ///   and the peer read longest ago gives its place.
+    /// - Under its half: a copy goes, as for a reply, and no reply.
+    /// - No room is known: the peer isn't remembered.
+    /// - No copy is left either, and the thread remembers no peer: it
+    ///   goes on remembering none.
+    ///
+    /// So what discussion holds grows by no more than what was free and
+    /// what went. Before this it grew past the room, and the node was over
+    /// its budget until its next round.
+    #[test]
+    fn a_peer_remembered_on_a_full_node_takes_its_room_as_an_older_reply_does() {
+        const ONE: u64 = PEER_BYTES as u64;
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jo) = (t.w.c, &t.w.kim, &t.w.jo);
+        let beans = another(&t, &db, "Beans");
+        let now = at(9);
+        let peer = |n: u8| iroh::SecretKey::from_bytes(&[n; 32]).public();
+        let kim_s = declare(kim, &t, at(1));
+        let tomatoes_said = rows(kim, &kim_s, &t, 30, at(3));
+        let beans_said = rows(kim, &kim_s, &beans, 2, at(4));
+        hear_with(&db, &tomatoes_said[0], &kim_s, now).unwrap();
+        for r in tomatoes_said[1..].iter().chain(&beans_said) {
+            hear(&db, r, now).unwrap();
+        }
+        for n in 1..=2 {
+            let blob = BlobHash::from_bytes([n; 32]);
+            db.put_blob(&blob, BlobHold::community(&c), 1000).unwrap();
+            db.note_community_fetched(&c, &blob, now).unwrap();
+        }
+        db.thread_opened(&c, &t.thread, now).unwrap();
+        let read = |db: &Db, n: u8, gate: Option<DiscussionRoom>| {
+            let gate = gate.map(|room| given(room, Some(jo)));
+            db.thread_page_read(&c, &t.thread, &peer(n), (15, false), gate.as_ref(), now)
+                .unwrap()
+        };
+        let all = |db: &Db| db.discussion_bytes(&c).unwrap().all();
+        let peers = |db: &Db| db.thread_read(&c, &t.thread).unwrap().peers;
+
+        // A half whose hundredth holds four peers.
+        let half = 4 * 100 * ONE;
+        let before = all(&db);
+        assert!(before > half);
+        let got = read(&db, 1, Some(room(half, 0)));
+        assert!(matches!(got.received, Received::Stored { .. }));
+        let went = size(&beans_said[0]) - GONE_BYTES;
+        assert_eq!((got.freed, got.copies.len()), (vec![(c, went)], 0));
+        assert!(!held(&db, &beans_said[0].0));
+        assert_eq!(all(&db), before + ONE - went);
+        assert_eq!(db.community_held_bytes(&c).unwrap(), 2000);
+
+        // A byte short of its room is short: the next goes. With its room
+        // free, nothing does.
+        let got = read(&db, 2, Some(room(half, ONE - 1)));
+        assert_eq!(got.freed, vec![(c, size(&beans_said[1]) - GONE_BYTES)]);
+        let got = read(&db, 3, Some(room(half, ONE)));
+        assert!(got.freed.is_empty() && got.copies.is_empty());
+        assert_eq!(peers(&db), (1..=3).map(peer).collect::<Vec<_>>());
+
+        // Nothing but the thread's own replies is left to go.
+        let before = all(&db);
+        assert!(before > half);
+        let got = read(&db, 4, Some(room(half, 0)));
+        assert!(matches!(got.received, Received::Had));
+        assert!(got.freed.is_empty() && got.copies.is_empty());
+        assert_eq!(peers(&db), (2..=4).map(peer).collect::<Vec<_>>());
+        assert_eq!(all(&db), before);
+
+        // Under its half.
+        let got = read(&db, 5, Some(room(100 * before, 0)));
+        assert!(matches!(got.received, Received::Stored { .. }));
+        assert_eq!((got.freed.len(), got.copies.len()), (0, 1));
+        assert_eq!(all(&db), before + ONE);
+        assert_eq!(db.community_held_bytes(&c).unwrap(), 1000);
+
+        // No room is known.
+        let got = read(&db, 6, None);
+        assert!(matches!(got.received, Received::Had));
+        assert_eq!(peers(&db), (2..=5).map(peer).collect::<Vec<_>>());
+        assert_eq!(all(&db), before + ONE);
+        assert!(tomatoes_said.iter().all(|r| held(&db, &r.0)));
+
+        // On another node of Jo's, with one reply under the tomatoes and
+        // no file.
+        let (_dir, db) = listening(&t);
+        hear_with(&db, &tomatoes_said[0], &kim_s, now).unwrap();
+        db.thread_opened(&c, &t.thread, now).unwrap();
+        let before = all(&db);
+        for half in [half, 100 * before] {
+            let got = read(&db, 1, Some(room(half, 0)));
+            assert!(matches!(got.received, Received::Had) && got.freed.is_empty());
+            assert!(peers(&db).is_empty());
+            assert_eq!(all(&db), before);
+        }
+        assert!(held(&db, &tomatoes_said[0].0));
+    }
+
+    /// The same once the older replies Jo opened hold their half of
+    /// discussion's half (6.4): a peer takes only the place of another
+    /// opened thread's older reply, never that of talk since the horizon.
+    /// With no other thread opened, the peer this one was read from
+    /// longest ago gives its place.
+    #[test]
+    fn a_peer_never_lets_todays_talk_go_past_the_opened_replies_half() {
+        const ONE: u64 = PEER_BYTES as u64;
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim, jo) = (t.w.c, &t.w.kim, &t.w.jo);
+        let beans = another(&t, &db, "Beans");
+        let carrots = another(&t, &db, "Carrots");
+        let now = at(9);
+        let peer = |n: u8| iroh::SecretKey::from_bytes(&[n; 32]).public();
+        let kim_s = declare(kim, &t, at(1));
+        // Jo's node keeps replies since day 5. He opened the beans, then
+        // the tomatoes.
+        db.set_discussion_since(&c, at(5)).unwrap();
+        db.thread_opened(&c, &beans.thread, now - HOUR).unwrap();
+        db.thread_opened(&c, &t.thread, now).unwrap();
+        let older = rows(kim, &kim_s, &t, 15, at(3));
+        let other = rows(kim, &kim_s, &beans, 1, at(4));
+        let today = rows(kim, &kim_s, &carrots, 5, at(6));
+        hear_with(&db, &older[0], &kim_s, now).unwrap();
+        for r in older[1..].iter().chain(&other).chain(&today) {
+            hear(&db, r, now).unwrap();
+        }
+        let half = 4 * 100 * ONE;
+        assert!(opened(&db, &t) > opened_room(half));
+
+        let full = given(room(half, 0), Some(jo));
+        let read = |n: u8| {
+            db.thread_page_read(&c, &t.thread, &peer(n), (15, false), Some(&full), now)
+                .unwrap()
+        };
+        let got = read(1);
+        assert_eq!(got.freed, vec![(c, size(&other[0]) - GONE_BYTES)]);
+        assert!(!held(&db, &other[0].0));
+        let before = db.discussion_bytes(&c).unwrap().all();
+        let got = read(2);
+        assert!(matches!(got.received, Received::Had) && got.freed.is_empty());
+        assert_eq!(db.thread_read(&c, &t.thread).unwrap().peers, vec![peer(2)]);
+        assert_eq!(db.discussion_bytes(&c).unwrap().all(), before);
+        assert!(older.iter().chain(&today).all(|r| held(&db, &r.0)));
     }
 
     /// A pause for room takes what's kept about reading the community's
@@ -1851,8 +2093,7 @@ mod tests {
         }
         gives(&db, &t, None, HALF_OF_100, size(&said[0]) - GONE_BYTES, now);
         db.thread_opened(&c, &t.thread, now).unwrap();
-        db.thread_page_read(&c, &t.thread, &key_of_peer(), 4, false, None)
-            .unwrap();
+        read_whole(&db, &t, &key_of_peer(), now);
         let d = db.discussion_bytes(&c).unwrap();
         assert_eq!((d.gone_members, d.peers_read), (1, PEER_BYTES as u64));
 

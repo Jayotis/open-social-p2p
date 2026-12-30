@@ -1206,7 +1206,7 @@ With real nodes on the simulated network, everything asked through the app's req
 
 ### Amendment: what a node says of a thread it holds part of (2026-12-29)
 
-**Accepted by the maintainer on 2026-12-29, after the external review of #648, and built the same day** ([as built](#as-built-2026-12-29), a draft for external review until it merges). It replaces one row of [6.0h](#60h-what-the-owner-is-told)'s table, amended there, and two of [6.4's readings](#readings-where-64-left-the-how-to-the-code): when "Earlier replies aren't kept on this node" stops being said, and whom a node asks for an older thread. The protocol doesn't change: no request and no field is added, and no peer is asked to say anything about its own copy.
+**Accepted by the maintainer on 2026-12-29, after the external review of #648, and built the same day** ([as built](#as-built-2026-12-29), and [corrected](#corrected-on-review-a-look-on-a-full-node) after the external review of the code). It replaces one row of [6.0h](#60h-what-the-owner-is-told)'s table, amended there, and two of [6.4's readings](#readings-where-64-left-the-how-to-the-code): when "Earlier replies aren't kept on this node" stops being said, and whom a node asks for an older thread. The protocol doesn't change: no request and no field is added, and no peer is asked to say anything about its own copy.
 
 #### Why
 
@@ -1316,6 +1316,7 @@ Nothing else ends one.
 3. **Then the ones it has,** the one read longest ago first: a list may have grown.
 
 - **What it remembers for this is bounded and counted.** A thread the owner opened remembers the last 16 peers whose list of it the node read to its end: 32 bytes each, 512 at most. Those bytes are counted in discussion's room. **A community's remembered peers take at most a hundredth of discussion's half** (provisional), and past that the thread opened least lately forgets its peers first. A thread nobody opened remembers none.
+- **A peer takes its 32 bytes the way an older reply of the thread takes its own** ([corrected on review](#corrected-on-review-a-look-on-a-full-node)). Free room is used first. With none, while discussion holds less than its half a file's copy goes, and past it an older reply does, by the rules of older replies an owner opened. **No reply of the thread she's looking in goes for it.** Where nothing else may go, the peer read longest ago gives its place, and a thread that remembers none goes on remembering none.
 - A peer the thread no longer remembers counts as not yet asked.
 - Today the node asks the peers that answered it most lately, and sets aside only the one it read last. So a second and a third look mostly ask the same peers again.
 - **No preference for a founder's or a moderator's node** ([investigated](#asking-a-founders-node-first-investigated-not-adopted)). 6.4's departure 5 stays.
@@ -1388,7 +1389,7 @@ The new order already reaches each peer once before any twice. The formal round 
 
 - **A new table of entries** in `db/community_reading.rs`. Written by `let_go_for_room` (`db/community_discussion.rs`), ended where a reply is stored and where a tombstone is made, bounded in the same transaction.
 - **`community_threads_read`** gains a number for entries to name, a fallen-back mark for each part, the peers last read, and how many replies the owner's looks have brought. `whole_ms` and `clean` go.
-- **Storage accounting.** Discussion's holdings count the entries, members' and newcomers' apart, at 160 bytes each, and the remembered peers at 32 bytes each, beside the tombstones. The budget's count and the rows agree after every change, as they do for tombstones.
+- **Storage accounting.** Discussion's holdings count the entries, members' and newcomers' apart, at 160 bytes each, and the remembered peers at 32 bytes each, beside the tombstones. The budget's count and the rows agree after every change, as they do for tombstones. A peer's bytes pass the budget's gate before they're written, as a record's do.
 - **One migration,** which carries the rows over as point 6 has it.
 - **`ThreadReading`** (the node's answer): `part_unkept` gives way to a count of known missing replies and what's uncertain, with its reason. The answer to a look gains how many of the replies it brought were among the missing.
 - **`open_thread`** (`community_reading.rs`) asks in the new order.
@@ -1424,6 +1425,7 @@ Written with the implementation; [as built](#as-built-2026-12-29) names each. In
 | A flood erases nothing of members' | 5,000 reactions by free identities, spread over every thread, go for room. Newcomers' entries keep to their allocation with the members' allocation free. Every member's entry and count is as it was, in every thread. A member's reply that then goes from a thread whose newcomers' part fell back leaves its entry |
 | The other way round | Members' entries pass their allocation and threads fall back for members' replies. Newcomers' entries of those threads are as they were, and a newcomer's reply that then goes from one leaves its entry |
 | Remembered peers | Each peer a thread remembers is counted in discussion's holdings. Past a hundredth of the half the thread opened least lately forgets its peers, and one opened today keeps them |
+| Remembered peers, not a byte free | Past discussion's half the oldest reply of another thread goes for a peer's 32 bytes, and under it a file's copy. No reply of the thread being read goes, nor one since the horizon while the older replies the owner opened hold their half. Where nothing may go, the oldest peer does |
 | Carried over | A database made by the build before: a thread with a reply gone and a list since read whole warns again, for both parts, and takes no entry when another reply goes. A thread older than the horizon still says earlier replies may not be here. An unfinished list reads on from its place. No entry and no remembered peer exists after the migration, and the budget's count matches the rows |
 | A pause | Entries, marks and remembered peers go with the community's records, and the budget's count of discussion matches the rows |
 | A round's cost | A round's database work, counted in steps, is the same with no entries and with both allocations full (ADR 0052) |
@@ -1438,6 +1440,7 @@ With real nodes on the simulated network, everything asked through the app's req
 | A peer that misleads | A peer whose list is empty, ends early, or names replies it then doesn't send. The count of missing replies is what it was after each |
 | What the owner is shown | The answers to opening and to reading a thread carry counts of replies and no count or name of a peer |
 | `community_thread_opened.rs`, amended | Jo reads both pages of Alice's 120. The line about earlier replies stays, and says 120 were found |
+| A full node, end to end | Jan's budget is exactly what her node holds. She looks, and three peers' lists are read to their ends. Her node is inside its budget right after, the thread is whole, the file's copy is there, and her next look asks three other peers. Then the same with discussion under its half: one copy goes for three peers, and one for three replies of one pull |
 
 In the harness (`osp-sim`): the little-room small world asserts the judge's mark as amended, and that at least one thread there fell back.
 
@@ -1454,7 +1457,7 @@ Built in one change, with one migration. The protocol (`osp/community/0`) is as 
 - **"Found so far" counts the earlier replies the node holds because its owner looked,** as far as it still holds them. It isn't a number kept apart: if such a reply later goes for room the count falls, and the reply is then one the node knows is missing.
 - **After a look the node says how many replies came and how many of them it had known were missing.** The second is counted from entries that ended while the look ran. "Found 9 of the 12" is those two numbers and what's still missing.
 - **"Found and not kept" still gives both reasons:** "this community's room is full, or they didn't pass your node's checks". The node counts records a page named that it didn't keep, and doesn't keep why for each.
-- **The peers' bound is kept twice:** when a list is read to its end, against discussion's half as the round last gave it, and by every round. The entries' bound is kept in the transaction that writes each entry, and by every round, which matters when the owner lowers the community's room.
+- **The peers' bound is kept twice:** when a list is read to its end, before the peer is added, against discussion's half as the round last gave it; and by every round. The entries' bound is kept in the transaction that writes each entry, and by every round, which matters when the owner lowers the community's room.
 - **The room a reply makes by going is its bytes less its entry's 160.** The entry is counted in the room the reply left, so the store reports that much less as freed, and as much more when a thread falls back and its entries go with it. What it says went is what discussion's total fell by, to the byte. The first build reported the reply's whole bytes: a node with 200,000 bytes for a community then stood 7,991 over after two pulls, 160 for each reply it had let go, which the whole suite's `community_reply_room` caught. The consequence is the allocation's cost and not a new rule: while a community's entries are inside their tenth, making room for a reply takes more than one reply of its size, so a node short of room holds up to a tenth less talk than before. Six older tests of the store and two with real nodes had rooms measured to the byte for one reply out for one in, and state the entry's room now. A tombstone made when a reply its author took back goes for room is counted as before, by the round.
 - **The rows of `community_threads_read` themselves aren't counted in discussion's room,** as before. There is at most one for a thread a reply went from or the owner opened, and they go with the community's records.
 - **Choosing the thread that falls back reads the community's threads that hold entries of that part,** once for each thread that falls back. It happens only past an allocation. A round's upkeep reads the kept totals and nothing else: the same steps with no entry and with both allocations full.
@@ -1478,7 +1481,40 @@ Built in one change, with one migration. The protocol (`osp/community/0`) is as 
 - **An older app reads the new answer without its counts.** It shows the date the node keeps replies since and nothing about missing replies until 6.6 builds the screen.
 - **A node's first rounds after the migration warn more than before,** for every thread a reply had gone from. That's the conservative carrying-over the maintainer asked for.
 
-**Tests, by name.** In the store: `replies_a_node_let_go_stay_known_missing_whatever_a_peers_list_held` (Jan's 48, 31 and 17), `a_reply_let_go_for_room_leaves_an_entry_and_one_taken_back_or_closed_out_leaves_none`, `a_missing_reply_held_again_is_missing_no_more_however_it_came`, `only_its_authors_signed_delete_ends_what_a_node_knows_is_missing`, `earlier_replies_found_are_counted_and_no_list_read_whole_settles_a_thread`, `a_closure_hides_a_missing_reply_without_ending_what_the_node_knows`, `past_their_allocation_threads_fall_back_in_order_and_stay_fallen_back` (with 8,000 going at once), `a_flood_of_newcomers_entries_erases_nothing_known_of_members_replies` (both ways round), `the_peers_a_thread_remembers_are_counted_and_the_oldest_opened_forgets_first`, `a_pause_forgets_what_was_let_go_with_everything_else`, `a_reply_that_goes_makes_its_room_less_its_entrys`, `a_rounds_upkeep_costs_the_same_with_no_entries_and_with_both_allocations_full`, and the migration's `a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts`. The order of asking: `a_look_reads_on_first_then_asks_peers_not_yet_read_then_the_one_read_longest_ago`, with 17 peers. With real nodes: `tests/community_thread_missing.rs` (Alice, Bob and Jo; Jan's node with little room; three peers that mislead; what the owner is shown) and `tests/community_thread_opened.rs`, amended. The words an owner reads: `a_threads_lines_tell_known_missing_from_uncertain_and_never_say_complete` (`osp-cli`). In the harness: the little-room small world holds the mark as amended and has threads that fell back, and two planted changes hold the judge to the taken-back rule both ways.
+**Tests, by name.** In the store: `replies_a_node_let_go_stay_known_missing_whatever_a_peers_list_held` (Jan's 48, 31 and 17), `a_reply_let_go_for_room_leaves_an_entry_and_one_taken_back_or_closed_out_leaves_none`, `a_missing_reply_held_again_is_missing_no_more_however_it_came`, `only_its_authors_signed_delete_ends_what_a_node_knows_is_missing`, `earlier_replies_found_are_counted_and_no_list_read_whole_settles_a_thread`, `a_closure_hides_a_missing_reply_without_ending_what_the_node_knows`, `past_their_allocation_threads_fall_back_in_order_and_stay_fallen_back` (with 8,000 going at once), `a_flood_of_newcomers_entries_erases_nothing_known_of_members_replies` (both ways round), `the_peers_a_thread_remembers_are_counted_and_the_oldest_opened_forgets_first`, `a_peer_remembered_on_a_full_node_takes_its_room_as_an_older_reply_does`, `a_peer_never_lets_todays_talk_go_past_the_opened_replies_half`, `a_pause_forgets_what_was_let_go_with_everything_else`, `a_reply_that_goes_makes_its_room_less_its_entrys`, `a_rounds_upkeep_costs_the_same_with_no_entries_and_with_both_allocations_full`, and the migration's `a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts`. The order of asking: `a_look_reads_on_first_then_asks_peers_not_yet_read_then_the_one_read_longest_ago`, with 17 peers. With real nodes: `tests/community_thread_missing.rs` (Alice, Bob and Jo; Jan's node with little room; three peers that mislead; what the owner is shown), `tests/community_thread_full_budget.rs` (a node with not a byte free), and `tests/community_thread_opened.rs`, amended. The words an owner reads: `a_threads_lines_tell_known_missing_from_uncertain_and_never_say_complete` (`osp-cli`). In the harness: the little-room small world holds the mark as amended and has threads that fell back, and two planted changes hold the judge to the taken-back rule both ways.
+
+#### Corrected on review: a look on a full node
+
+The review asked for one more check: remembered peers with the budget full. In `tests/community_thread_full_budget.rs` Jan's node gets a budget of exactly what it holds, and she looks for more of a thread. The check found two things wrong, each shown on the code as it was before its correction. The first was this change's own. The second has been in the node since 6.2, and [has a section of its own](#found-by-a-check-on-a-full-node-a-copy-went-for-every-reply-of-a-pull-2026-12-29).
+
+**What a thread remembers of its peers was written past the budget.** It was counted once it was there, and nothing had made room for it.
+
+- Jan's node held 199,048 bytes of 199,048. She looked, and three peers' lists were read to their ends. Her node then held 96 bytes too many, until its next round made that room: by an older reply of another thread with discussion past its half, by a file's copy with it under.
+- **Now a peer's bytes pass the budget's gate as a record's do, and the store makes their room as it writes them** (point 5). Her node is inside its budget right after the look.
+- **No reply of the thread she's looking in goes for a peer.** The first form of this correction let one go, on a node that held only that thread: she looked for more, and a reply she had went missing.
+- A reply that comes in a look still takes the place of the oldest older one, the same thread's too. That's 6.4's rule, and unchanged.
+
+### Found by a check on a full node: a copy went for every reply of a pull (2026-12-29)
+
+**Status:** found by the review's check of [remembered peers on a full node](#corrected-on-review-a-look-on-a-full-node), and corrected in the same change (#650). It has been in the node since [6.2](#62-replies-2026-12-27).
+
+While discussion holds less than its half and no room is free, a file's copy gives way to a reply (6.0d). A copy is much larger than a reply, so what one leaves is room for the replies that come after it. The node didn't count it so. What's free for discussion is worked out from what the community holds, and that figure didn't fall when a copy went, until the next round read it again. So each further reply of the pull found nothing free, and another copy went for it.
+
+| | Before | Now |
+| --- | --- | --- |
+| Three replies in one pull, on a node with six copies and not a byte free | Three copies went. The node then counted 359,266 bytes of a budget of 503,357 | One copy goes |
+
+**In the exploratory round's saved logs** it shows on nodes whose budget was full.
+
+- In world A 335 copies went for replies in 45 days. 74 times, two to four of them went within three seconds on one node. In 73 of those the first copy alone left more room than all the replies that came could fill at a reply's largest size. The copies past the first were 99, 104 MiB.
+- In the little-room copy, Xan's node, about ten hours after it joined, let 57 copies go in a fifth of a second, 60 MB, as 64 replies came.
+- In the other worlds no copy went for a reply. Every mark for files was met with this in place, and those readings stay as they are.
+
+**What went were copies,** which other nodes hold and a node may fetch again. No reply, no other record and no file its author keeps went for it. What it cost was the traffic to fetch copies back, and fewer copies about in the meantime.
+
+**The correction.** What a community holds (`RecordRoom::held`) now moves with the budget left, by every record and copy that comes or goes between two rounds. Which copy goes, when one goes and how much discussion may hold are as they were.
+
+**Tests:** `what_a_copy_leaves_is_free_for_the_talk_that_comes_next` (the budget), and the last part of `tests/community_thread_full_budget.rs` with real nodes.
 
 ### Found by stage 6.5's tests: a wanted file never got talk's room (2026-12-27)
 
