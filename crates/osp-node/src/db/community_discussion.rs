@@ -568,6 +568,22 @@ pub(crate) struct DiscussionRoom {
     pub woken: bool,
 }
 
+/// The least a reply takes of a node's room, in bytes: its record alone,
+/// as a node holds one its author took back. A list's entry gives no
+/// size, so what a node decides from an entry it decides for a reply of
+/// this size: any other takes as much or more.
+pub(crate) const SMALLEST_REPLY: u64 = 803;
+
+impl DiscussionRoom {
+    /// Whether newcomers' talk is under pressure here when they hold
+    /// `newcomers` bytes, what waits with it: not even the smallest reply
+    /// fits inside their tenth of discussion's half, and nothing is free.
+    /// One that comes now comes in another's place, or not at all.
+    pub(crate) fn newcomers_pressed(&self, newcomers: u64) -> bool {
+        newcomers + SMALLEST_REPLY > tenth(self.half) && self.free < SMALLEST_REPLY
+    }
+}
+
 /// What's kept beside a record of discussion while it waits, so that it's
 /// stored by the same rules as one that didn't wait: the room the budget
 /// gave it, and whose node this is.
@@ -1828,7 +1844,12 @@ impl Db {
 #[cfg(test)]
 pub(in crate::db) mod tests {
     use iroh::SecretKey;
-    use osp_proto::{BlobHash, community::thread_id, standing::IssuerBasis};
+    use osp_proto::{
+        BlobHash,
+        community::{CommunityBody, CommunityRecord, thread_id},
+        reply::{Reply, ReplyText, SALT_BYTES},
+        standing::IssuerBasis,
+    };
 
     use super::*;
     use crate::community::Received;
@@ -2920,6 +2941,55 @@ pub(in crate::db) mod tests {
         assert_eq!(got.received, Received::NoRoom { essential: false });
         assert!(waits(&db, &neds[0]) && waits(&db, &neds[1]) && waits(&db, &nora));
         db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// The smallest reply a node can hold is a reaction to a post whose
+    /// author took it back before it came, so that it's here without its
+    /// text, and whose date has no milliseconds. A list's entry gives no
+    /// size, and what a node decides from one it decides for a reply of
+    /// that size: with a larger figure it would pass by replies its store
+    /// takes.
+    #[test]
+    fn no_reply_takes_less_room_than_the_smallest() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let mallory = key(40);
+        let declaration = declare(&mallory, &t, at(2));
+        let text = ReplyText::new([7; SALT_BYTES], "👍");
+        let date = osp_proto::rfc3339_from_ms(at(3) as u64);
+        let reply = SignedObject::sign(
+            &mallory,
+            &Payload::Community(CommunityRecord {
+                actor: mallory.public(),
+                published: date.trim_end_matches(".000Z").into(),
+                community: Some(t.w.c),
+                body: CommunityBody::Reply(Reply {
+                    thread: t.thread,
+                    parent: None,
+                    declaration: declaration.id(),
+                    basis: None,
+                    text: text.hash().unwrap(),
+                }),
+            }),
+        )
+        .unwrap();
+        let back = take_back(&mallory, &t, &(reply.clone(), text), at(4));
+        let now = at(5);
+        from_peer(&db, &back, now).unwrap();
+        from_peer(&db, &reply, now).unwrap();
+        from_peer(&db, &declaration, now).unwrap();
+        assert!(held(&db, &reply), "held with its delete, without its text");
+        let bytes = db.discussion_bytes(&t.w.c).unwrap().newcomers;
+        // The same reaction as most come, and one under a reply.
+        let usual = say(&mallory, &t, None, &declaration, None, "👍", at(3));
+        let under = say(&mallory, &t, Some(&usual), &declaration, None, "👍", at(3));
+        eprintln!(
+            "the smallest reply takes {bytes} bytes, a reaction to a post {}, one to a reply {}",
+            size(&usual),
+            size(&under)
+        );
+        assert_eq!(bytes, SMALLEST_REPLY);
+        assert!(size(&usual) > SMALLEST_REPLY && size(&under) > size(&usual));
     }
 
     /// 6.0d, clarified 2026-12-28: a declaration that finds no room

@@ -119,6 +119,22 @@ pub enum TakenAs {
     Stopped,
 }
 
+/// What a record was asked of a peer as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedAs {
+    /// An entry of the peer's list that this node lacked.
+    List,
+    /// By its ID, as one this node needs: named by a record that waits
+    /// here (its author's declaration, a voucher its basis names, the
+    /// record it's under), or the community's founding record.
+    Needed,
+    /// On the path above a reply that waits here: context.
+    Path,
+    /// An entry of a thread this node's owner opened.
+    Thread,
+}
+
 /// Why a credited day went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
@@ -147,6 +163,9 @@ pub enum StandingEvent {
         peer: EndpointId,
         ids: Vec<ObjectId>,
         at_ms: i64,
+        /// What it asked for them as. Not in logs from before 2026-12-30.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_as: Option<AskedAs>,
     },
     /// Discussion `peer` listed that this node lacks and didn't ask for,
     /// and why (ADR 0049, 6.0f): `waited_out` its 20 minutes from that
@@ -171,6 +190,25 @@ pub enum StandingEvent {
         peer: EndpointId,
         delete: ObjectId,
         of: ObjectId,
+        at_ms: i64,
+    },
+    /// How what newcomers hold of `community`'s discussion here stands to
+    /// their room (ADR 0049, 6.0d), in bytes: logged as this node comes
+    /// under pressure (`pressed`: they hold their `tenth` and nothing is
+    /// `free`, not even for the smallest reply) and as it comes out of
+    /// it. While it isn't under pressure it's logged again after
+    /// something left its discussion, and as the room grows, so the most
+    /// room there was between two of its records of discussion can be
+    /// read. Logged by builds with `sim` only, for stage 6.5's harness.
+    NewcomersRoom {
+        community: CommunityId,
+        pressed: bool,
+        /// What newcomers hold, what waits with it.
+        newcomers: u64,
+        tenth: u64,
+        free: u64,
+        /// The community's room on this node, records and files.
+        room: u64,
         at_ms: i64,
     },
     /// A record in the answer to `request` that it didn't ask for, before
@@ -802,6 +840,7 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
         ids: &[ObjectId],
+        asked_as: AskedAs,
     ) -> Option<u64> {
         let log = self.db.standing_log();
         let request = log.request()?;
@@ -811,6 +850,7 @@ impl Core {
             peer,
             ids: ids.to_vec(),
             at_ms: now_ms(),
+            asked_as: Some(asked_as),
         });
         Some(request)
     }

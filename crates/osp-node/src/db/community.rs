@@ -572,6 +572,8 @@ impl Db {
             bail!("a {} isn't a community record", payload.kind());
         };
         let id = obj.id();
+        #[cfg(feature = "sim")]
+        let _in = super::discussion_gone::taking_in(&id);
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         // A delete of a reply isn't essential (ADR 0049, change 2): it's

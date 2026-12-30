@@ -1311,6 +1311,7 @@ mod tests {
                 peer: bob_media(),
                 ids: vec![what],
                 at_ms,
+                asked_as: None,
             },
             StandingEvent::Came {
                 request: Some(0),

@@ -56,6 +56,7 @@ fn settings(dir: &Path, hostile: bool) -> Settings {
             ],
             scale: 10,
         }),
+        count_statements: std::env::var_os("OSP_THREADS_COUNT").is_some(),
         ..Settings::world_c(dir.to_path_buf(), 653, hostile)
     }
 }
@@ -393,4 +394,23 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     assert_eq!(mark.verdict, Verdict::Met, "{:?}", mark.examples);
     let mark = judged.mark("files_not_let_go_for_newcomers").unwrap();
     assert_ne!(mark.verdict, Verdict::Missed, "{:?}", mark.examples);
+}
+
+/// The same world with 1 MiB a node for its three days, and a tenth of
+/// each flood: 1,800 records, 1.6 MiB, more than the room. A measurement
+/// of what a node under that pressure is sent and stores, beside the
+/// smaller one above (`docs/testing/p12-threads.md`, "What comes again").
+/// Its files stay in `OSP_THREADS_DIR`; with `OSP_THREADS_COUNT` the
+/// nodes' databases are counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "a measurement; run by hand"]
+async fn a_tenth_of_the_flood_in_one_mebibyte_a_node() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("OSP_THREADS_DIR").expect("OSP_THREADS_DIR names the run's folder"),
+    );
+    let s = Settings {
+        quota_mb: 1,
+        ..settings(&dir, true)
+    };
+    println!("{}", world::run(&s).await.unwrap());
 }

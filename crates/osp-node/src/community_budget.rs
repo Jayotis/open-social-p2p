@@ -233,20 +233,15 @@ impl RecordRooms {
         Some(admission)
     }
 
-    /// Takes room for `size` bytes of `community`'s discussion: the room
-    /// its store may use for them (ADR 0049, 6.0d), and the bytes of them
-    /// the budget didn't have. None if the community hasn't been given
-    /// room.
-    fn reserve_talk(
-        &mut self,
-        community: &CommunityId,
-        size: u64,
-    ) -> Option<(DiscussionRoom, u64)> {
+    /// The room `community`'s store may use for a record of discussion
+    /// that came now (ADR 0049, 6.0d). None if the community hasn't been
+    /// given room.
+    pub(crate) fn talk_room(&self, community: &CommunityId) -> Option<DiscussionRoom> {
         let r = *self.by.get(community)?;
         // Reckoned from what the community may grow to, as its other
         // records' room is: its share this round is no more than it holds
         // and would fetch.
-        let room = DiscussionRoom {
+        Some(DiscussionRoom {
             half: r.discussion_half(),
             // Less what its wanted files wait for: past its half a reply
             // takes the place of discussion's own oldest.
@@ -256,7 +251,19 @@ impl RecordRooms {
             },
             media_room: r.media,
             woken: false,
-        };
+        })
+    }
+
+    /// Takes room for `size` bytes of `community`'s discussion: the room
+    /// its store may use for them (ADR 0049, 6.0d), and the bytes of them
+    /// the budget didn't have. None if the community hasn't been given
+    /// room.
+    fn reserve_talk(
+        &mut self,
+        community: &CommunityId,
+        size: u64,
+    ) -> Option<(DiscussionRoom, u64)> {
+        let room = self.talk_room(community)?;
         let short = self.note(community, size, false);
         if let Some(r) = self.by.get_mut(community) {
             r.discussion += size;
@@ -565,7 +572,73 @@ impl Core {
             by,
             left: budget.left,
         };
+        #[cfg(feature = "sim")]
+        for c in budget.shares.keys() {
+            self.log_newcomers_room(c);
+        }
         Ok(())
+    }
+
+    /// Logs how what newcomers hold of `community`'s discussion stands
+    /// to their room, if that's news (`StandingEvent::NewcomersRoom`):
+    /// looked at each round and before each record of discussion is taken
+    /// in.
+    #[cfg(feature = "sim")]
+    fn log_newcomers_room(&self, community: &CommunityId) {
+        use crate::standing_events::StandingEvent;
+        /// More room than any reply takes: how much more isn't news.
+        const ANY_REPLY: u64 = 64 * 1024;
+        let log = self.db.standing_log();
+        if !log.on() {
+            return;
+        }
+        let (room, all) = {
+            let rooms = self
+                .community_room
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (
+                rooms.talk_room(community),
+                rooms.by.get(community).map(|r| r.room),
+            )
+        };
+        let (Some(room), Some(all), Ok(newcomers)) =
+            (room, all, self.db.newcomers_hold(&community.to_string()))
+        else {
+            return;
+        };
+        let sure = tenth(room.half);
+        let now = crate::community_copies::NewcomersStood {
+            pressed: room.newcomers_pressed(newcomers),
+            most: room.free.max(sure.saturating_sub(newcomers)),
+            gone: self.db.gone_so_far(),
+        };
+        let mut stood = self
+            .community_room
+            .newcomers_stood
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let news = match stood.get(community) {
+            None => true,
+            Some(before) if before.pressed != now.pressed => true,
+            Some(_) if now.pressed => false,
+            Some(before) => {
+                before.gone != now.gone || (now.most > before.most && before.most < ANY_REPLY)
+            }
+        };
+        if news {
+            stood.insert(*community, now);
+            log.push(|| StandingEvent::NewcomersRoom {
+                community: *community,
+                pressed: now.pressed,
+                newcomers,
+                tenth: sure,
+                free: room.free,
+                room: all,
+                at_ms: now_ms(),
+            });
+        }
     }
 
     /// Each community's room for records now, as after a change to the
@@ -667,6 +740,8 @@ impl Core {
     /// store makes the room by discussion's own rules. None if the
     /// community hasn't been given room yet.
     pub(crate) fn gate_talk(&self, community: &CommunityId, size: u64, own: bool) -> Option<Gate> {
+        #[cfg(feature = "sim")]
+        self.log_newcomers_room(community);
         let (room, short) = self
             .community_room
             .records

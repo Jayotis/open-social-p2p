@@ -31,7 +31,7 @@
 //! 9 does it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -39,7 +39,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
-use osp_node::{Node, SimSettings, StoredRecords, community::Received, simnet::SimNet};
+use osp_node::{
+    Node, SimSettings, StatementCost, StoredRecords, community::Received, simnet::SimNet,
+};
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityId, FixtureFounding},
@@ -114,6 +116,9 @@ struct Live {
     horizon: Option<Option<i64>>,
     /// Whether its community was behind before its last round began.
     behind_before: bool,
+    /// What each statement cost over the run's rounds, where they are
+    /// counted.
+    statements: BTreeMap<String, StatementCost>,
 }
 
 /// A post placed in a community, as the harness knows it.
@@ -511,6 +516,7 @@ impl World {
             joined_ms: now(),
         };
         let (events, gone, hours, days) = Self::lines_of(&self.dir, &info.name)?;
+        peer.node.count_statements(self.s.count_statements)?;
         self.nodes.push(Live {
             peer,
             info,
@@ -523,6 +529,7 @@ impl World {
             last: HashMap::new(),
             horizon: None,
             behind_before: false,
+            statements: BTreeMap::new(),
         });
         Ok(self.nodes.len() - 1)
     }
@@ -1543,6 +1550,21 @@ impl World {
         Ok(())
     }
 
+    /// What the node's database did since it was last taken.
+    fn take_work(n: &mut Live) {
+        let (runs, steps) = n.today.database.get_or_insert_default();
+        for (sql, cost) in n.peer.node.take_statements() {
+            *runs += cost.runs;
+            *steps += cost.steps;
+            let all = n.statements.entry(sql).or_default();
+            all.runs += cost.runs;
+            all.steps += cost.steps;
+            all.scanned += cost.scanned;
+            all.micros += cost.micros;
+            all.replanned += cost.replanned;
+        }
+    }
+
     /// Restarts a subscriber's node online picked at random: a round of
     /// its own is begun and cut where it stands, then the node stops in
     /// order and starts again from its home.
@@ -1569,6 +1591,7 @@ impl World {
             .await
             .with_context(|| format!("restarting {}", n.info.name))?;
         n.peer = peer;
+        n.peer.node.count_statements(self.s.count_statements)?;
         if let Some(&bytes) = self.state.rooms.get(&i) {
             n.peer.node.set_community_quota(bytes).await?;
         }
@@ -1603,6 +1626,13 @@ impl World {
         self.rounds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let off = self.off();
+        if self.s.count_statements {
+            // What the harness read since the last round isn't the
+            // node's own.
+            for n in &self.nodes {
+                n.peer.node.take_statements();
+            }
+        }
         let tasks: Vec<_> = self
             .nodes
             .iter()
@@ -1620,6 +1650,11 @@ impl World {
         let mut finished = Vec::new();
         for t in tasks {
             finished.push(t.await?);
+        }
+        if self.s.count_statements {
+            for n in &mut self.nodes {
+                Self::take_work(n);
+            }
         }
         self.schedule.put(&ScheduleLine {
             due_ms: due,
@@ -1888,7 +1923,7 @@ impl World {
                     continue;
                 };
                 let (records_bytes, essential_bytes) = node.community_record_bytes(&c.id)?;
-                let mut vouched = std::collections::BTreeMap::new();
+                let mut vouched = BTreeMap::new();
                 for (_, subject) in node.community_valid_vouchers(&c.id)? {
                     *vouched.entry(subject).or_insert(0) += 1;
                 }
@@ -2172,6 +2207,13 @@ impl World {
             n.gone.flush()?;
             n.hours.flush()?;
             n.days.flush()?;
+            if self.s.count_statements {
+                let at = self.dir.join("nodes").join(n.info.name.to_lowercase());
+                std::fs::write(
+                    at.join("statements.json"),
+                    serde_json::to_vec_pretty(&n.statements)?,
+                )?;
+            }
             self.harness.put(&Did::Stopped {
                 node: n.info.name.clone(),
                 at_ms: now(),
@@ -2201,10 +2243,16 @@ impl World {
             n.hours.flush()?;
             n.days.flush()?;
         }
-        let todays: Vec<(DayLine, HashMap<ObjectId, String>)> = self
+        let todays: Vec<_> = self
             .nodes
             .iter_mut()
-            .map(|n| (std::mem::take(&mut n.today), std::mem::take(&mut n.last)))
+            .map(|n| {
+                (
+                    std::mem::take(&mut n.today),
+                    std::mem::take(&mut n.last),
+                    std::mem::take(&mut n.statements),
+                )
+            })
             .collect();
         let mut live = Vec::new();
         for (i, mut n) in std::mem::take(&mut self.nodes).into_iter().enumerate() {
@@ -2228,13 +2276,16 @@ impl World {
         std::fs::write(kept.join("state.json"), serde_json::to_vec(&self.state)?)?;
         self.register.flush()?;
         std::fs::copy(self.dir.join("records.jsonl"), kept.join("records.jsonl"))?;
-        for (((info, community, park, i), (events, gone, hours, days)), (today, last)) in
-            live.into_iter().zip(lines).zip(todays)
+        for (
+            ((info, community, park, i), (events, gone, hours, days)),
+            (today, last, statements),
+        ) in live.into_iter().zip(lines).zip(todays)
         {
             let peer = park
                 .start(self.sim.clone())
                 .await
                 .with_context(|| format!("starting {} again", info.name))?;
+            peer.node.count_statements(self.s.count_statements)?;
             debug_assert_eq!(i, self.nodes.len());
             self.nodes.push(Live {
                 peer,
@@ -2248,6 +2299,7 @@ impl World {
                 last,
                 horizon: None,
                 behind_before: false,
+                statements,
             });
         }
         self.did(Did::Kept { day, at_ms: now() })
@@ -2385,6 +2437,7 @@ pub async fn run_copy(
             .iter()
             .position(|c| c.name == info.community);
         let (events, gone, hours, days) = World::lines_of(dir, &info.name)?;
+        peer.node.count_statements(s.count_statements)?;
         w.nodes.push(Live {
             peer,
             info,
@@ -2397,6 +2450,7 @@ pub async fn run_copy(
             last: HashMap::new(),
             horizon: None,
             behind_before: false,
+            statements: BTreeMap::new(),
         });
     }
     let mut meta = Meta {
@@ -2820,6 +2874,7 @@ impl Over {
             quota_mb: 0,
             keep_days: Vec::new(),
             hostile: None,
+            count_statements: false,
         };
         let register = Register::fed_by(&s.dir.join("records.jsonl"), s.stored.clone())?;
         let mut w = World::new(&settings, &s.dir, t0, register)?;

@@ -1787,6 +1787,7 @@ mod tests {
             peer: bob(),
             ids: vec![post()],
             at_ms: T,
+            asked_as: None,
         }
     }
 
@@ -2004,6 +2005,7 @@ mod tests {
                 peer: bob(),
                 ids: vec![post(), reply],
                 at_ms: T,
+                asked_as: None,
             },
             came(Some(0), CameAs::Stored { woke: 0 }),
             StandingEvent::Came {
@@ -2073,6 +2075,7 @@ mod tests {
                 peer: bob(),
                 ids: vec![post(), reply],
                 at_ms: T,
+                asked_as: None,
             },
             came(Some(0), CameAs::Stored { woke: 0 }),
             StandingEvent::Came {

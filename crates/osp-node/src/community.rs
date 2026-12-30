@@ -38,7 +38,7 @@ pub use crate::db::community_lacked::FileState;
 pub use crate::db::community_work::WorkTables;
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
-    AtLimit, CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed,
+    AskedAs, AtLimit, CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed,
     WorkDbTime,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -2103,7 +2103,7 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
     ) -> Result<(Option<SignedObject>, Option<u64>)> {
-        let request = self.log_asked(community, peer, &[community.founding()]);
+        let request = self.log_asked(community, peer, &[community.founding()], AskedAs::Needed);
         let mut found = None;
         for obj in founding_records(conn, community).await? {
             if obj.id() == community.founding() && found.is_none() {
@@ -3337,6 +3337,7 @@ impl Pull<'_> {
         // None is held back for a list to offer again, and a voucher
         // waits for nothing but its founding record, which is here.
         self.fetch(
+            AskedAs::Needed,
             &waited,
             &HashMap::new(),
             pulled,
@@ -3526,7 +3527,14 @@ impl Pull<'_> {
         // for. The rest then find the declaration here.
         if discussion {
             match self
-                .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
+                .fetch_unheard_first(
+                    AskedAs::List,
+                    &lacking,
+                    &hints,
+                    pulled,
+                    &mut held_back,
+                    &mut missing,
+                )
                 .await
             {
                 Ok(came) => ids.retain(|id| !came.contains(id)),
@@ -3534,7 +3542,14 @@ impl Pull<'_> {
             }
         }
         if let Err(e) = self
-            .fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
+            .fetch(
+                AskedAs::List,
+                &ids,
+                &hints,
+                pulled,
+                &mut held_back,
+                &mut missing,
+            )
             .await
         {
             return Ok((held_back, Some(e)));
@@ -3578,6 +3593,7 @@ impl Pull<'_> {
         let mut ignored = Vec::new();
         if let Err(e) = self
             .fetch(
+                AskedAs::Needed,
                 &wanted,
                 &HashMap::new(),
                 pulled,
@@ -3595,9 +3611,11 @@ impl Pull<'_> {
     /// this node holds nothing from, and then what those wait for: their
     /// authors' declarations, and the vouchers their bases name. The rest
     /// of each author's then find the declaration here. Returns the IDs
-    /// asked for, which the caller needn't ask for again.
+    /// asked for, which the caller needn't ask for again. `asked_as`: as
+    /// what the replies are asked for, for the log.
     async fn fetch_unheard_first(
         &self,
+        asked_as: AskedAs,
         lacking: &[&HeldRecord],
         hints: &HashMap<ObjectId, &HeldRecord>,
         pulled: &mut Pulled,
@@ -3618,7 +3636,7 @@ impl Pull<'_> {
         if first.is_empty() {
             return Ok(HashSet::new());
         }
-        self.fetch(&first, hints, pulled, held_back, missing)
+        self.fetch(asked_as, &first, hints, pulled, held_back, missing)
             .await?;
         let mut seen = HashSet::new();
         let mut early = Vec::new();
@@ -3628,6 +3646,7 @@ impl Pull<'_> {
             }
         }
         self.fetch(
+            AskedAs::Needed,
             &early,
             &HashMap::new(),
             pulled,
@@ -3716,11 +3735,25 @@ impl Pull<'_> {
         let mut held_back = HashSet::new();
         let mut missing = Vec::new();
         let came = self
-            .fetch_unheard_first(&lacking, &hints, pulled, &mut held_back, &mut missing)
+            .fetch_unheard_first(
+                AskedAs::Thread,
+                &lacking,
+                &hints,
+                pulled,
+                &mut held_back,
+                &mut missing,
+            )
             .await?;
         ids.retain(|id| !came.contains(id));
-        self.fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
-            .await?;
+        self.fetch(
+            AskedAs::Thread,
+            &ids,
+            &hints,
+            pulled,
+            &mut held_back,
+            &mut missing,
+        )
+        .await?;
         // One that waits for the record it's under: this peer stored
         // that one later, or this node let it go. The path above it.
         let mut path_pages = MAX_PATH_PAGES;
@@ -3743,6 +3776,7 @@ impl Pull<'_> {
         }
         wanted.truncate(MAX_GET_IDS);
         self.fetch(
+            AskedAs::Needed,
             &wanted,
             &HashMap::new(),
             pulled,
@@ -3888,8 +3922,15 @@ impl Pull<'_> {
         let hints: HashMap<ObjectId, &HeldRecord> = lacking.iter().map(|r| (r.id, r)).collect();
         let mut missing = Vec::new();
         if !known {
-            self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut missing)
-                .await?;
+            self.fetch(
+                AskedAs::Path,
+                &ids,
+                &hints,
+                pulled,
+                &mut HashSet::new(),
+                &mut missing,
+            )
+            .await?;
         }
         // What the path's records wait for besides each other (6.2): a
         // reply's author's declaration, and the vouchers its basis names.
@@ -3903,6 +3944,7 @@ impl Pull<'_> {
             }
         }
         self.fetch(
+            AskedAs::Needed,
             &wanted,
             &HashMap::new(),
             pulled,
@@ -3937,7 +3979,8 @@ impl Pull<'_> {
     /// any it may not serve and stops at the page bound, so those asked up
     /// to the last that came are settled and the rest are asked again.
     ///
-    /// `hints`: what this peer's list said of some of them. A record that
+    /// `asked_as` is for the event log alone. `hints`: what this peer's
+    /// list said of some of them. A record that
     /// comes and isn't what its entry said is bad data from this peer (ADR
     /// 0049, 6.0f): it isn't taken from it, and the answer counts for
     /// nothing. A deleted structure record comes with its author's delete
@@ -3945,6 +3988,7 @@ impl Pull<'_> {
     /// so the record is never shown.
     async fn fetch(
         &self,
+        asked_as: AskedAs,
         ids: &[ObjectId],
         hints: &HashMap<ObjectId, &HeldRecord>,
         pulled: &mut Pulled,
@@ -3958,7 +4002,9 @@ impl Pull<'_> {
                 community: *self.community,
                 ids: asked.to_vec(),
             };
-            let request = self.core.log_asked(self.community, self.peer, asked);
+            let request = self
+                .core
+                .log_asked(self.community, self.peer, asked, asked_as);
             let (records, beside) = match self.ask(&req).await {
                 Ok(CommunityResponse::Records { records, beside }) => Ok((records, beside)),
                 Ok(_) => Err(anyhow!("it answered `get` with something else")),

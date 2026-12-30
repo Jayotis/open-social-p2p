@@ -15,11 +15,12 @@
 //! being fitted to its room (`Why::Fit`).
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::Result;
+use osp_proto::ObjectId;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +114,11 @@ pub struct Gone {
     /// missing (ADR 0049, 6.0h, amended 2026-12-29).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken_back: bool,
+    /// The record that was being taken in when it went: the one it made
+    /// room for, the closure that put it out. None when a round fitted
+    /// the community to its room. Not in rows from before 2026-12-30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_for: Option<String>,
 }
 
 /// Whether any node of this process keeps the rows.
@@ -120,6 +126,23 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static WHY: Cell<Why> = const { Cell::new(Why::Fit) };
+    static MADE_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The record set by `taking_in`, until it's dropped.
+pub(super) struct TakingIn(Option<String>);
+
+/// What goes on this thread from now until the answer is dropped goes as
+/// the record `id` is taken in.
+pub(super) fn taking_in(id: &ObjectId) -> TakingIn {
+    let id = ON.load(Ordering::Relaxed).then(|| id.to_string());
+    TakingIn(MADE_FOR.with(|m| m.replace(id)))
+}
+
+impl Drop for TakingIn {
+    fn drop(&mut self) {
+        MADE_FOR.with(|m| m.replace(self.0.take()));
+    }
 }
 
 /// The reason set by `because`, until it's dropped.
@@ -269,12 +292,13 @@ fn note(
     // A node of this process that doesn't keep them has no table.
     let Ok(mut insert) = tx.prepare_cached(
         "INSERT INTO temp.discussion_gone
-         (community, kind, id, part, author, why, count, bytes, at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         (community, kind, id, part, author, why, count, bytes, at_ms, made_for)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     ) else {
         return Ok(());
     };
     let why = WHY.with(Cell::get).as_str();
+    let made_for = MADE_FOR.with(|m| m.borrow().clone());
     insert.execute(params![
         community,
         kind,
@@ -284,7 +308,8 @@ fn note(
         why,
         count as i64,
         bytes as i64,
-        now
+        now,
+        made_for
     ])?;
     Ok(())
 }
@@ -295,7 +320,7 @@ impl Db {
     pub(crate) fn record_gone(&self) -> Result<()> {
         self.conn().execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS discussion_gone (
-                 n         INTEGER PRIMARY KEY,
+                 n         INTEGER PRIMARY KEY AUTOINCREMENT,
                  community TEXT NOT NULL,
                  kind      TEXT NOT NULL,
                  id        TEXT,
@@ -305,7 +330,8 @@ impl Db {
                  count     INTEGER NOT NULL,
                  bytes     INTEGER NOT NULL,
                  at_ms     INTEGER NOT NULL,
-                 taken_back INTEGER NOT NULL DEFAULT 0
+                 taken_back INTEGER NOT NULL DEFAULT 0,
+                 made_for  TEXT
              );",
         )?;
         ON.store(true, Ordering::Relaxed);
@@ -402,12 +428,30 @@ impl Db {
         Ok((all.max(0) as u64, most.max(0) as u64))
     }
 
+    /// How many rows this node has written of what left its discussions
+    /// since it started, those taken since among them: more than before,
+    /// and something went. None on a node that doesn't keep them.
+    pub(crate) fn gone_so_far(&self) -> Option<i64> {
+        self.conn()
+            .prepare_cached("SELECT seq FROM temp.sqlite_sequence WHERE name = 'discussion_gone'")
+            .ok()?
+            .query_row([], |r| r.get(0))
+            .ok()
+    }
+
+    /// What newcomers hold of `community`'s discussion, what waits with
+    /// it, as the node's own total has it.
+    pub(crate) fn newcomers_hold(&self, community: &str) -> Result<u64> {
+        Ok(super::community_discussion::held(&self.conn(), community)?.newcomers_hold())
+    }
+
     /// What went since the last call, in the order it went. Nothing from
     /// a node that doesn't keep it.
     pub(crate) fn take_gone(&self) -> Result<Vec<Gone>> {
         let conn = self.conn();
         let Ok(mut rows) = conn.prepare_cached(
-            "SELECT community, kind, id, part, author, why, count, bytes, at_ms, taken_back
+            "SELECT community, kind, id, part, author, why, count, bytes, at_ms, taken_back,
+                    made_for
              FROM temp.discussion_gone ORDER BY n",
         ) else {
             return Ok(Vec::new());
@@ -425,6 +469,7 @@ impl Db {
                     bytes: r.get::<_, i64>(7)?.max(0) as u64,
                     at_ms: r.get(8)?,
                     taken_back: r.get(9)?,
+                    made_for: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
