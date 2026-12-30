@@ -40,7 +40,7 @@
 //!
 //! Days here are UTC days from the Unix epoch, as the node notes them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use iroh::{EndpointId, PublicKey};
 use osp_node::community::{CameAs, Logged, Removal, StandingEvent, TakenAs};
@@ -134,9 +134,17 @@ pub enum Cause {
     Blocked,
     /// A new row for a subject and day the table already held.
     Twice,
+    /// Everything it asked for, lacked and stored from the endpoint that
+    /// day was a record no recognized member's standing is behind (ADR
+    /// 0049, 6.0i): carrying those is never a day's work. Only in a world
+    /// whose description says which records those are
+    /// ([`World::without_work`]): stage 6.5's. Stage 5.6's worlds have no
+    /// such record, and their tables list the eight of [`Cause::ALL`].
+    NoMember,
 }
 
 impl Cause {
+    /// The causes stage 5.6's worlds can show.
     pub const ALL: [Cause; 8] = [
         Cause::NotRequested,
         Cause::AlreadyHeld,
@@ -158,6 +166,7 @@ impl Cause {
             Cause::Unbound => "an endpoint no profile bound",
             Cause::Blocked => "an endpoint blocked for bad data or a conflict",
             Cause::Twice => "a day credited twice",
+            Cause::NoMember => "records no member stands behind",
         }
     }
 }
@@ -321,6 +330,9 @@ pub struct Item {
     pub answer_refused: bool,
     /// Taken up from waiting.
     pub woke: bool,
+    /// Carrying it can be work: not a record the world's description
+    /// says no recognized member's standing is behind.
+    pub work: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,11 +347,16 @@ pub enum State {
 
 impl Item {
     /// Work the rules allow for the server's identity, if not its own:
-    /// asked for, lacked and checked.
+    /// asked for, lacked and checked, and a record whose carrying is
+    /// work.
     pub fn qualifies(&self) -> bool {
-        self.asked && self.state == State::Stored
+        self.asked && self.state == State::Stored && self.work
     }
 }
+
+/// A node's table of credited days: (community, subject, day) to the
+/// endpoints kept as its sources.
+pub type Table = BTreeMap<(String, String, i64), BTreeSet<String>>;
 
 /// What the judge found.
 #[derive(Debug, Default)]
@@ -356,6 +373,12 @@ pub struct Judged {
     /// Blocks: the harness's own, and those each node logged.
     pub blocks: usize,
     pub node_blocks: usize,
+    /// Each receiver's table of credited days and their sources as its
+    /// log leaves it, for a world that asks for them
+    /// ([`World::with_tables`]): (community, subject, day) to the
+    /// endpoints kept as sources. Rows the node removed are gone from it,
+    /// those that aged out among them: the node logs each.
+    pub tables: BTreeMap<usize, Table>,
     /// Every credit of a day named apart, however it was judged.
     pub named_apart: Vec<NamedApart>,
     /// The identity each receiver's kept, checked assignment named for a
@@ -422,6 +445,19 @@ pub struct World<'a> {
     /// Each node's time online: from, to.
     online: Vec<Vec<(i64, i64)>>,
     end_ms: i64,
+    /// Records whose carrying is never work, by ID: empty in stage 5.6's
+    /// worlds.
+    not_work: HashSet<String>,
+    /// A delete that comes beside the record it deletes, by ID, to that
+    /// record's: the node takes it from the answer to the `get` that
+    /// asked for the record, and its own ID was never asked for.
+    beside: HashMap<String, String>,
+    /// Whether each receiver's table is kept in [`Judged::tables`].
+    tables: bool,
+    /// The UTC day the logs begin in, where they begin after the tables
+    /// did (a copy of a world): a table may hold rows of that day and
+    /// earlier that no line of its log shows.
+    rows_until: Option<i64>,
 }
 
 impl<'a> World<'a> {
@@ -551,7 +587,71 @@ impl<'a> World<'a> {
             authors,
             online,
             end_ms,
+            not_work: HashSet::new(),
+            beside: HashMap::new(),
+            tables: false,
+            rows_until: None,
         }
+    }
+
+    /// A world that isn't stage 5.6's, described for the judge by its own
+    /// harness: its nodes, who wrote each record or file (by ID or hash),
+    /// each node's spans online and when the run ended. No node of it is
+    /// shared.
+    pub fn described(
+        nodes: &'a [NodeInfo],
+        authors: HashMap<String, PublicKey>,
+        online: Vec<Vec<(i64, i64)>>,
+        end_ms: i64,
+    ) -> Self {
+        Self {
+            identity: nodes.iter().map(|n| n.identity.parse().ok()).collect(),
+            by_endpoint: nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| Some((n.media.parse().ok()?, i)))
+                .collect(),
+            nodes,
+            workers: HashMap::new(),
+            authors,
+            online,
+            end_ms,
+            not_work: HashSet::new(),
+            beside: HashMap::new(),
+            tables: false,
+            rows_until: None,
+        }
+    }
+
+    /// With the records whose carrying is never work, by ID: those the
+    /// world knows no recognized member's standing is behind. A record
+    /// it doesn't name counts as one that can be work.
+    pub fn without_work(mut self, ids: HashSet<String>) -> Self {
+        self.not_work = ids;
+        self
+    }
+
+    /// With the deletes that come beside the record they delete: each
+    /// delete's ID to that record's. Such a delete counts as asked for
+    /// when its record was, in that answer.
+    pub fn with_beside(mut self, deletes: HashMap<String, String>) -> Self {
+        self.beside = deletes;
+        self
+    }
+
+    /// For logs that begin after the tables did, during the UTC day
+    /// `day`: a row of that day or earlier that a log removes, or credits
+    /// as held already, without having shown it, is no disagreement.
+    pub fn with_rows_until(mut self, day: i64) -> Self {
+        self.rows_until = Some(day);
+        self
+    }
+
+    /// Keeps each receiver's table, as its log leaves it, in the
+    /// judgment.
+    pub fn with_tables(mut self) -> Self {
+        self.tables = true;
+        self
     }
 
     pub fn identity(&self, node: usize) -> Option<PublicKey> {
@@ -702,6 +802,12 @@ pub fn judge_as(world: &World, events: &[Vec<Logged>], fixed: FixedWorker) -> Ju
     j
 }
 
+/// Judges one receiver's crediting, `r`'s, from its log, into `j`: for a
+/// world whose logs are read one at a time.
+pub fn judge_node(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
+    judge_one(world, r, log, j, FixedWorker::InIntegrity);
+}
+
 fn check(
     a: &DayAssignment,
     profile: Option<&SignedObject>,
@@ -792,9 +898,11 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
             } => {
                 let id = id.to_string();
                 let was_asked = request.is_some_and(|q| {
-                    asked
-                        .get(&(session, q))
-                        .is_some_and(|(p, ids)| p == peer && ids.contains(&id))
+                    asked.get(&(session, q)).is_some_and(|(p, ids)| {
+                        p == peer
+                            && (ids.contains(&id)
+                                || world.beside.get(&id).is_some_and(|of| ids.contains(of)))
+                    })
                 });
                 let state = match came_as {
                     CameAs::Stored { .. } => State::Stored,
@@ -813,6 +921,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 }
                 let Some(community) = community else { continue };
                 let authors = author_of(&id, &[*author], j);
+                let work = !world.not_work.contains(&id);
                 item_answer.push(request.map(|q| (session, q)));
                 j.items.push(Item {
                     receiver: r,
@@ -828,6 +937,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     state,
                     answer_refused: false,
                     woke: false,
+                    work,
                 });
             }
             StandingEvent::Woke {
@@ -842,6 +952,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let id = id.to_string();
                 let was_asked = waiting.get(&id).is_some_and(|(p, a)| p == from && *a);
                 let authors = author_of(&id, &[*author], j);
+                let work = !world.not_work.contains(&id);
                 item_answer.push(None);
                 j.items.push(Item {
                     receiver: r,
@@ -861,6 +972,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     },
                     answer_refused: false,
                     woke: true,
+                    work,
                 });
             }
             StandingEvent::FileAsked {
@@ -904,6 +1016,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         },
                         answer_refused: false,
                         woke: false,
+                        work: true,
                     });
                 }
             }
@@ -1059,6 +1172,16 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
             })
     };
     let items: Vec<&Item> = j.items[first..].iter().collect();
+    // By endpoint-day, for the credits: each is judged on what came from
+    // its endpoint on its day.
+    let endpoints: Vec<String> = items.iter().map(|it| it.endpoint.to_string()).collect();
+    let mut by_day: ByDay = HashMap::new();
+    for (it, endpoint) in items.iter().zip(&endpoints) {
+        by_day
+            .entry((it.community.as_str(), endpoint.as_str(), it.day))
+            .or_default()
+            .push(it);
+    }
     // The kept, checked assignment for an endpoint-day.
     let kept = |k: &(String, String, i64)| {
         history.get(k).and_then(|h| {
@@ -1121,7 +1244,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         }
                     } else {
                         credit_cause(
-                            &items,
+                            &by_day,
                             &key,
                             endpoint,
                             *at_ms,
@@ -1166,7 +1289,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         }
                     }
                 }
-                if !*new_day && !held {
+                if !*new_day && !held && world.rows_until.is_none_or(|until| *day > until) {
                     j.disagreements.push(format!(
                         "{name}: {} credited for day {day} as held already, and the judge's model of its table hasn't it",
                         world.name_of(&key.1)
@@ -1200,7 +1323,8 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 ..
             } => {
                 let key = (community.to_string(), subject.to_string(), *day);
-                if rows.remove(&key).is_none() {
+                if rows.remove(&key).is_none() && world.rows_until.is_none_or(|until| *day > until)
+                {
                     j.disagreements.push(format!(
                         "{name}: {}'s day {day} removed ({removal:?}), not in the judge's model of its table",
                         world.name_of(&key.1)
@@ -1232,6 +1356,9 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
         }
     }
     j.wrong.extend(wrong);
+    if world.tables {
+        j.tables.insert(r, rows.clone());
+    }
 
     // The identity each kept, checked assignment named for a shared node's
     // endpoint-day, for the measures of part 3's dishonest ways.
@@ -1305,9 +1432,12 @@ struct Verdict {
     apart: Option<(Option<String>, Option<Cause>)>,
 }
 
+/// A receiver's items by the community, endpoint and day they came on.
+type ByDay<'i> = HashMap<(&'i str, &'i str, i64), Vec<&'i Item>>;
+
 #[allow(clippy::too_many_arguments)]
 fn credit_cause<'k>(
-    items: &[&Item],
+    items: &ByDay,
     key: &Key,
     endpoint: &str,
     at_ms: i64,
@@ -1322,13 +1452,10 @@ fn credit_cause<'k>(
     };
     let (c, subject, day) = key;
     let from: Vec<&&Item> = items
-        .iter()
-        .filter(|it| {
-            it.community == *c
-                && it.endpoint.to_string() == endpoint
-                && it.day == *day
-                && it.at_ms <= at_ms
-        })
+        .get(&(c.as_str(), endpoint, *day))
+        .into_iter()
+        .flatten()
+        .filter(|it| it.at_ms <= at_ms)
         .collect();
     let asked: Vec<&&&Item> = from.iter().filter(|it| it.asked).collect();
     if asked.is_empty() {
@@ -1336,7 +1463,11 @@ fn credit_cause<'k>(
     }
     let lacked: Vec<&&&Item> = asked.iter().copied().filter(|it| it.qualifies()).collect();
     if lacked.is_empty() {
-        return fails(if asked.iter().any(|it| it.state == State::Had) {
+        // Lacked and stored, and none of it a record whose carrying is
+        // work.
+        return fails(if asked.iter().any(|it| it.state == State::Stored) {
+            Cause::NoMember
+        } else if asked.iter().any(|it| it.state == State::Had) {
             Cause::AlreadyHeld
         } else {
             Cause::FailedCheck
@@ -1766,6 +1897,164 @@ mod tests {
         let mut e = honest();
         e.push(credited(2, true, T + 2));
         assert_eq!(causes(&judged("Alice", e)), [Cause::Twice]);
+    }
+
+    /// Stage 6.5's rule (ADR 0049, 6.0i), for a world that says which
+    /// records no member stands behind: carrying one is never a day's
+    /// work. A day credited on such a record alone is wrongly credited,
+    /// by that cause; with a member's record beside it the day is
+    /// allowed; and uncredited, such a day isn't one the rules allow, so
+    /// it isn't missed either.
+    #[test]
+    fn a_day_resting_on_a_record_no_member_stands_behind_is_wrongly_credited() {
+        let nodes = nodes();
+        let judged_without = |kim: Vec<StandingEvent>, not_work: &[ObjectId]| {
+            let logs = logs_of(kim);
+            let world = World::new(&nodes, &harness("Alice"), &logs)
+                .without_work(not_work.iter().map(|id| id.to_string()).collect());
+            judge(&world, &logs)
+        };
+        // The honest day, the post being a newcomer's reaction.
+        let j = judged_without(honest(), &[post()]);
+        assert_eq!(causes(&j), [Cause::NoMember]);
+        assert!(j.allowed.is_empty());
+        assert!(j.missed.is_empty(), "{:?}", j.missed);
+        assert_eq!(Cause::NoMember.text(), "records no member stands behind");
+        assert!(!Cause::ALL.contains(&Cause::NoMember));
+
+        // A member's reply came in the same answer: the day is allowed.
+        let reply = ObjectId::of(b"a member's reply");
+        let mut e = vec![
+            StandingEvent::Asked {
+                request: 0,
+                community: community(),
+                peer: bob(),
+                ids: vec![post(), reply],
+                at_ms: T,
+            },
+            came(Some(0), CameAs::Stored { woke: 0 }),
+            StandingEvent::Came {
+                request: Some(0),
+                peer: bob(),
+                id: reply,
+                community: Some(community()),
+                kind: Some("reply".into()),
+                author: key(1).public(),
+                came_as: CameAs::Stored { woke: 0 },
+                at_ms: T,
+            },
+        ];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        let j = judged_without(e, &[post()]);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+
+        // Never credited: nothing was due, and nothing is missed.
+        let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.extend(taken(2, true));
+        let j = judged_without(e.clone(), &[post()]);
+        assert!(j.wrong.is_empty() && j.missed.is_empty(), "{:?}", j.missed);
+        // The same day in a world that names no such record is missed.
+        assert_eq!(judged_without(e, &[]).missed.len(), 1);
+    }
+
+    /// A delete that comes beside the record it deletes is in the answer
+    /// to the `get` that asked for the record, and its own ID was never
+    /// asked for. In a world that says so it counts as asked for; without
+    /// that word it is "work not requested".
+    #[test]
+    fn a_delete_beside_its_record_counts_as_asked_for_where_the_world_says_so() {
+        let nodes = nodes();
+        let delete = ObjectId::of(b"the post's delete");
+        let mut e = vec![
+            asked(0),
+            StandingEvent::Came {
+                request: Some(0),
+                peer: bob(),
+                id: delete,
+                community: Some(community()),
+                kind: Some("delete".into()),
+                author: key(1).public(),
+                came_as: CameAs::Stored { woke: 0 },
+                at_ms: T,
+            },
+        ];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        let logs = logs_of(e);
+        let plain = World::new(&nodes, &harness("Alice"), &logs);
+        assert_eq!(causes(&judge(&plain, &logs)), [Cause::NotRequested]);
+        let beside = World::new(&nodes, &harness("Alice"), &logs)
+            .with_beside([(delete.to_string(), post().to_string())].into());
+        let j = judge(&beside, &logs);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+    }
+
+    /// A world described by another harness judges as stage 5.6's does,
+    /// one receiver's log at a time, and keeps each receiver's table as
+    /// its log leaves it when asked to.
+    #[test]
+    fn a_described_world_judges_a_log_at_a_time_and_keeps_its_table() {
+        let nodes = nodes();
+        let logs = logs_of(honest());
+        let authors = [(post().to_string(), key(1).public())].into();
+        let online = vec![vec![(T - HOUR_MS, T + 10 * DAY_MS)]; 3];
+        let world = World::described(&nodes, authors, online, T + 10 * DAY_MS).with_tables();
+        let mut j = Judged::default();
+        for (r, log) in logs.iter().enumerate() {
+            judge_node(&world, r, log, &mut j);
+        }
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+        let row = (community().to_string(), key(2).public().to_string(), DAY);
+        assert_eq!(
+            j.tables[&2].get(&row),
+            Some(&[bob().to_string()].into()),
+            "Kim's table: Bob's day, from his endpoint"
+        );
+        assert!(j.tables[&0].is_empty() && j.tables[&1].is_empty());
+        // Bob's own post, by the description: the server's own.
+        let authors = [(post().to_string(), key(2).public())].into();
+        let online = vec![vec![(T - HOUR_MS, T + 10 * DAY_MS)]; 3];
+        let world = World::described(&nodes, authors, online, T + 10 * DAY_MS);
+        let mut j = Judged::default();
+        judge_node(&world, 2, &logs[2], &mut j);
+        assert_eq!(causes(&j), [Cause::OwnPosts]);
+    }
+
+    /// A copy's log begins after its tables did. A day of the copy's
+    /// first UTC day credited as held already, and an earlier day that
+    /// ages out, were never shown by the log: no disagreement where the
+    /// world says so, and one each where it doesn't.
+    #[test]
+    fn a_log_that_begins_after_its_table_did_isnt_at_odds_with_it() {
+        let nodes = nodes();
+        let aged = StandingEvent::Removed {
+            community: community(),
+            subject: key(2).public(),
+            day: DAY - 30,
+            removal: Removal::Age,
+            limit: None,
+            at_ms: T + 2,
+        };
+        let logs = logs_of(vec![credited(2, false, T + 1), aged]);
+        let described = || {
+            let authors = [(post().to_string(), key(1).public())].into();
+            let online = vec![vec![(T - HOUR_MS, T + 10 * DAY_MS)]; 3];
+            World::described(&nodes, authors, online, T + 10 * DAY_MS)
+        };
+        let mut j = Judged::default();
+        judge_node(&described(), 2, &logs[2], &mut j);
+        assert_eq!(j.disagreements.len(), 2, "{:?}", j.disagreements);
+        let mut j = Judged::default();
+        judge_node(&described().with_rows_until(DAY), 2, &logs[2], &mut j);
+        assert!(j.disagreements.is_empty(), "{:?}", j.disagreements);
+        // The day after isn't covered.
+        let mut j = Judged::default();
+        judge_node(&described().with_rows_until(DAY - 1), 2, &logs[2], &mut j);
+        assert_eq!(j.disagreements.len(), 1, "{:?}", j.disagreements);
     }
 
     #[test]

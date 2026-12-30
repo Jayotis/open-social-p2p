@@ -87,6 +87,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("pulls_bounded", Verdict::NotJudged),
     ("flood_day_limit", Verdict::NotJudged),
     ("flood_earns_nothing", Verdict::NotJudged),
+    // Credited work, followed to its evidence apart from the nodes' word.
+    ("credited_work_verified", Verdict::Met),
 ];
 
 fn verdicts(judged: &Judged) -> BTreeMap<String, Verdict> {
@@ -249,6 +251,17 @@ async fn a_small_world() {
         "each reply written was fetched by a node at least"
     );
 
+    // Credited work was followed to its evidence, and each subscriber's
+    // table of credited days read from its home against its log.
+    assert!(n("credits_judged") > 0, "no day was credited");
+    assert!(n("credited_days_allowed") > 0);
+    assert_eq!(n("credited_days_wrong"), 0);
+    assert!(n("credit_tables_read") > 0, "no home's table was read");
+    assert!(n("credit_table_rows") > 0);
+    assert_eq!(n("credit_table_unlogged"), 0);
+    assert_eq!(n("credit_tables_unread"), 0);
+    assert!(judged.report.contains("## Credited work, verified"));
+
     // Each mark's verdict.
     let honest = verdicts(&judged);
     let expected: BTreeMap<String, Verdict> =
@@ -270,14 +283,24 @@ async fn a_small_world() {
         expected.insert("visitors_unknown".into(), Verdict::NotJudged);
         // A key with a `+` before it: the change gives that mark
         // something to judge, and it holds.
+        // A key with a `?` before it: the mark may miss or not, and is
+        // left out of the comparison. Only the judge of credited work
+        // has it, for the changes that alter what a node's log says came
+        // or what the register says of a reply's basis: a credited day
+        // may rest on that very record, and then the changed files say
+        // the day was credited for nothing, which that mark must notice.
+        let mut got = verdicts(&judged);
         for key in missed {
-            match key.strip_prefix('+') {
-                Some(met) => expected.insert(met.to_string(), Verdict::Met),
-                None => expected.insert(key.to_string(), Verdict::Missed),
-            };
+            if let Some(either) = key.strip_prefix('?') {
+                expected.remove(either);
+                got.remove(either);
+            } else if let Some(met) = key.strip_prefix('+') {
+                expected.insert(met.to_string(), Verdict::Met);
+            } else {
+                expected.insert(key.to_string(), Verdict::Missed);
+            }
         }
-        if verdicts(&judged) != expected {
-            let got = verdicts(&judged);
+        if got != expected {
             let differs: Vec<String> = expected
                 .iter()
                 .filter(|(k, v)| got.get(*k) != Some(v))
@@ -285,7 +308,12 @@ async fn a_small_world() {
                 .collect();
             wrong.push(format!("{name}: {}", differs.join("; ")));
         }
-        seen.extend(missed.iter().copied().filter(|key| !key.starts_with('+')));
+        seen.extend(
+            missed
+                .iter()
+                .copied()
+                .filter(|key| !key.starts_with(['+', '?'])),
+        );
     }
     assert!(
         wrong.is_empty(),
@@ -300,7 +328,7 @@ async fn a_small_world() {
     assert_eq!(n("days_not_kept_up"), 0);
     // Every node with a tenth of its pulls failed, and none of them on a
     // wait: a busy peer, a refusal. The day is judged as it was.
-    let pulls_failed = |timed_out_on: Option<i64>| {
+    let pulls_failed = |timed_out_on: Option<i64>, of_nodes_off: bool| {
         let _ = std::fs::remove_dir_all(&files);
         copy_files(&world, &files);
         for node in std::fs::read_dir(files.join("nodes")).unwrap() {
@@ -314,13 +342,15 @@ async fn a_small_world() {
                     day["pulled"]["failed"] = json!(failed);
                     let on_a_wait = timed_out_on == day["day"].as_i64();
                     day["pulled"]["timed_out"] = json!(if on_a_wait { failed } else { 0 });
+                    day["pulled"]["timed_out_off"] =
+                        json!(if on_a_wait && of_nodes_off { failed } else { 0 });
                 }
                 true
             });
         }
         marks::judge(&files, Options::default()).unwrap()
     };
-    let failed = pulls_failed(None);
+    let failed = pulls_failed(None, false);
     let count = |judged: &Judged, key: &str| judged.counts.get(key).copied().unwrap_or(0);
     assert!(count(&failed, "pulls_failed_otherwise") >= n("pulls_made") / 11);
     assert_eq!(count(&failed, "pulls_timed_out"), 0);
@@ -330,7 +360,7 @@ async fn a_small_world() {
     assert_eq!(verdicts(&failed), expected, "failures that aren't timeouts");
     // The same failures, on waits that ran out, on the second day: that
     // day isn't kept up with, the first is, and the report says so.
-    let timed_out = pulls_failed(Some(1));
+    let timed_out = pulls_failed(Some(1), false);
     assert_eq!(
         count(&timed_out, "pulls_failed_otherwise"),
         count(&failed, "pulls_failed_otherwise") - count(&timed_out, "pulls_timed_out")
@@ -342,6 +372,25 @@ async fn a_small_world() {
             .report
             .contains("The machine didn't keep up on days {1}"),
         "the report names the day"
+    );
+    // The same timeouts again, every one of a node the harness had off:
+    // they are counted, and the day is judged as it was.
+    let off = pulls_failed(Some(1), true);
+    assert_eq!(
+        count(&off, "pulls_timed_out_of_nodes_off"),
+        count(&timed_out, "pulls_timed_out")
+    );
+    assert_eq!(count(&off, "days_not_kept_up"), 0);
+    assert_eq!(verdicts(&off), expected, "timeouts of nodes that were off");
+
+    // A delete that reached a node as a tombstone is counted as that.
+    let _ = std::fs::remove_dir_all(&files);
+    copy_files(&world, &files);
+    plant_tombstone(&files, true);
+    let entombed = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(
+        count(&entombed, "deletes_reached_by_tombstone"),
+        n("deletes_reached_by_tombstone") + 1
     );
 
     // A visitor's identity in a subscriber's home is found.
@@ -363,6 +412,44 @@ async fn a_small_world() {
     std::fs::remove_file(&planted).unwrap();
     seen.push("visitors_unknown");
 
+    // A credited day in a node's table that its log never credited is
+    // found: Kim's home, copied, with a day for the visitor in it.
+    let _ = std::fs::remove_dir_all(&files);
+    copy_files(&world, &files);
+    let home = files.join("homes/film-kim");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::copy(world.join("homes/film-kim/osp.db"), home.join("osp.db")).unwrap();
+    {
+        let db = rusqlite::Connection::open(home.join("osp.db")).unwrap();
+        // Closed again before it's judged: nothing is left beside the
+        // file.
+        let community: String = db
+            .query_row(
+                "SELECT community FROM community_work_days LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let day: i64 = db
+            .query_row("SELECT MAX(day) FROM community_work_days", [], |r| r.get(0))
+            .unwrap();
+        db.execute(
+            "INSERT INTO community_work_days (community, subject, day) VALUES (?1, ?2, ?3)",
+            rusqlite::params![community, lee["identity"].as_str().unwrap(), day],
+        )
+        .unwrap();
+    }
+    let unlogged = marks::judge(&files, Options::default()).unwrap();
+    let mark = unlogged.mark("credited_work_verified").unwrap();
+    assert_eq!(mark.verdict, Verdict::Missed);
+    assert_eq!(mark.failed, 1, "{:?}", mark.examples);
+    assert!(
+        mark.examples[0].contains("its log never credited it"),
+        "{:?}",
+        mark.examples
+    );
+    assert_eq!(count(&unlogged, "credit_tables_read"), 1);
+
     // The copies run, and what only they have is judged.
     let off = dir.join("founders-off");
     world::run_copy(&world, 1, Change::FoundersOff, 1, &off)
@@ -379,6 +466,43 @@ async fn a_small_world() {
     );
     assert_integrity(&judged, &[]);
     seen.extend(missed_or_met(&judged));
+    // The copy took over what the world's owners took back, deleted and
+    // resigned before its day, and counts none of those replies as one
+    // no node holds. Its nodes that are off time out, and those pulls
+    // aren't the machine's.
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(world.join("meta.json")).unwrap()).unwrap();
+    let copy_began = meta["t0_ms"].as_i64().unwrap() + 86_400_000;
+    let before = |what: &str| {
+        lines(&world.join("harness.jsonl"))
+            .iter()
+            .filter_map(|did| did.get(what))
+            .filter(|did| did["at_ms"].as_i64().unwrap() < copy_began)
+            .count() as u64
+    };
+    let took_back = before("took_back");
+    assert!(took_back > 0, "the world's first day took a reply back");
+    assert_eq!(
+        n("before_copy_did"),
+        took_back + before("deleted_post") + before("resigned")
+    );
+    assert_eq!(n("replies_held_by_none_at_end"), 0);
+    assert!(n("held_share_most_in_1000") <= 1000);
+    assert!(n("pulls_timed_out_of_nodes_off") > 0);
+    assert!(n("pulls_timed_out_of_nodes_off") <= n("pulls_timed_out"));
+    // Without what it took over, as a copy was until 2026-12-29: a reply
+    // taken back before its day reads as one no node holds, where no
+    // node kept its record for an answer under it.
+    let _ = std::fs::remove_dir_all(&files);
+    copy_files(&off, &files);
+    std::fs::remove_file(files.join("before.jsonl")).unwrap();
+    let unknowing = marks::judge(&files, Options::default()).unwrap();
+    let none = count(&unknowing, "replies_held_by_none_at_end");
+    assert!(
+        (1..=took_back).contains(&none),
+        "{none} replies read as held by no node, of {took_back} taken back before"
+    );
+    assert_eq!(count(&unknowing, "before_copy_did"), 0);
 
     let little = dir.join("little-room");
     world::run_copy(&world, 1, Change::LittleRoom, 1, &little)
@@ -540,6 +664,98 @@ fn plant_copies_gone(dir: &Path, why: &str) {
         rows.push(row);
         true
     });
+}
+
+/// A delete of a reply that a node stored as it came, a day or more
+/// before the end, and that held the reply by then: its log says instead
+/// that it passed the delete by, holding no such reply, and with `kept`
+/// that it kept a tombstone from the signed delete then.
+fn plant_tombstone(dir: &Path, kept: bool) {
+    let records = lines(&dir.join("records.jsonl"));
+    let deletes: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "delete")
+        .filter(|r| {
+            records
+                .iter()
+                .any(|of| of["id"] == r["names"] && of["kind"] == "reply")
+        })
+        .collect();
+    for node in nodes(dir) {
+        let file = format!(
+            "nodes/{}/events.jsonl",
+            node["name"].as_str().unwrap().to_lowercase()
+        );
+        if !dir.join(&file).exists() {
+            continue;
+        }
+        let events = lines(&dir.join(&file));
+        let end = events.last().unwrap()["event"]["Stopped"]["at_ms"]
+            .as_i64()
+            .unwrap();
+        let stored = |id: &Value| {
+            events.iter().position(|e| {
+                let came = &e["event"]["Came"];
+                came["id"] == *id && came["came_as"].get("Stored").is_some()
+            })
+        };
+        let found = deletes.iter().find_map(|delete| {
+            let made = delete["published_ms"].as_i64().unwrap();
+            let at = stored(&delete["id"])?;
+            let reply = stored(&delete["names"])?;
+            let held = events[reply]["event"]["Came"]["at_ms"].as_i64().unwrap() <= made;
+            (held && made + 25 * 3_600_000 < end).then_some((at, *delete))
+        });
+        let Some((at, delete)) = found else {
+            continue;
+        };
+        change_lines(dir, &file, |events| {
+            let came = events[at]["event"]["Came"].clone();
+            events[at]["event"] = if kept {
+                json!({ "Entombed": {
+                    "community": came["community"], "peer": came["peer"],
+                    "delete": delete["id"], "of": delete["names"], "at_ms": came["at_ms"],
+                }})
+            } else {
+                json!({ "PassedBy": {
+                    "community": came["community"], "peer": came["peer"],
+                    "why": "unheld", "ids": [delete["id"]], "at_ms": came["at_ms"],
+                }})
+            };
+            true
+        });
+        return;
+    }
+    panic!("no node stored a delete of a reply it held, a day before the end");
+}
+
+/// The first day a subscriber's node credited from an endpoint, in its
+/// log: `field` of that line becomes the visitor's `with` (its media
+/// endpoint, or its identity).
+fn plant_credit(dir: &Path, field: &str, with: &str) {
+    let all = nodes(dir);
+    let visitor = all.iter().find(|n| n["role"] == "visitor").unwrap();
+    for node in all.iter().filter(|n| n["role"] != "visitor") {
+        let file = format!(
+            "nodes/{}/events.jsonl",
+            node["name"].as_str().unwrap().to_lowercase()
+        );
+        let credits = |e: &Value| {
+            e["event"]["Credited"]["endpoint"]
+                .as_str()
+                .is_some_and(|endpoint| !endpoint.is_empty())
+        };
+        if !dir.join(&file).exists() || !lines(&dir.join(&file)).iter().any(credits) {
+            continue;
+        }
+        change_lines(dir, &file, |events| {
+            let e = events.iter_mut().find(|e| credits(e)).unwrap();
+            e["event"]["Credited"][field] = visitor[with].clone();
+            true
+        });
+        return;
+    }
+    panic!("no subscriber's node credited a day from an endpoint");
 }
 
 /// The posts with a file, by what the harness wrote: each one's author
@@ -851,6 +1067,26 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             Box::new(|dir| plant_gone(dir, "newcomers")),
         ),
         (
+            // The node had let the reply go; it holds the tombstone and
+            // not the reply, and the delete has reached it.
+            "a delete that reached a node as a tombstone, the reply let go there before",
+            &[
+                "+delivery_delete_hour",
+                "+delivery_delete_day",
+                "?credited_work_verified",
+            ],
+            Box::new(|dir| plant_tombstone(dir, true)),
+        ),
+        (
+            "a delete a node passed by and kept no tombstone from",
+            &[
+                "delivery_delete_hour",
+                "delivery_delete_day",
+                "?credited_work_verified",
+            ],
+            Box::new(|dir| plant_tombstone(dir, false)),
+        ),
+        (
             "copies of files let go for a newcomer's reply past the newcomers' tenth",
             &["files_not_let_go_for_newcomers"],
             Box::new(|dir| plant_copies_gone(dir, "newcomers_past")),
@@ -918,7 +1154,7 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
         ),
         (
             "a post's file that reached one node seven hours late",
-            &["delivery_file"],
+            &["delivery_file", "?credited_work_verified"],
             Box::new(|dir| {
                 let posts = file_posts(dir);
                 // A founding member who wrote none of them: her node was
@@ -1061,7 +1297,7 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
         ),
         (
             "a reply in words with no basis",
-            &["words_need_standing"],
+            &["words_need_standing", "?credited_work_verified"],
             Box::new(|dir| {
                 let wrote: Vec<Value> = lines(&dir.join("harness.jsonl"))
                     .into_iter()
@@ -1098,13 +1334,17 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             // A retry that waits on is a reply that waits: what became
             // of it is still owed, and nothing says.
             "a reply a round looked at again and left waiting, to the run's end",
-            &["offered_is_taken", "delivery_member_reply"],
+            &[
+                "offered_is_taken",
+                "delivery_member_reply",
+                "?credited_work_verified",
+            ],
             Box::new(move |dir| retried(dir, json!("Waiting"), None)),
         ),
         (
             // No mark misses: the round's line says what became of it.
             "a reply that waited and a round stored",
-            &[],
+            &["?credited_work_verified"],
             Box::new(move |dir| retried(dir, json!({ "Stored": { "woke": 0 } }), None)),
         ),
         (
@@ -1113,14 +1353,18 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             // by then to say why. It reached Bob's node inside the hour
             // all the same, so the delivery mark is met.
             "a reply that waited and a round stored only after its 20 minutes and two rounds",
-            &["offered_is_taken"],
+            &["offered_is_taken", "?credited_work_verified"],
             Box::new(move |dir| {
                 retried(dir, json!({ "Stored": { "woke": 0 } }), Some(27 * 60_000))
             }),
         ),
         (
             "a reply asked for that never came",
-            &["offered_is_taken", "delivery_member_reply"],
+            &[
+                "offered_is_taken",
+                "delivery_member_reply",
+                "?credited_work_verified",
+            ],
             Box::new(|dir| {
                 let records = lines(&dir.join("records.jsonl"));
                 let founding: Vec<Value> = nodes(dir)
@@ -1151,7 +1395,7 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
         ),
         (
             "a reply that reached one node two hours late",
-            &["delivery_member_reply"],
+            &["delivery_member_reply", "?credited_work_verified"],
             Box::new(|dir| {
                 let founding: Vec<Value> = nodes(dir)
                     .into_iter()
@@ -1176,6 +1420,16 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
                     })
                 })
             }),
+        ),
+        (
+            "a day credited from an endpoint the node asked nothing of",
+            &["credited_work_verified"],
+            Box::new(|dir| plant_credit(dir, "endpoint", "media")),
+        ),
+        (
+            "a day credited to an identity no assignment named",
+            &["credited_work_verified"],
+            Box::new(|dir| plant_credit(dir, "subject", "identity")),
         ),
         (
             "a visitor's node with rows in community tables",

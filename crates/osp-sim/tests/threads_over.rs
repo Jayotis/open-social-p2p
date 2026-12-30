@@ -110,6 +110,15 @@ async fn talk_laid_over_the_growth_world_is_written_and_judged() {
     );
     assert_eq!(n(&judged, "did_noted"), 0);
     no_integrity_miss(&judged);
+    // Credited work is followed to its evidence here too, and the tables
+    // are read from the homes stage 4.6's world keeps a folder up.
+    assert!(n(&judged, "credits_judged") > 0);
+    assert_eq!(
+        n(&judged, "credit_tables_read"),
+        SUBSCRIBERS as u64 + 1,
+        "every node's table of credited days"
+    );
+    assert_eq!(n(&judged, "credit_table_unlogged"), 0);
     let (talk_signed, talk_posts) = (
         n(&judged, "did_signed"),
         posts_written(&with.join("threads")),

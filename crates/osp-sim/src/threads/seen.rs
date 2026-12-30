@@ -20,9 +20,10 @@
 //! of it, changed since its last line: the judge carries a thread
 //! forward from the last line it has.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
+use iroh::EndpointId;
 use osp_node::Node;
 use osp_proto::{
     ObjectId, Payload,
@@ -591,13 +592,20 @@ pub struct PulledSum {
     /// runs from before 2026-12-28.
     #[serde(default)]
     pub timed_out: u64,
+    /// Of those that timed out, the pulls of a node the harness had
+    /// switched off or taken out as the round ran: they say nothing of
+    /// the machine. Not in runs from before 2026-12-29.
+    #[serde(default)]
+    pub timed_out_off: u64,
     pub path_pages: u64,
     pub false_hints: u64,
     pub tombstones: u64,
 }
 
 impl PulledSum {
-    pub fn add(&mut self, p: &osp_node::community::Pulled) {
+    /// `off` is the media endpoints of the nodes the harness had off
+    /// while the round ran.
+    pub fn add(&mut self, p: &osp_node::community::Pulled, off: &HashSet<EndpointId>) {
         self.listed += p.listed as u64;
         self.fetched += p.fetched as u64;
         self.stored += p.stored as u64;
@@ -605,6 +613,7 @@ impl PulledSum {
         self.pulls += p.pulls as u64;
         self.failed += p.failed as u64;
         self.timed_out += p.timed_out as u64;
+        self.timed_out_off += p.timed_out_of.iter().filter(|e| off.contains(*e)).count() as u64;
         self.path_pages += p.path_pages as u64;
         self.false_hints += p.false_hints as u64;
         self.tombstones += p.tombstones as u64;

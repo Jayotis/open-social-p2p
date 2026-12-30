@@ -46,6 +46,7 @@
 //! - `marks`: the marks and measures, read from a run's files.
 
 pub mod compare;
+pub mod credited;
 pub mod hostile;
 pub mod marks;
 pub mod seen;
@@ -208,6 +209,10 @@ pub struct Settings {
     pub hostile: Option<hostile::Hostile>,
 }
 
+/// A node's room for the community in world C with less room
+/// ([`Settings::world_c_little_room`]), MiB.
+pub const WORLD_C_LITTLE_ROOM_MB: u64 = 64;
+
 impl Settings {
     /// World A: Philosophy and Film for 45 days.
     pub fn world_a(dir: PathBuf, seed: u64) -> Settings {
@@ -259,6 +264,25 @@ impl Settings {
             keep_days: Vec::new(),
             hostile: hostile.then(hostile::Hostile::planned),
             ..Settings::world_a_for(dir, seed, days)
+        }
+    }
+
+    /// World C with less room, and its control: the same 20 nodes, talk
+    /// and flood, each node with [`WORLD_C_LITTLE_ROOM_MB`] for the
+    /// community where the plan's world has 400. The newcomers' tenth of
+    /// discussion's half is then 3.2 MiB, about 3,500 of the flood's
+    /// reactions, where the crowd's day lists 10,000; and the files and
+    /// records a node of the first world C held pass 64 MiB on its
+    /// fifth day (61.6 MiB at the fourth's end and 74.6 at the fifth's,
+    /// 61.3 of them files), so the room is full when the last flood
+    /// comes. The control's pass it the same day (65.0 MiB, then 76.2).
+    /// For the two marks on what gives way to a newcomer's
+    /// reply past the tenth, which the plan's world never reached
+    /// (`docs/testing/p12-threads.md`, "Proposed for the formal round").
+    pub fn world_c_little_room(dir: PathBuf, seed: u64, hostile: bool) -> Settings {
+        Settings {
+            quota_mb: WORLD_C_LITTLE_ROOM_MB,
+            ..Settings::world_c(dir, seed, hostile)
         }
     }
 

@@ -76,6 +76,11 @@ enum Command {
         /// the plan's.
         #[arg(long, default_value_t = 1)]
         scale: usize,
+        /// Each node with 64 MiB for the community where the plan has
+        /// 400, so the flood passes the newcomers' tenth and the room
+        /// fills while it comes. With `--control`, its control.
+        #[arg(long)]
+        little_room: bool,
     },
     /// A world beside its control: each mark's verdict in both and each
     /// day's figures over the subscribers' nodes. Printed, and written
@@ -180,9 +185,14 @@ async fn main() -> Result<()> {
             dir,
             control,
             scale,
+            little_room,
         } => {
             empty(&dir)?;
-            let mut s = Settings::world_c(dir, seed, !control);
+            let mut s = if little_room {
+                Settings::world_c_little_room(dir, seed, !control)
+            } else {
+                Settings::world_c(dir, seed, !control)
+            };
             if let Some(h) = &mut s.hostile {
                 h.scale = scale.max(1);
             }
