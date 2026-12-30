@@ -573,7 +573,8 @@ mod tests {
     /// unsubscription, after which nothing is noted.
     #[test]
     fn whatever_starts_a_list_over_ends_its_reading() {
-        let over: [(&str, fn(&Jos)); 4] = [
+        type StartsOver = fn(&Jos);
+        let over: [(&str, StartsOver); 4] = [
             ("a new epoch", |jo| {
                 jo.db.discussion_list_restarted(&jo.t.w.c, &jo.kim).unwrap();
             }),
@@ -682,7 +683,10 @@ mod tests {
     /// same order, a page of them or all. On rows made at random: replies
     /// and deletes of two communities, their places not in the order of
     /// their dates, with deletes dated before what they delete and listed
-    /// before it.
+    /// before it. In short lists, in longer ones, and in ones as a real
+    /// list is, whose dates go up along it and whose deletes are near what
+    /// they delete: so that where to begin is found by the dates, from the
+    /// list's start, and by each only when it looks further.
     #[test]
     fn a_dated_list_begins_further_on_and_gives_the_same_records() {
         let (jo, first) = serving();
@@ -691,34 +695,42 @@ mod tests {
         let whole = discussion_ids_sql();
         let mut draw = Draw(6305);
         let (mut listed, mut further) = (0, 0);
-        for _ in 0..60 {
+        let mut ways = [0; 4];
+        for round in 0..60 {
+            // How many records, and by how much each is dated later than
+            // the one before it, give or take 100.
+            let (records, later) = [(40, 0), (400, 0), (1_200, 1)][round % 3];
             jo.db
                 .conn()
-                .execute(
-                    "DELETE FROM community_records WHERE scope = 'discussion'",
-                    [],
+                .execute_batch(
+                    "BEGIN;
+                     DELETE FROM community_records WHERE scope = 'discussion';
+                     DELETE FROM community_live WHERE scope = 'discussion';",
                 )
-                .unwrap();
-            jo.db
-                .conn()
-                .execute("DELETE FROM community_live WHERE scope = 'discussion'", [])
                 .unwrap();
             let id_of =
                 |seq: i64| ObjectId::from_bytes(*blake3::hash(&seq.to_le_bytes()).as_bytes());
             // Every fourth record is the other community's, and a delete
             // is of a record of its own: the store takes no other.
-            for n in 0..40 {
-                let at = at(3) + draw.below(100) as i64;
+            for n in 0..records {
+                let at = at(3) + n * later + draw.below(100) as i64;
+                let fours = records / 4;
+                let four = 4 * match later {
+                    0 => draw.below(fours as u64) as i64,
+                    _ => (n / 4 + draw.below(20) as i64 - 10).clamp(0, fours - 1),
+                };
                 let (community, target) = match n % 4 {
-                    3 => (elsewhere, 3 + 4 * draw.below(10) as i64),
-                    _ => (c, 4 * draw.below(10) as i64 + draw.below(3) as i64),
+                    3 => (elsewhere, four + 3),
+                    _ => (c, four + draw.below(3) as i64),
                 };
                 let target = draw.one_in(3).then(|| id_of(first + target));
                 let live = target.is_none() && !draw.one_in(6);
                 talk_at(&jo, &community, first + n, at, target, live);
             }
+            jo.db.conn().execute_batch("COMMIT").unwrap();
             for _ in 0..12 {
-                let since = at(3) + draw.below(110) as i64 - 5;
+                let dates = (records * later + 110) as u64;
+                let since = at(3) + draw.below(dates) as i64 - 5;
                 let limit = [1000, 3][draw.below(2) as usize];
                 let rows = all_rows(
                     &jo.db.conn(),
@@ -743,10 +755,33 @@ mod tests {
                 listed += got.len();
                 let from = discussion_from(&jo.db.conn(), &c.to_string(), since).unwrap();
                 further += usize::from(from >= first && !got.is_empty());
+                // The way it was found: among the first 100 by the dates or
+                // from the start, or by one of them when it looked further.
+                let dated: i64 = jo
+                    .db
+                    .conn()
+                    .query_row(
+                        "SELECT COUNT(*) FROM community_records
+                         WHERE community = ?1 AND published_ms > ?2",
+                        params![c.to_string(), since],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let way = if dated < 100 {
+                    0
+                } else if from + 1 < first + 100 {
+                    1
+                } else if dated < 400 {
+                    2
+                } else {
+                    3
+                };
+                ways[way] += 1;
             }
         }
         assert!(listed > 1000, "{listed} records were listed in all");
         assert!(further > 100, "{further} lists began further on");
+        assert!(ways.iter().all(|&n| n > 10), "{ways:?}");
     }
 
     /// What a list asked for from its start costs the peer that gives it,
@@ -843,6 +878,13 @@ mod tests {
         jo.read_again(Some((5, 5)), 1_700);
         assert_eq!(jo.short(), Some(2_000));
         jo.read_again(None, 0);
+        assert_eq!(jo.short(), Some(2_000));
+        // A thread reopened in the middle of a reading starts it over, and
+        // what it had refused by then is offered and refused again.
+        jo.reopened(&another(&jo.t, &jo.db, "Onions"), at(2), at(3));
+        jo.read_again(Some((4, 4)), 1_500);
+        jo.reopened(&another(&jo.t, &jo.db, "Garlic"), at(2), at(3));
+        jo.read_again(None, 1_500);
         assert_eq!(jo.short(), Some(2_000));
     }
 
