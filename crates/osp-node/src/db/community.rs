@@ -267,19 +267,7 @@ impl Db {
             for ready in self.take_ready(&id)? {
                 let waiting = ready.obj.id();
                 let result = self.check_ready(&ready, now, &verify);
-                self.standing_log().push(|| {
-                    let (community, kind) = crate::standing_events::claims(&ready.obj);
-                    crate::standing_events::StandingEvent::Woke {
-                        id: waiting,
-                        community,
-                        kind,
-                        author: ready.obj.signer(),
-                        from: ready.from,
-                        arrived_ms: ready.arrived_ms,
-                        came_as: crate::standing_events::came_as(result.as_ref().map(|(r, _)| r)),
-                        at_ms: now,
-                    }
-                });
+                self.log_taken_up(&ready, &result, now, TakenUp::Woken);
                 match result.map(|(r, _)| r) {
                     Ok(Received::Stored { .. }) => {
                         woke += 1;
@@ -310,6 +298,50 @@ impl Db {
             talk: freed.talk,
             copies: freed.copies,
         })
+    }
+
+    /// Logs what became of a record taken out of the pending table and
+    /// put through the checking path again: stored, not held with its
+    /// reason, or waiting again. With the record that waits out its 20
+    /// minutes (`WaitedOut`) and the one let go while it waited (the rows
+    /// of what left), these are the ways out of the table: a log that
+    /// says a record waits says what became of it.
+    fn log_taken_up(
+        &self,
+        ready: &Ready,
+        result: &Result<(Received, Freed)>,
+        now: i64,
+        how: TakenUp,
+    ) {
+        use crate::standing_events::{StandingEvent, came_as, claims};
+        self.standing_log().push(|| {
+            let (community, kind) = claims(&ready.obj);
+            let (id, author) = (ready.obj.id(), ready.obj.signer());
+            let (from, arrived_ms) = (ready.from, ready.arrived_ms);
+            let came_as = came_as(result.as_ref().map(|(r, _)| r));
+            match how {
+                TakenUp::Woken => StandingEvent::Woke {
+                    id,
+                    community,
+                    kind,
+                    author,
+                    from,
+                    arrived_ms,
+                    came_as,
+                    at_ms: now,
+                },
+                TakenUp::Retried => StandingEvent::Retried {
+                    id,
+                    community,
+                    kind,
+                    author,
+                    from,
+                    arrived_ms,
+                    came_as,
+                    at_ms: now,
+                },
+            }
+        });
     }
 
     /// A record let through from the pending table, through the checking
@@ -360,7 +392,9 @@ impl Db {
         let Some(ready) = self.take_unproved(id)? else {
             return Ok(false);
         };
-        match self.check_ready(&ready, now, verify) {
+        let result = self.check_ready(&ready, now, verify);
+        self.log_taken_up(&ready, &result, now, TakenUp::Retried);
+        match result {
             Ok((Received::Stored { .. }, _)) => Ok(true),
             Ok(_) => Ok(false),
             Err(e) => {
@@ -402,7 +436,9 @@ impl Db {
         while let Some(id) = stored.pop_front() {
             for ready in self.take_ready(&id)? {
                 let waiting = ready.obj.id();
-                match self.check_ready(&ready, now, &verify) {
+                let result = self.check_ready(&ready, now, &verify);
+                self.log_taken_up(&ready, &result, now, TakenUp::Woken);
+                match result {
                     Ok((Received::Stored { .. }, _)) => {
                         taken += 1;
                         stored.push_back(waiting);
@@ -470,9 +506,11 @@ impl Db {
         };
         let mut stored = VecDeque::new();
         let mut taken = 0;
-        let mut look = |this: &Self, ready: Ready, stored: &mut VecDeque<ObjectId>| {
+        let mut look = |this: &Self, ready: Ready, how, stored: &mut VecDeque<ObjectId>| {
             let waiting = ready.obj.id();
-            match this.check_ready(&ready, now, &verify) {
+            let result = this.check_ready(&ready, now, &verify);
+            this.log_taken_up(&ready, &result, now, how);
+            match result {
                 Ok((Received::Stored { .. }, _)) => {
                     taken += 1;
                     stored.push_back(waiting);
@@ -482,11 +520,11 @@ impl Db {
             }
         };
         for r in ready {
-            look(self, r, &mut stored);
+            look(self, r, TakenUp::Retried, &mut stored);
         }
         while let Some(id) = stored.pop_front() {
             for r in self.take_ready(&id)? {
-                look(self, r, &mut stored);
+                look(self, r, TakenUp::Woken, &mut stored);
             }
         }
         Ok(taken)
@@ -1874,6 +1912,15 @@ fn deletable(kind: &str) -> bool {
     !UNDELETABLE.contains(&kind)
 }
 
+/// How a record came out of the pending table to be checked again.
+#[derive(Clone, Copy)]
+enum TakenUp {
+    /// A record it waited for was stored.
+    Woken,
+    /// A round looked at it again, with nothing new come for it.
+    Retried,
+}
+
 /// A record let through from the pending table.
 struct Ready {
     obj: SignedObject,
@@ -2688,8 +2735,12 @@ pub(super) fn add_media(
 ) -> Result<()> {
     for m in record.media() {
         tx.execute(
-            "INSERT OR IGNORE INTO community_media (record, community, blob, size)
-             VALUES (?1, ?2, ?3, ?4)",
+            // With its record's date, read from the record: a file's row
+            // without one is an error, not a row left out.
+            "INSERT INTO community_media (record, community, blob, size, published_ms)
+             VALUES (?1, ?2, ?3, ?4,
+                     (SELECT published_ms FROM community_records WHERE id = ?1))
+             ON CONFLICT (record, blob) DO NOTHING",
             params![
                 id.to_string(),
                 community.to_string(),
@@ -2785,6 +2836,23 @@ pub(super) fn live_rows_astray(conn: &Connection) -> rusqlite::Result<i64> {
          LEFT JOIN community_records r ON r.id = l.id
          WHERE r.id IS NULL OR r.community <> l.community
             OR r.published_ms <> l.published_ms",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// How many files' rows don't carry their record's date, or have no
+/// record. None ever should: a file's row takes its date from its record
+/// as it is written (`add_media`), and a record's date never changes. The
+/// queries for new posts' files start from that date
+/// (`community_distribution::NEW_FILES`), so a test build checks it as
+/// each database closes.
+#[cfg(debug_assertions)]
+pub(super) fn files_astray(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM community_media m
+         LEFT JOIN community_records r ON r.id = m.record
+         WHERE r.id IS NULL OR r.published_ms <> m.published_ms",
         [],
         |r| r.get(0),
     )
@@ -2924,7 +2992,10 @@ impl Db {
                 "community, actor, kind, name, published_ms",
             ),
             ("community_members", "community, member"),
-            ("community_media", "record, community, blob, size"),
+            (
+                "community_media",
+                "record, community, blob, size, published_ms",
+            ),
             (
                 "community_live",
                 "id, community, kind, scope, actor, published_ms, seq",
