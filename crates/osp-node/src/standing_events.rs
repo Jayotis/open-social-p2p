@@ -268,7 +268,8 @@ pub enum StandingEvent {
     /// from when it first came. Or a reply that came in the page being
     /// read and found no room, looked at again once what it lacked has
     /// come or since another needs it above itself (6.0d, amended
-    /// 2026-12-30): sent once.
+    /// 2026-12-30): sent once. Or a reply that waited since an earlier
+    /// pull and was refused with the path above it.
     Retried {
         id: ObjectId,
         community: Option<CommunityId>,

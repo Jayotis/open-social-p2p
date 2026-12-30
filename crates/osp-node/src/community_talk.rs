@@ -42,7 +42,7 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
-    community::{Pull, Pulled, Received, Sent, Unsettled, Work, as_listed, under},
+    community::{Pull, Pulled, Received, Sent, Unsettled, as_listed, under},
     community_room_again::FullOf,
     db::{
         community_line::{Above, LineCame, LineFor, StandsOn},
@@ -355,7 +355,7 @@ impl Pull<'_> {
                 let stands = self.in_hand_stands_on(sent)?;
                 let came = self.store_line(id, line_for(stands), &[id], pulled, left)?;
                 if let LineCame::Refused(_, why) = came {
-                    self.refused(&id, why, pulled, left);
+                    self.refused(&id, why, pulled, left)?;
                 }
             }
         }
@@ -511,7 +511,7 @@ impl Pull<'_> {
                     return Ok(());
                 }
                 LineCame::Refused(which, why) => {
-                    self.refused(&which, why, pulled, left);
+                    self.refused(&which, why, pulled, left)?;
                     which
                 }
             },
@@ -866,8 +866,7 @@ impl Pull<'_> {
 
     /// Counts and logs `came`, of a line that's stored.
     fn line_stored(&self, came: Vec<Sent>, pulled: &mut Pulled) -> Result<()> {
-        let mut work = Work::default();
-        for sent in &came {
+        for sent in came {
             let itself = (&sent.obj, sent.beside.as_ref());
             let delete = sent.delete.as_ref().map(|delete| (delete, None));
             for (obj, beside) in [itself].into_iter().chain(delete) {
@@ -878,28 +877,30 @@ impl Pull<'_> {
                     true => Received::Stored { woke: 0 },
                     false => Received::NotHeld { why: NOT_OF_IT },
                 };
-                self.log_sent(sent, obj, &Ok(became));
+                self.log_sent(&sent, obj, &Ok(became));
                 if !held {
                     pulled.passed_by += 1;
                     continue;
                 }
                 pulled.stored += 1;
-                self.carried(obj, beside, &sent.answer, &mut work)?;
+                self.carried(obj, beside, &sent.answer)?;
                 self.core.author_heard(obj)?;
             }
         }
-        self.credit(work)
+        self.core.credit_answers()
     }
 
     /// The reply `id`, of a line that isn't stored, was refused for the
-    /// reason `why`: nothing more is done for it by itself.
+    /// reason `why`: nothing more is done for it by itself. If it's bad,
+    /// nothing of the answer it came in counts, that of an earlier pull if
+    /// it waited here since.
     fn refused(
         &self,
         id: &ObjectId,
         why: Result<Received>,
         pulled: &mut Pulled,
         left: &mut Unsettled,
-    ) {
+    ) -> Result<()> {
         pulled.passed_by += usize::from(matches!(why, Ok(Received::NotHeld { .. })));
         debug!(
             id = %id.fmt_short(),
@@ -914,7 +915,10 @@ impl Pull<'_> {
             self.log_sent(&held.sent, &held.sent.obj, &why);
             held.sent.again = true;
             held.open = false;
+        } else if let Err(why) = &why {
+            self.core.db.refused_while_waiting(id, why, now_ms())?;
         }
+        Ok(())
     }
 
     /// Takes the replies of `path` that are in hand each by itself, as the
@@ -948,13 +952,15 @@ impl Pull<'_> {
         let Some(held) = left.hand.replies.remove(id) else {
             return Ok(());
         };
-        let received = self.core.receive_community_unlogged(
-            &held.sent.obj,
-            held.sent.beside.as_ref(),
-            Some(self.peer),
-            crate::db::community_budget::Needed::No,
-            false,
-        );
+        let received = self.core.db.look_for(&held.sent.answer, *id, || {
+            self.core.receive_community_unlogged(
+                &held.sent.obj,
+                held.sent.beside.as_ref(),
+                Some(self.peer),
+                crate::db::community_budget::Needed::No,
+                false,
+            )
+        });
         self.log_sent(&held.sent, &held.sent.obj, &received);
         match received {
             Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,

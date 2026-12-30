@@ -2552,6 +2552,8 @@ pub struct Db {
     /// What was last worked out of who holds the most of each
     /// community's newcomers' talk. Locked after `conn`, never before it.
     levels: Mutex<HashMap<osp_proto::community::CommunityId, community_level::KnownLevel>>,
+    /// The peers' answers of which a record is still to be checked.
+    answers: crate::community_answers::Answers,
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
@@ -2637,6 +2639,7 @@ impl Db {
             events: Default::default(),
             fixture_posters: Default::default(),
             levels: Default::default(),
+            answers: Default::default(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
             #[cfg(feature = "sim")]
@@ -2674,6 +2677,11 @@ impl Db {
     /// The standing event log (`SimSettings::record_standing_events`).
     pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
         &self.events
+    }
+
+    /// The peers' answers of which a record is still to be checked.
+    pub(crate) fn answers(&self) -> &crate::community_answers::Answers {
+        &self.answers
     }
 
     /// Sets `SimSettings::fixture_posters`, once, as the node starts.

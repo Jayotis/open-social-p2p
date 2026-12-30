@@ -295,11 +295,12 @@ impl Db {
         verify: &impl Fn(&SignedObject) -> Result<Payload>,
     ) -> Result<usize> {
         let mut woke = 0;
+        let _looking = self.answers().looking();
         while let Some(id) = stored.pop_front() {
             for ready in self.take_ready(&id)? {
                 let waiting = ready.obj.id();
                 let result = self.check_ready(&ready, now, verify);
-                self.log_taken_up(&ready, &result, now, TakenUp::Woken);
+                self.taken_up(&ready, &result, now, TakenUp::Woken);
                 match result.map(|(r, _)| r) {
                     Ok(Received::Stored { .. }) => {
                         woke += 1;
@@ -317,13 +318,16 @@ impl Db {
         Ok(woke)
     }
 
-    /// Logs what became of a record taken out of the pending table and
-    /// put through the checking path again: stored, not held with its
-    /// reason, or waiting again. With the record that waits out its 20
-    /// minutes (`WaitedOut`) and the one let go while it waited (the rows
-    /// of what left), these are the ways out of the table: a log that
-    /// says a record waits says what became of it.
-    pub(super) fn log_taken_up(
+    /// Notes what became of a record taken out of the pending table and
+    /// put through the checking path again. If it was refused, nothing of
+    /// the answer it came in counts (ADR 0048, 5.1b).
+    ///
+    /// Logged: stored, not held with its reason, or waiting again. With
+    /// the record that waits out its 20 minutes (`WaitedOut`) and the one
+    /// let go while it waited (the rows of what left), these are the ways
+    /// out of the table: a log that says a record waits says what became
+    /// of it.
+    pub(super) fn taken_up(
         &self,
         ready: &Ready,
         result: &Result<(Received, Freed)>,
@@ -331,6 +335,9 @@ impl Db {
         how: TakenUp,
     ) {
         use crate::standing_events::{StandingEvent, came_as, claims};
+        if result.is_err() {
+            self.answers().refused(&ready.obj.id());
+        }
         self.standing_log().push(|| {
             let (community, kind) = claims(&ready.obj);
             let (id, author) = (ready.obj.id(), ready.obj.signer());
@@ -359,6 +366,29 @@ impl Db {
                 },
             }
         });
+    }
+
+    /// The reply `id`, which waits in the pending table, was refused for
+    /// the reason `why` as its line was to be stored (`community_line`),
+    /// and all of that was undone. Noted as for one taken up; its caller
+    /// lets it go.
+    pub(crate) fn refused_while_waiting(
+        &self,
+        id: &ObjectId,
+        why: &anyhow::Error,
+        now: i64,
+    ) -> Result<()> {
+        let ready = {
+            let conn = self.conn();
+            // Read as one that's taken out. Dropped, `tx` leaves it there.
+            let tx = conn.unchecked_transaction()?;
+            take_pending(&tx, &id.to_string())?
+        };
+        if let Some(ready) = ready {
+            let refused = Err(anyhow!("{why:#}"));
+            self.taken_up(&ready, &refused, now, TakenUp::Retried);
+        }
+        Ok(())
     }
 
     /// A record let through from the pending table, through the checking
@@ -406,11 +436,12 @@ impl Db {
         now: i64,
         verify: &impl Fn(&SignedObject) -> Result<Payload>,
     ) -> Result<bool> {
+        let _looking = self.answers().looking();
         let Some(ready) = self.take_unproved(id)? else {
             return Ok(false);
         };
         let result = self.check_ready(&ready, now, verify);
-        self.log_taken_up(&ready, &result, now, TakenUp::Retried);
+        self.taken_up(&ready, &result, now, TakenUp::Retried);
         match result {
             Ok((Received::Stored { .. }, _)) => Ok(true),
             Ok(_) => Ok(false),
@@ -468,6 +499,7 @@ impl Db {
         now: i64,
         verify: impl Fn(&SignedObject) -> Result<Payload>,
     ) -> Result<usize> {
+        let _looking = self.answers().looking();
         let ready = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
@@ -505,7 +537,7 @@ impl Db {
         for r in ready {
             let waiting = r.obj.id();
             let result = self.check_ready(&r, now, &verify);
-            self.log_taken_up(&r, &result, now, TakenUp::Retried);
+            self.taken_up(&r, &result, now, TakenUp::Retried);
             match result {
                 Ok((Received::Stored { .. }, _)) => stored.push_back(waiting),
                 Ok(other) => debug!(id = %waiting.fmt_short(), ?other, "a waiting reply waits on"),

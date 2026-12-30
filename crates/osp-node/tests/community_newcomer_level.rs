@@ -25,7 +25,7 @@ use std::{
 };
 
 use discussion::{DAY, MINUTE, delete, media, now, rows, sign, start, write};
-use flood::{Drop, Flood, Hints, Mallory, forged};
+use flood::{Drop, Flood, Hints, Mallory, Stranger, forged};
 use iroh::{EndpointId, protocol::Router};
 use osp_node::{
     Node,
@@ -35,8 +35,9 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, ObjectId, PublicKey, SecretKey, SignedObject,
     closing::ThreadClosure,
-    community::{ThreadId, thread_id},
-    rpc::ClientRequest,
+    community::{CommunityDelete, ThreadId, thread_id},
+    placement::PlacementWithdrawal,
+    rpc::{ClientRequest, ClientResponse},
     standing::{IssuerBasis, MembershipVoucher, POLICY},
 };
 use replies::*;
@@ -118,7 +119,12 @@ impl Garden {
 
     /// Gail and Hal vouch for `subject` at `at`.
     fn vouchers_for(&self, subject: &PublicKey, at: i64) -> [SignedObject; 2] {
-        [&self.gail, &self.hal].map(|by| {
+        self.vouchers_by([&self.gail, &self.hal], subject, at)
+    }
+
+    /// Two who say they're founding members vouch for `subject` at `at`.
+    fn vouchers_by(&self, by: [&SecretKey; 2], subject: &PublicKey, at: i64) -> [SignedObject; 2] {
+        by.map(|by| {
             let voucher = MembershipVoucher {
                 subject: *subject,
                 renews: None,
@@ -1399,6 +1405,459 @@ async fn a_members_reply_that_came_in_a_path_with_a_bad_one_is_no_work() {
         assert_eq!(held, [true, !lies, !lies, true]);
         let hers = HashSet::from([garden.gail.public()]);
         assert_eq!(noted, if lies { HashSet::new() } else { hers });
+    }
+}
+
+/// What a node's log says of what `peer` sent it, since it was last read.
+#[derive(Debug, Default)]
+struct Told {
+    /// Each record as it came: the request it answers, and what became of
+    /// it then.
+    came: HashMap<ObjectId, (Option<u64>, CameAs)>,
+    /// What became of those looked at again, the last time.
+    then: HashMap<ObjectId, CameAs>,
+    /// The work noted as that peer's: whose record each was.
+    noted: Vec<PublicKey>,
+}
+
+fn told(node: &Node, peer: EndpointId) -> Told {
+    let mut told = Told::default();
+    for line in node.take_standing_events() {
+        match line.event {
+            StandingEvent::Came {
+                request,
+                id,
+                came_as,
+                peer: from,
+                ..
+            } if from == peer => _ = told.came.insert(id, (request, came_as)),
+            StandingEvent::Woke {
+                id, came_as, from, ..
+            }
+            | StandingEvent::Retried {
+                id, came_as, from, ..
+            } if from == Some(peer) => _ = told.then.insert(id, came_as),
+            StandingEvent::WorkNoted {
+                endpoint, authors, ..
+            } if endpoint == peer => told.noted.extend(authors),
+            _ => {}
+        }
+    }
+    told
+}
+
+/// Whether `node` counts `peer` among those it worked with in `community`.
+fn worked_with(node: &Node, community: &CommunityId, peer: EndpointId) -> bool {
+    let known = node.community_worked_with(community).unwrap();
+    known.contains(&peer)
+}
+
+/// Gardeners as planted, where Jo's node holds a crowd's talk and
+/// something that Gail, a member, said before it. `free`: with room to
+/// spare. Otherwise nothing is free. And Gail, with the declaration of
+/// hers that's there.
+async fn garden_that_heard_gail(dir: &Path, seed: u64, free: bool) -> (Garden, Stranger) {
+    let garden = Garden::planted(dir, seed).await;
+    let (community, thread) = (garden.community, garden.thread());
+    let mut talk = crowd(&garden, 30);
+    // From now on: she's a founding member since the community began.
+    let gail = talk.person(garden.gail.clone(), community, now());
+    let (basis, at) = (Some(IssuerBasis::Founding), now());
+    let first = talk.says(&gail, community, thread, None, basis, "Morning", at);
+    let (_router, peer) = garden.mallory(talk).await;
+    garden.has_room_for(if free { 500 } else { 100 }).await;
+    let jo = &garden.jo;
+    jo.pull_community_from(&community, peer.id()).await.unwrap();
+    assert!(jo.community_stored(&first).unwrap());
+    assert_eq!(lacks(jo, &peer.flood).is_empty(), free);
+    jo.take_standing_events();
+    (garden, gail)
+}
+
+/// What a reply lacks when it comes, and what's wrong with a bad one once
+/// that's here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lacking {
+    /// The declaration it names. A bad one names somebody else's.
+    Evidence,
+    /// The reply it's under. A bad one is dated before that.
+    Parent,
+}
+
+/// What Mallory's peer has for a garden that heard Gail: a reaction of
+/// Olga's, something Gail says, and a second reaction of Olga's, which
+/// comes in one answer with Gail's and lacks something. If it's `bad` that
+/// shows once what it lacks is here. Gives Gail's and Olga's second.
+fn one_answer(
+    garden: &Garden,
+    gail: &Stranger,
+    lacking: Lacking,
+    bad: bool,
+) -> (Flood, ObjectId, ObjectId) {
+    let (community, thread) = (garden.community, garden.thread());
+    let from = now();
+    let mut flood = Flood::default();
+    let [mut olga, nora] = [0; 2].map(|_| flood.stranger(community, from));
+    flood.reacts(&olga, community, thread, None, from + 1);
+    let founding = Some(IssuerBasis::Founding);
+    let hers = flood.says(gail, community, thread, None, founding, "Hello", from + 10);
+    let second = match lacking {
+        Lacking::Evidence => {
+            olga.declaration = match bad {
+                true => nora.declaration,
+                false => {
+                    flood
+                        .person(olga.key.clone(), community, from + 5)
+                        .declaration
+                }
+            };
+            flood.reacts(&olga, community, thread, None, from + 20)
+        }
+        Lacking::Parent => {
+            let at = if bad { from + 30 } else { from + 15 };
+            let noras = flood.reacts(&nora, community, thread, None, at);
+            flood.unlisted = 2..3;
+            flood.reacts(&olga, community, thread, Some(noras), from + 20)
+        }
+    };
+    (flood, hers, second)
+}
+
+/// An answer with any record refused is no work of the peer that sent it
+/// (ADR 0048, 5.1b), however late that record is refused.
+///
+/// What Gail says is stored as it comes. What came with it lacks the
+/// declaration it names, or the reply it's under, and is checked once that
+/// has been fetched. In every other garden it's bad, and refused then:
+/// Gail's is held all the same, and it's no work, for the days that make a
+/// voucher or for the partner record.
+async fn a_record_refused_once_what_it_lacked_is_here(seed: u64, free: bool) {
+    let cases =
+        [Lacking::Evidence, Lacking::Parent].map(|lacking| [(lacking, false), (lacking, true)]);
+    for (n, (lacking, bad)) in cases.into_iter().flatten().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (garden, gail) = garden_that_heard_gail(dir.path(), seed + n as u64, free).await;
+        let (community, jo) = (garden.community, &garden.jo);
+        let (flood, hers, olgas) = one_answer(&garden, &gail, lacking, bad);
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+
+        let case = format!("{lacking:?}, bad: {bad}, room to wait in: {free}");
+        let told = told(jo, mallory.id());
+        let (with, came_as) = &told.came[&hers];
+        assert_eq!(*came_as, CameAs::Stored { woke: 0 }, "{case}");
+        let (request, came_as) = &told.came[&olgas];
+        assert_eq!(request, with, "in one answer: {case}");
+        let first = if free {
+            CameAs::Waiting
+        } else {
+            CameAs::InHand
+        };
+        assert_eq!(*came_as, first, "{case}");
+        let then = &told.then[&olgas];
+        assert_eq!(matches!(then, CameAs::Refused(_)), bad, "{case}: {then:?}");
+        assert!(jo.community_stored(&hers).unwrap(), "{case}");
+        assert_eq!(jo.community_stored(&olgas).unwrap(), !bad, "{case}");
+        let work = if bad {
+            vec![]
+        } else {
+            vec![garden.gail.public()]
+        };
+        assert_eq!(told.noted, work, "{case}");
+        let partner = worked_with(jo, &community, mallory.id());
+        assert_eq!(partner, !bad, "{case}");
+    }
+}
+
+/// With nothing free the one that lacks something is in hand meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_no_work_once_a_reply_of_it_in_hand_is_refused() {
+    a_record_refused_once_what_it_lacked_is_here(940, false).await;
+}
+
+/// With room to spare it waits in the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_no_work_once_a_reply_of_it_that_waited_is_refused() {
+    a_record_refused_once_what_it_lacked_is_here(945, true).await;
+}
+
+/// The same where that takes longer than the pull. Mallory's peer ends the
+/// connection when it's asked for the path above Olga's reply, which waits.
+/// Until it's decided, what Gail said is nobody's work yet. The next pull
+/// brings the path. If Olga's is good, Gail's is noted then; if it's
+/// refused, it never is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_no_work_until_a_later_pull_decides_a_reply_of_it_that_waits() {
+    for bad in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = 950 + u64::from(bad);
+        let (garden, gail) = garden_that_heard_gail(dir.path(), seed, true).await;
+        let (community, jo) = (garden.community, &garden.jo);
+        let (flood, hers, olgas) = one_answer(&garden, &gail, Lacking::Parent, bad);
+        let (_router, mallory) = garden.mallory(flood).await;
+        mallory.ends_on("path");
+        let first = jo.pull_community_from(&community, mallory.id()).await;
+        assert!(first.is_err(), "bad: {bad}");
+        let before = told(jo, mallory.id());
+        assert_eq!(before.came[&hers].0, before.came[&olgas].0, "in one answer");
+        assert_eq!(before.came[&olgas].1, CameAs::Waiting);
+        assert!(jo.community_stored(&hers).unwrap());
+        assert_eq!(rows(jo, "community_pending"), 1);
+        assert!(before.noted.is_empty(), "bad: {bad}, before it's decided");
+        assert!(!worked_with(jo, &community, mallory.id()), "bad: {bad}");
+
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        let after = told(jo, mallory.id());
+        assert_eq!(rows(jo, "community_pending"), 0);
+        assert_eq!(jo.community_stored(&olgas).unwrap(), !bad);
+        let then = after.then.get(&olgas);
+        assert_eq!(
+            matches!(then, Some(CameAs::Refused(_))),
+            bad,
+            "the log says what became of it: {then:?}"
+        );
+        let work = if bad {
+            vec![]
+        } else {
+            vec![garden.gail.public()]
+        };
+        assert_eq!(after.noted, work, "bad: {bad}");
+        assert_eq!(worked_with(jo, &community, mallory.id()), !bad);
+    }
+}
+
+/// And where a round decides it. Zoe names the vouchers that made her a
+/// member, which are here and not walked yet, so what she says waits. In
+/// the second garden Nora and Olga signed them, who are no members. The
+/// round walks them, and Zoe's is stored or refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_no_work_until_a_round_decides_a_reply_of_it_that_waits() {
+    for bad in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = 952 + u64::from(bad);
+        let (garden, gail) = garden_that_heard_gail(dir.path(), seed, true).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        let from = now();
+        let mut flood = Flood::default();
+        let [zoe, nora, olga] = [0; 3].map(|_| flood.stranger(community, from));
+        flood.reacts(&zoe, community, thread, None, from + 1);
+        let founding = Some(IssuerBasis::Founding);
+        let hers = flood.says(&gail, community, thread, None, founding, "Hello", from + 10);
+        let vouchers = match bad {
+            false => garden.vouchers_for(&zoe.key.public(), from),
+            true => garden.vouchers_by([&nora.key, &olga.key], &zoe.key.public(), from),
+        };
+        let vouchers = vouchers.map(|voucher| {
+            write(jo, &voucher);
+            voucher.id()
+        });
+        let basis = Some(IssuerBasis::Vouchers {
+            vouchers: vouchers.into(),
+        });
+        let zoes = flood.says(&zoe, community, thread, None, basis, "Mine too", from + 20);
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        let before = told(jo, mallory.id());
+        assert_eq!(before.came[&hers].0, before.came[&zoes].0, "in one answer");
+        assert_eq!(before.came[&zoes].1, CameAs::Waiting);
+        assert!(jo.community_stored(&hers).unwrap());
+        assert!(before.noted.is_empty(), "bad: {bad}, before it's decided");
+        assert!(!worked_with(jo, &community, mallory.id()), "bad: {bad}");
+
+        jo.pull_communities().await.unwrap();
+        let after = told(jo, mallory.id());
+        assert_eq!(jo.community_stored(&zoes).unwrap(), !bad);
+        let then = &after.then[&zoes];
+        assert_eq!(matches!(then, CameAs::Refused(_)), bad, "{then:?}");
+        let work = if bad {
+            vec![]
+        } else {
+            vec![garden.gail.public()]
+        };
+        assert_eq!(after.noted, work, "bad: {bad}");
+        assert_eq!(worked_with(jo, &community, mallory.id()), !bad);
+    }
+}
+
+/// And where a round decides what it's under. Nothing is free, so Olga's
+/// reply is in hand first, and then waits in the store with what's above
+/// it: something Zoe says, whose vouchers aren't walked yet. Once they are,
+/// Zoe's is stored. Olga's is with it, or is refused, being dated before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_no_work_until_a_round_decides_what_a_reply_of_it_is_under() {
+    for bad in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = 956 + u64::from(bad);
+        let (garden, gail) = garden_that_heard_gail(dir.path(), seed, false).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        let from = now();
+        let mut flood = Flood::default();
+        let [zoe, olga] = [0; 2].map(|_| flood.stranger(community, from));
+        flood.reacts(&olga, community, thread, None, from + 1);
+        let founding = Some(IssuerBasis::Founding);
+        let hers = flood.says(&gail, community, thread, None, founding, "Hello", from + 10);
+        let vouchers = garden.vouchers_for(&zoe.key.public(), from).map(|voucher| {
+            write(jo, &voucher);
+            voucher.id()
+        });
+        let basis = Some(IssuerBasis::Vouchers {
+            vouchers: vouchers.into(),
+        });
+        let at = if bad { from + 30 } else { from + 15 };
+        let zoes = flood.says(&zoe, community, thread, None, basis, "Mine too", at);
+        flood.unlisted = 2..3;
+        let olgas = flood.reacts(&olga, community, thread, Some(zoes), from + 20);
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        let before = told(jo, mallory.id());
+        assert_eq!(before.came[&hers].0, before.came[&olgas].0, "in one answer");
+        assert_eq!(before.came[&olgas].1, CameAs::InHand);
+        assert_eq!(before.then[&olgas], CameAs::Waiting);
+        assert!(jo.community_stored(&hers).unwrap());
+        assert_eq!(rows(jo, "community_pending"), 2);
+        assert!(before.noted.is_empty(), "bad: {bad}, before it's decided");
+
+        jo.pull_communities().await.unwrap();
+        let after = told(jo, mallory.id());
+        assert!(jo.community_stored(&zoes).unwrap());
+        assert_eq!(jo.community_stored(&olgas).unwrap(), !bad);
+        let then = &after.then[&olgas];
+        assert_eq!(matches!(then, CameAs::Refused(_)), bad, "{then:?}");
+        let work = if bad {
+            vec![]
+        } else {
+            vec![garden.gail.public()]
+        };
+        assert_eq!(after.noted, work, "bad: {bad}");
+        assert_eq!(worked_with(jo, &community, mallory.id()), !bad);
+    }
+}
+
+/// The delete that comes beside what Gail said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WithIt {
+    /// Hers, of it.
+    Gails,
+    /// Olga's, of it.
+    Olgas,
+    /// The same. The list names it too, so it comes by itself first.
+    OlgasTwice,
+    /// Gail's, of something else she said.
+    OfAnother,
+}
+
+/// And of what comes beside a record. Mallory's peer sends what Gail said
+/// with a delete, which a node looks at first. Gail is a member, so her own
+/// is stored at once, and both are that peer's work. Olga's waits for what
+/// it names, and is refused once that's here. One of something else is
+/// refused as it comes. What Gail said is stored each time, and beside a
+/// bad delete it's no work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_with_somebody_elses_delete_beside_it_is_no_work() {
+    use WithIt::*;
+    for (n, which) in [Gails, Olgas, OlgasTwice, OfAnother]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (garden, gail) = garden_that_heard_gail(dir.path(), 960 + n as u64, true).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        let from = now();
+        let mut flood = Flood::default();
+        let olga = flood.stranger(community, from);
+        let founding = Some(IssuerBasis::Founding);
+        let hers = flood.says(&gail, community, thread, None, founding, "Hello", from + 10);
+        let (by, of) = match which {
+            Gails => (&gail, hers),
+            Olgas | OlgasTwice => (&olga, hers),
+            OfAnother => (&gail, garden.tomatoes),
+        };
+        let body = CommunityBody::Delete(CommunityDelete::own(of));
+        let deleted = sign(&by.key, Some(community), body, from + 20);
+        flood.deletes.insert(hers, deleted.clone());
+        if which == OlgasTwice {
+            flood.lists(&deleted, from + 20);
+        }
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        let told = told(jo, mallory.id());
+        let (request, came_as) = &told.came[&deleted.id()];
+        assert_eq!(*request, told.came[&hers].0, "in one answer: {which:?}");
+        let then = told.then.get(&deleted.id());
+        let refused = |became: &CameAs| matches!(became, CameAs::Refused(_));
+        match which {
+            Gails => assert_eq!(*came_as, CameAs::Stored { woke: 0 }),
+            Olgas => assert!(*came_as == CameAs::Waiting && refused(then.unwrap())),
+            OlgasTwice => assert!(*came_as == CameAs::Had && refused(then.unwrap())),
+            OfAnother => assert!(refused(came_as)),
+        }
+        let good = which == Gails;
+        assert!(jo.community_stored(&hers).unwrap(), "{which:?}");
+        assert_eq!(jo.community_stored(&deleted.id()).unwrap(), good);
+        let work = if good {
+            vec![garden.gail.public()]
+        } else {
+            vec![]
+        };
+        assert_eq!(told.noted, work, "{which:?}");
+        assert_eq!(worked_with(jo, &community, mallory.id()), good, "{which:?}");
+    }
+}
+
+/// The same of a placement. Faye's node is new, and Mallory's peer gives it
+/// all that Alice's node has: Alice's placement and the receipts for it,
+/// in one answer. In the second garden a withdrawal of the placement comes
+/// beside it, which Gail signed. It waits for the placement, is refused
+/// once that's stored, and none of the answer is work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_with_somebody_elses_withdrawal_beside_it_is_no_work() {
+    for bad in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let garden = Garden::planted(dir.path(), 958 + u64::from(bad)).await;
+        let (community, post) = (garden.community, garden.tomatoes);
+        let asked = ClientRequest::CommunityPlacements { community, post };
+        let placed = match garden.alice.handle(asked).await {
+            ClientResponse::Placements { placements, .. } => placements[0].placement,
+            other => panic!("{other:?}"),
+        };
+        let mut flood = Flood::default();
+        let body = CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement: placed });
+        let withdrawal = sign(&garden.gail, Some(community), body, now());
+        if bad {
+            flood.withdrawals.insert(placed, withdrawal.clone());
+        }
+        let (_router, mallory) = garden.mallory(flood).await;
+        let faye = start(dir.path(), &garden.net, "Faye").await;
+        faye.subscribe_community(&community, Some(mallory.id()))
+            .await
+            .unwrap();
+        faye.take_standing_events();
+        faye.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+        let told = told(&faye, mallory.id());
+        assert!(faye.community_stored(&placed).unwrap());
+        assert!(!faye.community_stored(&withdrawal.id()).unwrap());
+        let came = told.came.get(&withdrawal.id());
+        assert_eq!(came.is_some(), bad);
+        if let Some((request, came_as)) = came {
+            assert_eq!(*request, told.came[&placed].0);
+            assert_eq!(*came_as, CameAs::Waiting);
+            let then = &told.then[&withdrawal.id()];
+            assert!(matches!(then, CameAs::Refused(_)), "{then:?}");
+        }
+        let alices = told.noted.contains(&garden.alice.identity());
+        assert_eq!(alices, !bad, "{:?}", told.noted);
     }
 }
 

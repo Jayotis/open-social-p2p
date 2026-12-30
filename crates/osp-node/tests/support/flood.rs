@@ -28,7 +28,7 @@ use iroh::{
 };
 use osp_node::simnet::{self, Link, SimNet};
 use osp_proto::{
-    CommunityBody, CommunityId, ObjectId, PublicKey, SecretKey, SignedObject,
+    CommunityBody, CommunityId, ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{
         Beside, COMMUNITY_ALPN, CommunityRequest, CommunityResponse, HeldRecord,
         IntroductionOutcome, MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, MAX_THREAD_PAGE, Participation,
@@ -74,6 +74,11 @@ pub struct Flood {
     pub unlisted: std::ops::Range<usize>,
     /// The identity that signs 1,000 by itself.
     pub one: Option<PublicKey>,
+    /// The delete it sends beside a reply, by the reply's ID.
+    pub deletes: HashMap<ObjectId, SignedObject>,
+    /// The withdrawal it puts beside a placement that the node behind it
+    /// sends, by the placement's ID.
+    pub withdrawals: HashMap<ObjectId, SignedObject>,
 }
 
 /// An identity nobody has heard of, with its declaration.
@@ -162,9 +167,28 @@ impl Flood {
         id
     }
 
+    /// The list names `delete`, a delete of a reply dated `at`, as well.
+    pub fn lists(&mut self, delete: &SignedObject, at: i64) {
+        self.place.insert(delete.id(), self.all.len());
+        self.all.push(Drop {
+            reply: delete.clone(),
+            text: ReplyText::new([0; SALT_BYTES], ""),
+            parent: None,
+            published_ms: at,
+        });
+    }
+
     /// What a node counts a held reply as: its record and its text.
     pub fn bytes(drop: &Drop) -> u64 {
         (serde_json::to_string(&drop.reply).unwrap().len() + drop.text.bytes()) as u64
+    }
+}
+
+/// The record that `obj` deletes, if it's a delete.
+fn deletes(obj: &SignedObject) -> Option<ObjectId> {
+    match obj.stored_payload() {
+        Ok(Payload::Community(record)) => record.deletes(),
+        _ => None,
     }
 }
 
@@ -285,6 +309,7 @@ impl Mallory {
     fn entry(&self, n: usize) -> HeldRecord {
         let drop = &self.flood.all[n];
         let id = drop.reply.id();
+        let deletes = deletes(&drop.reply);
         let hints = self.says.lock().unwrap().get(&id).copied();
         let hints = hints.unwrap_or(Hints {
             author: Some(drop.reply.signer()),
@@ -293,10 +318,10 @@ impl Mallory {
         HeldRecord {
             seq: n as u64 + 1,
             id,
-            kind: "reply".into(),
+            kind: if deletes.is_some() { "delete" } else { "reply" }.into(),
             author: hints.author,
             published_ms: hints.published_ms,
-            target: None,
+            target: deletes,
         }
     }
 
@@ -362,7 +387,8 @@ impl Mallory {
             let found = match (flood.place.get(id), flood.declarations.get(id)) {
                 (Some(n), _) => {
                     let drop = &flood.all[*n];
-                    Some((&drop.reply, Some(&drop.text)))
+                    let text = deletes(&drop.reply).is_none().then_some(&drop.text);
+                    Some((&drop.reply, text))
                 }
                 (None, Some(declared)) => Some((declared, None)),
                 (None, None) => None,
@@ -380,7 +406,7 @@ impl Mallory {
                 bytes += text.bytes();
                 beside.push(Beside {
                     record: *id,
-                    delete: None,
+                    delete: flood.deletes.get(id).cloned(),
                     post: None,
                     text: Some(text.clone()),
                     withdrawal: None,
@@ -394,9 +420,14 @@ impl Mallory {
             };
             if let CommunityResponse::Records {
                 records: theirs,
-                beside: with,
+                beside: mut with,
             } = self.pass_on(&req).await
             {
+                for b in &mut with {
+                    if let Some(withdrawal) = flood.withdrawals.get(&b.record) {
+                        b.withdrawal = Some(withdrawal.clone());
+                    }
+                }
                 records.extend(theirs);
                 beside.extend(with);
             }

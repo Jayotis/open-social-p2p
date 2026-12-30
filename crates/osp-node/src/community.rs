@@ -17,10 +17,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -69,6 +66,7 @@ use tracing::{debug, info};
 
 use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
+    community_answers::{Carried, GetAnswer},
     community_budget::{ROOM_RESUME_EVERY_MS, room_returned},
     community_copies::{known_holder, rank_sources},
     community_diag::{
@@ -84,7 +82,6 @@ use crate::{
         community_reopened::Before,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
-        partners::Way,
     },
     introductions::{Answer, Due},
     node::{Core, Node},
@@ -1170,6 +1167,9 @@ impl Core {
             }
             timer.lap(PhaseKind::Standing);
         }
+        // What waited was looked at again, and more of what peers sent is
+        // decided.
+        self.credit_what_was_decided()?;
         // Work waiting for its day's worker: its endpoints asked, on new
         // connections, at most hourly each (ADR 0048 §5.1). And this node's
         // own day workers, fixed before their day starts.
@@ -2936,6 +2936,7 @@ impl Core {
         let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
+        self.credit_what_was_decided()?;
         // A pause stopped it (§4.1). What came in before is kept and
         // credited, and nothing more is made of the pull: the peer isn't
         // noted as having served or failed, the node refused to go on, and
@@ -3140,24 +3141,6 @@ pub(crate) struct Unsettled {
     pub hand: Hand,
 }
 
-/// One answer with records, as each record of it that came knows it. Once
-/// one of them is refused, nothing of the answer is counted any more as
-/// work of the peer that sent it (ADR 0048, 5.1b): what's stored of it only
-/// later, having been in hand, neither.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct GetAnswer(Arc<AtomicBool>);
-
-impl GetAnswer {
-    /// One of what came in it was refused.
-    pub fn had_a_bad_record(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    fn counts(&self) -> bool {
-        !self.0.load(Ordering::Relaxed)
-    }
-}
-
 /// A record as a peer sent it.
 pub(crate) struct Sent {
     /// The request it answers, in the event log.
@@ -3173,12 +3156,6 @@ pub(crate) struct Sent {
     /// Its author's withdrawal of it, a placement.
     pub withdrawal: Option<SignedObject>,
 }
-
-/// What serving this node some records was worth: of each that's stored
-/// and whose carrying is work, its bytes, who wrote it, and the answer it
-/// came in.
-#[derive(Debug, Default)]
-pub(crate) struct Work(Vec<(u64, iroh::PublicKey, GetAnswer)>);
 
 /// One community being pulled from one peer, over one connection.
 pub(crate) struct Pull<'a> {
@@ -3932,7 +3909,7 @@ impl Pull<'_> {
         let CommunityResponse::Records { records, beside } = self.ask(&req).await? else {
             bail!("it answered `get` with something else");
         };
-        let answer = GetAnswer::default();
+        let answer = GetAnswer::new(*self.community, self.peer);
         let mut came: HashMap<ObjectId, Sent> = HashMap::new();
         for obj in records {
             if !asked.contains(&obj.id()) {
@@ -4020,7 +3997,7 @@ impl Pull<'_> {
             true => Needed::Context,
             false => Needed::No,
         };
-        let mut work = Work::default();
+        let db = &self.core.db;
         for sent in came {
             let obj = &sent.obj;
             let id = obj.id();
@@ -4039,16 +4016,17 @@ impl Pull<'_> {
                     Ok(Payload::Community(record)) if record.deletes() == Some(id)
                 );
                 let taken = match its_own {
-                    true => self
-                        .core
-                        .receive_community_as(delete, Some(self.peer), sent.request),
-                    false => Err(anyhow!("beside a record came what isn't its delete")),
+                    true => db.look_for(&sent.answer, delete.id(), || {
+                        self.core
+                            .receive_community_as(delete, Some(self.peer), sent.request)
+                    }),
+                    false => self.not_its_own(&sent, delete, "delete"),
                 };
                 pulled.fetched += 1;
                 match taken {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
-                        self.carried(delete, None, &sent.answer, &mut work)?;
+                        self.carried(delete, None, &sent.answer)?;
                     }
                     // It has no room to wait for its reply, which is only
                     // held with it.
@@ -4059,10 +4037,7 @@ impl Pull<'_> {
                         continue;
                     }
                     Ok(_) => {}
-                    Err(e) => {
-                        sent.answer.had_a_bad_record();
-                        debug!("a delete beside a record was refused: {e:#}")
-                    }
+                    Err(e) => debug!("a delete beside a record was refused: {e:#}"),
                 }
             }
             // Its author's withdrawal, beside a placement: taken
@@ -4076,31 +4051,25 @@ impl Pull<'_> {
                             if w.placement == id)
                 );
                 let taken = match its_own {
-                    true => {
+                    true => db.look_for(&sent.answer, withdrawal.id(), || {
                         self.core
                             .receive_community_as(withdrawal, Some(self.peer), sent.request)
-                    }
-                    false => Err(anyhow!("beside a record came what isn't its withdrawal")),
+                    }),
+                    false => self.not_its_own(&sent, withdrawal, "withdrawal"),
                 };
                 pulled.fetched += 1;
                 match taken {
                     Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,
                     Ok(_) => {}
-                    Err(e) => {
-                        sent.answer.had_a_bad_record();
-                        debug!("a withdrawal beside a placement was refused: {e:#}")
-                    }
+                    Err(e) => debug!("a withdrawal beside a placement was refused: {e:#}"),
                 }
             }
             let began = Instant::now();
             let beside = sent.beside.as_ref();
-            let received = self.core.receive_community_unlogged(
-                obj,
-                beside,
-                Some(self.peer),
-                needed,
-                !context,
-            );
+            let received = db.look_for(&sent.answer, id, || {
+                self.core
+                    .receive_community_unlogged(obj, beside, Some(self.peer), needed, !context)
+            });
             self.log_sent(&sent, obj, &received);
             self.core
                 .community_diag
@@ -4108,7 +4077,7 @@ impl Pull<'_> {
             match received {
                 Ok(Received::Stored { woke }) => {
                     pulled.stored += 1 + woke;
-                    self.carried(obj, beside, &sent.answer, &mut work)?;
+                    self.carried(obj, beside, &sent.answer)?;
                 }
                 Ok(Received::Had | Received::Unneeded) => {}
                 // Past its author's day, or dated ahead: passed in
@@ -4140,13 +4109,19 @@ impl Pull<'_> {
                         left.hand.keep_declaration(sent);
                     }
                 }
-                Err(e) => {
-                    sent.answer.had_a_bad_record();
-                    debug!("a community record from a peer was refused: {e:#}")
-                }
+                Err(e) => debug!("a community record from a peer was refused: {e:#}"),
             }
         }
-        self.credit(work)
+        self.core.credit_answers()
+    }
+
+    /// What came beside the record `sent` as its `what` isn't that: `other`
+    /// is refused, and nothing of the answer counts.
+    fn not_its_own(&self, sent: &Sent, other: &SignedObject, what: &str) -> Result<Received> {
+        sent.answer.had_a_bad_record();
+        let bad = Err(anyhow!("beside a record came what isn't its {what}"));
+        self.core.log_came(sent.request, self.peer, other, &bad);
+        bad
     }
 
     /// The record `sent` isn't what this peer's list said of it: bad data
@@ -4166,50 +4141,25 @@ impl Pull<'_> {
     /// The stored record `obj`, with what came `beside` it in `answer`, is
     /// work for whoever served it, unless it's a record no recognized
     /// member's standing is behind (ADR 0049, 6.0i): a newcomer's reply or
-    /// its delete, a declaration.
+    /// its delete, a declaration. It's credited once nothing of its answer
+    /// is left to be checked ([`Core::credit_answers`]).
     pub(crate) fn carried(
         &self,
         obj: &SignedObject,
         beside: Option<&Came>,
         answer: &GetAnswer,
-        work: &mut Work,
     ) -> Result<()> {
         if self.core.db.community_work_to_carry(&obj.id())? {
             let mut bytes = serde_json::to_vec(obj)?.len() as u64;
             if let Some(beside) = beside {
                 bytes += beside.bytes()?;
             }
-            work.0.push((bytes, obj.signer(), answer.clone()));
-        }
-        Ok(())
-    }
-
-    /// Records this node lacked that passed the checking path are work
-    /// for the partner record (ADR 0047 §4.2), as their size; an answer
-    /// with any that failed counts for nothing.
-    pub(crate) fn credit(&self, work: Work) -> Result<()> {
-        let mut bytes = 0;
-        let mut authors = BTreeSet::new();
-        for (size, author, _) in work.0.into_iter().filter(|(.., answer)| answer.counts()) {
-            bytes += size;
-            authors.insert(author);
-        }
-        if bytes == 0 {
-            return Ok(());
-        }
-        self.core.db.credit_partner(
-            self.community,
-            &self.peer,
-            &self.peer,
-            Way::ServedMe,
-            bytes,
-            now_ms(),
-        )?;
-        // And work for vouching (ADR 0048 §5.1): one item for
-        // each author, so one not by the day's worker credits it.
-        for author in authors {
-            self.core
-                .note_work(self.community, self.peer, BTreeSet::from([author]))?;
+            let carried = Carried {
+                bytes,
+                author: obj.signer(),
+                at_ms: now_ms(),
+            };
+            self.core.db.answers().carried(answer, carried);
         }
         Ok(())
     }

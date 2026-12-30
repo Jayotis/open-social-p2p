@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use anyhow::{Context, Result, anyhow};
 use iroh::EndpointId;
 use osp_proto::{
-    ObjectId, Payload, SignedObject,
+    CommunityBody, ObjectId, Payload, SignedObject,
     community::CommunityId,
     reply::{ReplyFacts, Shown},
 };
@@ -177,7 +177,9 @@ fn waits_here(conn: &Connection, id: &ObjectId) -> Result<Option<(SignedObject, 
     .transpose()
 }
 
-/// The delete by `r`'s author that waits here for it.
+/// The delete by `r`'s author that waits here for it. Not one that carries
+/// a proof, as only the delete of a placement does: that one is refused by
+/// itself once `r` is here, and `r` isn't for its sake.
 fn delete_here(conn: &Connection, r: &ReplyFacts) -> Result<Option<SignedObject>> {
     let waiting: Vec<String> = conn
         .prepare_cached(
@@ -188,7 +190,11 @@ fn delete_here(conn: &Connection, r: &ReplyFacts) -> Result<Option<SignedObject>
         .collect::<rusqlite::Result<_>>()?;
     for signed in waiting {
         let record = community_replies::parsed(&signed)?;
-        if record.deletes() == Some(r.id) && record.actor == r.author {
+        let of_it = matches!(
+            &record.body,
+            CommunityBody::Delete(d) if d.object == r.id && d.proof.is_none()
+        );
+        if of_it && record.actor == r.author {
             return Ok(Some(
                 serde_json::from_str(&signed).context("corrupt pending record")?,
             ));
@@ -757,7 +763,7 @@ impl Db {
         for ready in line.iter().filter_map(|link| link.waited.as_ref()) {
             woke += 1;
             let taken = Ok((Received::Stored { woke: 0 }, Freed::default()));
-            self.log_taken_up(ready, &taken, now, TakenUp::Woken);
+            self.taken_up(ready, &taken, now, TakenUp::Woken);
         }
         #[cfg(feature = "sim")]
         for obj in &stored {
@@ -780,7 +786,11 @@ impl Db {
 
 #[cfg(test)]
 pub(in crate::db) mod tests {
-    use osp_proto::standing::{IssuerBasis, WALK_BATCH};
+    use osp_proto::{
+        community::CommunityDelete,
+        standing::{IssuerBasis, WALK_BATCH},
+        types::Delete,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -793,7 +803,8 @@ pub(in crate::db) mod tests {
         Said, Talk, declare, from_peer, hear, hear_with, key_of_peer, listening, say, take_back,
         talk,
     };
-    use crate::db::community_walk::tests::{key, voucher};
+    use crate::db::community_walk::tests::{key, sign_at, voucher};
+    use crate::standing_events::{CameAs, StandingEvent};
 
     thread_local! {
         /// Whether what newcomers hold, as a line follows it, is held
@@ -1416,6 +1427,41 @@ pub(in crate::db) mod tests {
                 assert_eq!(marks, 0);
             }
         }
+    }
+
+    /// Ned signed a delete of what he said that carries a proof, as only
+    /// the delete of a placement does. It waits for his reply. The reply
+    /// comes from another peer, with its text, and is stored: it isn't
+    /// refused for that delete's sake. The delete is, and the log says so of
+    /// it.
+    #[test]
+    fn a_delete_that_isnt_one_of_a_reply_doesnt_keep_the_reply_out() {
+        let f = Full::new();
+        let (ned, neds) = (key(50), &f.neds);
+        let of_a_post = Delete {
+            actor: ned.public(),
+            object: ObjectId::of(b"a post"),
+            published: osp_proto::rfc3339_from_ms(at(6) as u64),
+        };
+        let proof = SignedObject::sign(&ned, &Payload::Delete(of_a_post)).unwrap();
+        let body = CommunityBody::Delete(CommunityDelete {
+            object: neds.0.id(),
+            proof: Some(Box::new(proof)),
+        });
+        let bad = sign_at(&ned, Some(f.t.w.c), body, at(6));
+        let came = from_peer(&f.db, &bad, at(NOW)).unwrap();
+        assert!(matches!(came, Received::Waiting { .. }), "{came:?}");
+        f.db.standing_log().set(true);
+        let came = f.line_for(LineFor::Itself, neds, &[neds], &[], wide());
+        assert!(matches!(came, LineCame::Stored { woke: 0 }), "{came:?}");
+        assert!(f.holds(neds) && !held(&f.db, &bad));
+        assert!(!f.db.community_pending(&bad.id()).unwrap());
+        let said = f.db.standing_log().take();
+        let refused = said.iter().any(|line| {
+            matches!(&line.event, StandingEvent::Woke { id, came_as: CameAs::Refused(_), .. }
+                if *id == bad.id())
+        });
+        assert!(refused, "{said:?}");
     }
 
     /// What newcomers hold is known through a line, also where a reply of it
