@@ -2080,6 +2080,11 @@ const MIGRATIONS: &[&str] = &[
     // 0052): the views are dropped, so `Db::open` builds them again from
     // the records.
     community_distribution::NEW_FILES_STEP,
+    // What a node says of a thread it holds part of (ADR 0049, amended
+    // 2026-12-29): an entry for each reply let go for room, the reading
+    // rows made again with what a thread knows of its own missing parts,
+    // and the peers it was read from.
+    community_reading::MISSING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9612,11 +9617,11 @@ pub(crate) mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(SCHEMA).unwrap();
-            for sql in MIGRATIONS {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
-                .unwrap();
+            // With each migration's own step, as a node runs them: one
+            // of them makes the tag index, which two triggers name, and
+            // a later one renames a table, which SQLite refuses while a
+            // trigger names a table that isn't there.
+            run_migrations(&conn, MIGRATIONS, migration_step).unwrap();
             let actor = key.public().to_string();
             conn.execute(
                 "INSERT INTO objects (id, actor, kind, published_ms, received_ms, signed)
@@ -9803,6 +9808,7 @@ pub(crate) mod tests {
                      DROP TABLE community_reply_tombstones;
                      DROP TABLE community_closings;
                      DROP TABLE community_threads_read;
+                     DROP TABLE community_replies_gone;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",

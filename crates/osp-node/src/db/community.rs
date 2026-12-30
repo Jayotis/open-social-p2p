@@ -916,6 +916,7 @@ impl Db {
                     a.own,
                     older.as_deref(),
                     under.as_deref(),
+                    None,
                     now,
                 )?;
                 if made.is_none() {
@@ -2051,6 +2052,7 @@ impl Waiting<'_> {
                 a.own,
                 None,
                 under.as_deref(),
+                None,
                 self.arrived,
             )?;
             match made {

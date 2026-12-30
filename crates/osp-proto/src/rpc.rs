@@ -1039,6 +1039,13 @@ pub enum ClientResponse {
         /// Records the page named that this node doesn't hold: no room
         /// for them, or they didn't pass its checks.
         not_kept: u32,
+        /// Replies of the thread the look brought.
+        #[serde(default)]
+        replies: u32,
+        /// Of those, the ones this node knew were missing: "Found 9 of
+        /// the 12."
+        #[serde(default)]
+        recovered: u32,
         reading: ThreadReading,
     },
     Placements {
@@ -2441,9 +2448,12 @@ pub enum VisitedBasis {
     Unchecked,
 }
 
-/// What a node keeps of one thread's discussion (ADR 0049, 6.0h). It
-/// can't know of replies no peer listed to it, so nothing here says a
-/// thread is complete: only what the node holds, and since when.
+/// What a node keeps of one thread's discussion (ADR 0049, 6.0h, amended
+/// 2026-12-29). It can't know of replies no peer listed to it, so nothing
+/// here says a thread is complete, and nothing being said doesn't mean it
+/// is: only what the node holds, since when, and what it knows or can't
+/// know of the rest. None of it is a fault. It carries counts of replies
+/// and nothing of the nodes they were asked of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadReading {
     /// The node keeps replies dated after this, in Unix milliseconds:
@@ -2451,12 +2461,30 @@ pub struct ThreadReading {
     /// discussion from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<i64>,
-    /// "Earlier replies aren't kept on this node": the thread began at or
-    /// before that date, or the node let part of it go for room, and it
-    /// hasn't since fetched all that a peer listed of it. Opening the
-    /// thread fetches them. Not a fault.
+    /// Known missing: replies this node held, let go to make room and
+    /// doesn't hold again, that their authors haven't taken back. "12
+    /// replies that were kept here went to make room." One dated where
+    /// the thread is closed isn't counted while it's closed there.
     #[serde(default)]
-    pub part_unkept: bool,
+    pub missing: u32,
+    /// Uncertain earlier history: the thread began at or before
+    /// `since_ms`. "This thread began before 16 November. Earlier replies
+    /// may not be here." It stays while the node keeps replies since
+    /// that date, whatever was found.
+    #[serde(default)]
+    pub earlier: bool,
+    /// The earlier replies here because the owner looked for them:
+    /// "120 earlier replies found so far. There may be more."
+    #[serde(default)]
+    pub found: u32,
+    /// Uncertain: members' replies of this thread went to make room, and
+    /// the node no longer knows which. "Some replies that were kept here
+    /// went to make room, and may still be missing." It stays.
+    #[serde(default)]
+    pub members_uncertain: bool,
+    /// The same of newcomers' reactions and replies.
+    #[serde(default)]
+    pub newcomers_uncertain: bool,
     /// When the owner last opened it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_ms: Option<i64>,
@@ -2464,6 +2492,19 @@ pub struct ThreadReading {
     /// next page.
     #[serde(default)]
     pub more: bool,
+}
+
+impl ThreadReading {
+    /// Whether looking for more is offered: the node knows of replies
+    /// that are missing, or can't know whether some are. It stays offered
+    /// after a look that found everything the node knew of.
+    pub fn look_for_more(&self) -> bool {
+        self.missing > 0
+            || self.earlier
+            || self.members_uncertain
+            || self.newcomers_uncertain
+            || self.more
+    }
 }
 
 /// What a node keeps of a community's discussion (ADR 0049, 6.0h).

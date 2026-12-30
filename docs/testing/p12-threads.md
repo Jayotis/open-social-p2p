@@ -181,7 +181,8 @@ Each has the same five parts: what's established, what isn't, which tier it need
 ### Aim 5: a node that keeps part of a discussion says so
 
 **Established.**
-- Jo is told since when his node keeps replies and that a thread's earlier replies aren't kept, never "behind"; he opens a thread of 120 older replies in two pages (`community_thread_opened.rs`).
+- Jo is told since when his node keeps replies and that a thread's earlier replies may not be here, never "behind"; he opens a thread of 120 older replies in two pages, and the line stays and says 120 were found (`community_thread_opened.rs`).
+- A node counts the replies it let go itself as missing, whatever a peer's list held, and past a bound says only that replies of that part may be missing; a look asks a peer not yet read before one it has (ADR 0049, [amended 2026-12-29](../decisions/0049-community-threads-and-replies.md#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29); `community_thread_missing.rs`, store tests).
 - A list asked with a horizon names nothing older; the horizon moves forward under pressure and back when room is given (`community_discussion_sync.rs`, `community_reply_room.rs`, store tests).
 - Opened replies keep to their half; a founder's node that no longer fits says so (store tests).
 
@@ -199,7 +200,7 @@ Each has the same five parts: what's established, what isn't, which tier it need
 - Lost-nodes copy (from day 30, 3 days): a fifth of the nodes, chosen by the seed, unsubscribe at once and don't return.
 - Marked: no node marks a community out of date or behind for replies it let go or never fetched: zero.
 - Marked: Ken's node asks for no reply dated before its horizon, but as the context of a newer one or in a thread he opened: zero. It holds the last 30 days that fit its room within *24 hours*.
-- Marked: a page of an opened thread is at most 100 records and one request at most 60 seconds. Where some online node holds the older part, opening brings it; where none does, the node goes on saying that earlier replies aren't kept. No node says nothing after letting a reply of that thread go: zero.
+- Marked: a page of an opened thread is at most 100 records and one request at most 60 seconds. Where some online node holds the older part, opening brings it; where none does, the node goes on saying that earlier replies aren't kept. No node says nothing after letting a reply of that thread go: zero. *Judged as amended on 2026-12-29: each reply a node let go for room and doesn't hold again is counted as missing by that node, or its part of the thread is said to be uncertain; one its author had taken back is owed no word, where the world's records hold that delete.*
 - Reported: the two availabilities above, each day, in world A and in both copies; Ken's bytes and time to read in, at day 35; the horizon's date on each node in the little-room copy; replies no online node holds, counted and never called lost while their author's node has them.
 
 **Cost.** In world A and two of its copies.
