@@ -25,7 +25,7 @@ use std::{
 };
 
 use discussion::{DAY, MINUTE, delete, media, now, rows, sign, start, write};
-use flood::{Drop, Flood, Hints, Mallory};
+use flood::{Drop, Flood, Hints, Mallory, forged};
 use iroh::{EndpointId, protocol::Router};
 use osp_node::{
     Node,
@@ -33,7 +33,7 @@ use osp_node::{
     simnet::SimNet,
 };
 use osp_proto::{
-    CommunityBody, CommunityId, ObjectId, PublicKey, SecretKey,
+    CommunityBody, CommunityId, ObjectId, PublicKey, SecretKey, SignedObject,
     closing::ThreadClosure,
     community::{ThreadId, thread_id},
     rpc::ClientRequest,
@@ -116,10 +116,9 @@ impl Garden {
         (router, mallory)
     }
 
-    /// Gail and Hal vouch for `subject` at `at`, and Alice's node has it.
-    /// The basis a reply of theirs stands on from then on.
-    fn vouched_for(&self, subject: &PublicKey, at: i64) -> Option<IssuerBasis> {
-        let vouchers = [&self.gail, &self.hal].map(|by| {
+    /// Gail and Hal vouch for `subject` at `at`.
+    fn vouchers_for(&self, subject: &PublicKey, at: i64) -> [SignedObject; 2] {
+        [&self.gail, &self.hal].map(|by| {
             let voucher = MembershipVoucher {
                 subject: *subject,
                 renews: None,
@@ -127,7 +126,14 @@ impl Garden {
                 policy: POLICY,
             };
             let body = CommunityBody::MembershipVoucher(voucher);
-            let voucher = sign(by, Some(self.community), body, at);
+            sign(by, Some(self.community), body, at)
+        })
+    }
+
+    /// The same, and Alice's node has it. The basis a reply of theirs
+    /// stands on from then on.
+    fn vouched_for(&self, subject: &PublicKey, at: i64) -> Option<IssuerBasis> {
+        let vouchers = self.vouchers_for(subject, at).map(|voucher| {
             write(&self.alice, &voucher);
             voucher.id()
         });
@@ -1170,6 +1176,230 @@ async fn a_members_answer_under_a_newcomers_reply_that_went_is_held_with_it() {
     }
     assert_eq!(later, 0);
     assert!(here(&hers) && here(&answered));
+}
+
+/// What was wrong with a record that a peer sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bad {
+    /// The peer's list said what isn't so of it.
+    NotAsListed,
+    /// Nobody signed it.
+    Forged,
+}
+
+/// What a peer sends is work of its once it's stored, and an answer with
+/// a bad record in it is none (ADR 0048, 5.1b). That's so of a reply that
+/// was in hand first.
+///
+/// Gail, a member, answers a newcomer's reply that Jo's node lacks.
+/// Mallory's peer lists her answer and something of Olga's, which come
+/// together. Gail's is stored with what it's under, and noted as that
+/// peer's work. In the other two gardens Olga's is bad. Gail's is held all
+/// the same, and nothing is noted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_was_in_hand_is_work_unless_its_answer_had_a_bad_record() {
+    for (n, bad) in [None, Some(Bad::NotAsListed), Some(Bad::Forged)]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let garden = Garden::planted(dir.path(), 930 + n as u64).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        let crowd = crowd(&garden, 30);
+        let (_router, first) = garden.mallory(crowd.clone()).await;
+        garden.has_room_for(100).await;
+        jo.pull_community_from(&community, first.id())
+            .await
+            .unwrap();
+
+        // Gail answers one of the crowd's that Jo's node doesn't hold, and
+        // which isn't listed by itself.
+        let gone = lacks(jo, &crowd)[0];
+        let answered = gone.reply.id();
+        let mut flood = Flood::default();
+        flood.place.insert(answered, 0);
+        flood.all.push(gone.clone());
+        flood.unlisted = 0..1;
+        let declared = now() - 90 * MINUTE;
+        let gail = flood.person(garden.gail.clone(), community, declared);
+        let (under, basis) = (Some(answered), Some(IssuerBasis::Founding));
+        let hers = flood.says(&gail, community, thread, under, basis, "Well said", now());
+        let olga = flood.stranger(community, declared);
+        let olgas = flood.reacts(&olga, community, thread, None, now());
+        if bad == Some(Bad::Forged) {
+            let gails = flood.all[1].reply.clone();
+            flood.all[2].reply = forged(&flood.all[2].reply, &gails);
+        }
+        let said_at = flood.all[2].published_ms;
+        let (_router, mallory) = garden.mallory(flood).await;
+        if bad == Some(Bad::NotAsListed) {
+            let nobody = Hints {
+                author: Some(SecretKey::generate().public()),
+                published_ms: Some(said_at),
+            };
+            mallory.says_of(olgas, nobody);
+        }
+        jo.take_standing_events();
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+
+        let (mut came, mut noted) = (HashMap::new(), Vec::new());
+        for line in jo.take_standing_events() {
+            match line.event {
+                StandingEvent::Came {
+                    request,
+                    id,
+                    came_as,
+                    ..
+                } => _ = came.insert(id, (request, came_as)),
+                StandingEvent::WorkNoted {
+                    endpoint, authors, ..
+                } => noted.push((endpoint, authors)),
+                _ => {}
+            }
+        }
+        let (with, came_as) = &came[&hers];
+        assert_eq!(*came_as, CameAs::InHand);
+        assert!(jo.community_stored(&hers).unwrap() && jo.community_stored(&answered).unwrap());
+        let (request, came_as) = &came[&olgas];
+        assert_eq!(request, with, "in one answer");
+        assert_eq!(matches!(came_as, CameAs::Refused(_)), bad.is_some());
+        match bad {
+            Some(bad) => assert!(noted.is_empty(), "{bad:?}: {noted:?}"),
+            None => assert_eq!(noted, [(mallory.id(), vec![garden.gail.public()])]),
+        }
+    }
+}
+
+/// The same of what comes for a reply that's in hand. Mallory's peer lists
+/// what Gail said and what Zoe did, who is new as a member. Gail's
+/// declaration, Zoe's, and the two vouchers Zoe's stands on come in one
+/// answer. Gail's reply is held with hers, and that and the vouchers are
+/// noted as that peer's work. In the second garden nobody signed what was
+/// sent as Gail's declaration. Her reply isn't held for want of it, and
+/// the vouchers, which are good, are stored and are no work.
+#[tokio::test(flavor = "multi_thread")]
+async fn vouchers_that_come_with_a_bad_declaration_are_no_work() {
+    for lies in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let garden = Garden::planted(dir.path(), 933 + u64::from(lies)).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        garden.has_room_for(100).await;
+        let (_crowds, full) = garden.mallory(crowd(&garden, 30)).await;
+        jo.pull_community_from(&community, full.id()).await.unwrap();
+
+        // Nobody lists the vouchers: that peer sends them when asked.
+        let from = now();
+        let mut flood = Flood::default();
+        let gail = flood.person(garden.gail.clone(), community, from);
+        let founding = Some(IssuerBasis::Founding);
+        let gails = flood.says(&gail, community, thread, None, founding, "Hello", from + 1);
+        let zoe = flood.stranger(community, from);
+        let vouchers = garden.vouchers_for(&zoe.key.public(), from);
+        let ids = vouchers.each_ref().map(|voucher| voucher.id());
+        flood.declarations.extend(ids.into_iter().zip(vouchers));
+        let basis = Some(IssuerBasis::Vouchers {
+            vouchers: ids.into(),
+        });
+        flood.says(&zoe, community, thread, None, basis, "Mine too", from + 2);
+        if lies {
+            let other = flood.all[0].reply.clone();
+            let declared = flood.declarations.get_mut(&gail.declaration).unwrap();
+            *declared = forged(declared, &other);
+        }
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.take_standing_events();
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+
+        let (mut came, mut noted) = (HashMap::new(), HashSet::new());
+        for line in jo.take_standing_events() {
+            match line.event {
+                StandingEvent::Came {
+                    request,
+                    id,
+                    came_as,
+                    ..
+                } => _ = came.insert(id, (request, came_as)),
+                StandingEvent::WorkNoted {
+                    endpoint, authors, ..
+                } => {
+                    assert_eq!(endpoint, mallory.id());
+                    noted.extend(authors);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(came[&gails].1, CameAs::InHand);
+        let (with, came_as) = &came[&gail.declaration];
+        assert_eq!(matches!(came_as, CameAs::Refused(_)), lies, "{came_as:?}");
+        for voucher in &ids {
+            assert_eq!(came[voucher].0, *with, "in one answer");
+            assert!(jo.community_stored(voucher).unwrap());
+        }
+        assert_eq!(jo.community_stored(&gails).unwrap(), !lies);
+        let theirs = HashSet::from([garden.gail.public(), garden.hal.public()]);
+        assert_eq!(noted, if lies { HashSet::new() } else { theirs });
+    }
+}
+
+/// And of a path. Ned's reply is under Nora's, which is under Gail's, and
+/// Olga's is under Gail's. Mallory's peer lists Ned's and Olga's, and the
+/// other two come for Ned's in one answer. All are held, and Gail's is
+/// noted as that peer's work. In the second garden Nora never signed what
+/// was sent as hers. Ned's isn't held, nor is hers. Gail's is, for Olga's
+/// sake, and is no work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_reply_that_came_in_a_path_with_a_bad_one_is_no_work() {
+    for lies in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let garden = Garden::planted(dir.path(), 935 + u64::from(lies)).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        garden.has_room_for(100).await;
+        let (_crowds, full) = garden.mallory(crowd(&garden, 30)).await;
+        jo.pull_community_from(&community, full.id()).await.unwrap();
+
+        let from = now();
+        let mut flood = Flood::default();
+        let gail = flood.person(garden.gail.clone(), community, from);
+        let [nora, ned, olga] = [0; 3].map(|_| flood.stranger(community, from));
+        let founding = Some(IssuerBasis::Founding);
+        let gails = flood.says(&gail, community, thread, None, founding, "Hello", from + 1);
+        let noras = flood.reacts(&nora, community, thread, Some(gails), from + 2);
+        flood.unlisted = 0..2;
+        let neds = flood.reacts(&ned, community, thread, Some(noras), from + 3);
+        let olgas = flood.reacts(&olga, community, thread, Some(gails), from + 4);
+        if lies {
+            let other = flood.all[0].reply.clone();
+            flood.all[1].reply = forged(&flood.all[1].reply, &other);
+        }
+        let (_router, mallory) = garden.mallory(flood).await;
+        jo.take_standing_events();
+        jo.pull_community_from(&community, mallory.id())
+            .await
+            .unwrap();
+
+        let (mut asked, mut noted) = (HashMap::new(), HashSet::new());
+        for line in jo.take_standing_events() {
+            match line.event {
+                StandingEvent::Came { request, id, .. } => _ = asked.insert(id, request),
+                StandingEvent::WorkNoted {
+                    endpoint, authors, ..
+                } => {
+                    assert_eq!(endpoint, mallory.id());
+                    noted.extend(authors);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(asked[&gails], asked[&noras], "in one answer");
+        let held = [gails, noras, neds, olgas].map(|id| jo.community_stored(&id).unwrap());
+        assert_eq!(held, [true, !lies, !lies, true]);
+        let hers = HashSet::from([garden.gail.public()]);
+        assert_eq!(noted, if lies { HashSet::new() } else { hers });
+    }
 }
 
 /// Two of the flood's replies that Jo's node doesn't hold are taken back,

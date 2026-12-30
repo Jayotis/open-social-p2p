@@ -336,7 +336,7 @@ impl Pull<'_> {
             // A declaration is taken by itself only as the evidence of a
             // reply that waits in the store (change 8).
             match is_declaration(&sent.obj) && !db.community_awaited(&sent.obj.id())? {
-                true => _ = left.hand.declarations.insert(sent.obj.id(), sent),
+                true => self.declaration_came(sent, &mut left.hand),
                 false => taken.push(sent),
             }
         }
@@ -360,6 +360,19 @@ impl Pull<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The declaration `sent`, which a reply in hand names, has come: it's
+    /// kept until that reply is stored. Its signature is checked now, as
+    /// any record's is when it comes. If it's bad the reply lacks it, and
+    /// what came in the same answer is no work of this peer's.
+    fn declaration_came(&self, sent: Sent, hand: &mut Hand) {
+        if let Err(e) = self.core.verify_received(&sent.obj) {
+            sent.answer.had_a_bad_record();
+            self.log_sent(&sent, &sent.obj, &Err(e));
+            return;
+        }
+        hand.declarations.insert(sent.obj.id(), sent);
     }
 
     /// The replies of the page `listed` that aren't stored since the one
@@ -678,7 +691,7 @@ impl Pull<'_> {
         let mut vouchers = Vec::new();
         for sent in self.get_all(AskedAs::Needed, &lacks, pulled).await? {
             match is_declaration(&sent.obj) {
-                true => _ = left.hand.declarations.insert(sent.obj.id(), sent),
+                true => self.declaration_came(sent, &mut left.hand),
                 false => vouchers.push(sent),
             }
         }
@@ -871,7 +884,7 @@ impl Pull<'_> {
                     continue;
                 }
                 pulled.stored += 1;
-                self.carried(obj, beside, &mut work)?;
+                self.carried(obj, beside, &sent.answer, &mut work)?;
                 self.core.author_heard(obj)?;
             }
         }
@@ -895,6 +908,9 @@ impl Pull<'_> {
         );
         left.hand.settled(id);
         if let Some(held) = left.hand.replies.get_mut(id) {
+            if why.is_err() {
+                held.sent.answer.had_a_bad_record();
+            }
             self.log_sent(&held.sent, &held.sent.obj, &why);
             held.sent.again = true;
             held.open = false;

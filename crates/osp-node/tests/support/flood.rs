@@ -60,7 +60,8 @@ pub struct Drop {
 }
 
 /// The discussion Mallory's peer holds, in the order it lists it, and
-/// the declarations its replies name.
+/// what its replies name: their authors' declarations, and vouchers, if a
+/// test puts them there.
 #[derive(Clone, Default)]
 pub struct Flood {
     pub all: Vec<Drop>,
@@ -165,6 +166,16 @@ impl Flood {
     pub fn bytes(drop: &Drop) -> u64 {
         (serde_json::to_string(&drop.reply).unwrap().len() + drop.text.bytes()) as u64
     }
+}
+
+/// `record` with the signature of `other`: it has the same ID, and no key
+/// signed it.
+pub fn forged(record: &SignedObject, other: &SignedObject) -> SignedObject {
+    let mut forged = serde_json::to_value(record).unwrap();
+    forged["sig"] = serde_json::to_value(other).unwrap()["sig"].clone();
+    let forged: SignedObject = serde_json::from_value(forged).unwrap();
+    assert!(forged.id() == record.id() && forged.verify().is_err());
+    forged
 }
 
 /// The author and the date a list's entry gives of a reply: hints, which
