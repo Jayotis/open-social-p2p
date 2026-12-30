@@ -888,7 +888,7 @@ impl Db {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::db) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         BlobHash, ObjectId, SignedObject,
@@ -910,7 +910,7 @@ mod tests {
     use crate::db::community_walk::tests::sign_at;
 
     /// A second thread in Gardeners: Bob's `title`, placed on day 2.
-    fn another(t: &Talk, db: &Db, title: &str) -> Talk {
+    pub(in crate::db) fn another(t: &Talk, db: &Db, title: &str) -> Talk {
         let post = post(&t.w.bob, title, at(2));
         let placed = place(&t.w.bob, t.w.c, &post, writer(), None, at(2));
         take_placed(db, &placed, &post, at(2) + HOUR).unwrap();

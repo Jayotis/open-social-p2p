@@ -40,6 +40,7 @@ pub(crate) mod community_leads;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
 pub(crate) mod community_reading;
+pub(crate) mod community_reopened;
 pub(crate) mod community_replies;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -2087,6 +2088,10 @@ const MIGRATIONS: &[&str] = &[
     // rows made again with what a thread knows of its own missing parts,
     // and the peers it was read from.
     community_reading::MISSING_STEP,
+    // After a reopening each peer's list of discussion is read once more
+    // from the reopening's date, beside its cursor (ADR 0049, amended
+    // 2026-12-29).
+    community_reopened::REOPENED_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR

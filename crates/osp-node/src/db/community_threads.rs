@@ -69,7 +69,9 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Db, community_discussion, community_standing, community_writer::parsed};
+use super::{
+    Db, community_discussion, community_reopened, community_standing, community_writer::parsed,
+};
 
 pub(super) const WITHDRAWAL: &str = "placement_withdrawal";
 pub(super) const CLOSURE: &str = "thread_closure";
@@ -895,9 +897,10 @@ pub(super) fn check_closing(
 /// Notes a closure or reopening just stored, reads its thread's chain
 /// again, and lets go of the replies held there that are out now, each
 /// with what's under it: no reply is held without its parent (6.0c).
-/// Returns how many replies went. With a reopening, the node's own
-/// cursors for the community's discussion start again, so replies it
-/// passed by while the thread was closed are offered again.
+/// Returns how many replies went. With a reopening, each peer's list of
+/// the community's discussion is due to be read once more from the
+/// reopening's date, for the replies this node passed by or let go while
+/// the thread was closed (`community_reopened`).
 pub(super) fn closing_stored(
     tx: &rusqlite::Transaction,
     community: &CommunityId,
@@ -940,10 +943,7 @@ pub(super) fn closing_stored(
         }
     }
     if link.kind == ClosingKind::Reopening {
-        tx.prepare_cached(
-            "DELETE FROM community_cursors WHERE community = ?1 AND scope = 'discussion'",
-        )?
-        .execute(params![c])?;
+        community_reopened::read_again(tx, &c, link.published_ms)?;
     }
     Ok(gone)
 }
@@ -1158,7 +1158,7 @@ pub(super) fn verify_proof(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::db) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         Attachment, BlobHash, MediaKind,
@@ -1175,9 +1175,10 @@ mod tests {
         HOUR, at, essential_bytes, held, node, place, post_with, receipt, refused, served, take,
         take_placed, waiting, writer,
     };
+    use crate::db::community_reopened::Before;
     use crate::db::community_replies::HeldReply;
     use crate::db::community_replies::tests::{
-        Said, Talk, declare, from_peer, hear, hear_with, say, take_back, talk,
+        Said, Talk, declare, from_peer, hear, hear_with, key_of_peer, say, take_back, talk,
     };
     use crate::db::community_walk::tests::{key, sign_at};
     use tempfile::TempDir;
@@ -2141,7 +2142,12 @@ mod tests {
         db.discussion_bytes(&c).unwrap();
     }
 
-    fn closure(by: &SecretKey, t: &Talk, after: Option<&SignedObject>, at: i64) -> SignedObject {
+    pub(in crate::db) fn closure(
+        by: &SecretKey,
+        t: &Talk,
+        after: Option<&SignedObject>,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::ThreadClosure(ThreadClosure {
             thread: t.thread,
             after: after.map(|a| a.id()),
@@ -2149,7 +2155,12 @@ mod tests {
         sign_at(by, Some(t.w.c), body, at)
     }
 
-    fn reopening(by: &SecretKey, t: &Talk, closure: &SignedObject, at: i64) -> SignedObject {
+    pub(in crate::db) fn reopening(
+        by: &SecretKey,
+        t: &Talk,
+        closure: &SignedObject,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::ThreadReopening(ThreadReopening {
             closure: closure.id(),
         });
@@ -2224,16 +2235,16 @@ mod tests {
         // Nothing here is essential.
         let essential = essential_bytes(&db, &c);
 
-        // Reopened on day 3: the node lists discussion again, and what's
-        // dated from then on is in. What was said while it was closed
-        // stays out, and so does an answer to it, whatever its date.
-        db.conn()
-            .execute(
-                "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch)
-                 VALUES ('p', ?1, 'discussion', 7, 'e'), ('p', ?1, 'content', 7, 'e')",
-                params![c.to_string()],
-            )
-            .unwrap();
+        // Reopened on day 3: the node reads a peer's list of discussion
+        // once more (`community_reopened`), and what's dated from then on
+        // is in. What was said while it was closed stays out, and so does
+        // an answer to it, whatever its date.
+        let peer = key_of_peer();
+        assert!(
+            db.set_discussion_cursor(&peer, &c, 7, 7, "e", Before::default())
+                .unwrap(),
+            "noted"
+        );
         let open = reopening(&t.w.alice, &t, &closed, at(3));
         refused(
             from_peer(
@@ -2247,15 +2258,7 @@ mod tests {
             from_peer(&db, &open, at(9)).unwrap(),
             Received::Stored { woke: 0 }
         );
-        let cursors: Vec<String> = db
-            .conn()
-            .prepare("SELECT scope FROM community_cursors WHERE community = ?1")
-            .unwrap()
-            .query_map(params![c.to_string()], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(cursors, ["content"]);
+        assert!(db.discussion_again(&peer, &c).unwrap().is_some());
         assert!(!db.thread_closed_at(&c, &t.thread, at(9)).unwrap());
         assert_eq!(
             hear(&db, &after, at(9)).unwrap(),

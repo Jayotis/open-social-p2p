@@ -239,7 +239,7 @@ pub(super) const DISCUSSION_STEP: &str = "
 /// has to be free before the horizon goes back.
 /// `community_cursors.tried_seq`: how far a peer's list was tried, when
 /// its cursor waits behind a record that waits
-/// (`Db::set_community_tried`); `short_bytes`: the members' talk that
+/// (`Db::set_discussion_cursor`); `short_bytes`: the members' talk that
 /// list offered and this node refused or passed by for room, in bytes.
 /// Every peer's list offers the same replies, so the most any one of
 /// them counted is what was passed by, and their sum isn't
@@ -1565,14 +1565,15 @@ impl Db {
     /// would be for lack of room, and if so the bytes that have to be
     /// free before it goes back: what went for age since, and what was
     /// refused or passed by for room, which is the most any one peer's
-    /// list counted (`note_short`). A row for each peer this node pulls
-    /// the community from.
+    /// list counted (`note_short`), or one more reading of it after a
+    /// reopening (`community_reopened`). A row for each peer this node
+    /// pulls the community from.
     pub(crate) fn discussion_pushed(&self, community: &CommunityId) -> Result<Option<u64>> {
         Ok(self
             .conn()
             .prepare_cached(
                 "SELECT pushed_bytes + COALESCE(
-                     (SELECT MAX(short_bytes) FROM community_cursors c
+                     (SELECT MAX(MAX(short_bytes, reopened_short)) FROM community_cursors c
                       WHERE c.community = ?1 AND c.scope = 'discussion'), 0)
                  FROM community_discussion
                  WHERE community = ?1 AND pushed_from_ms IS NOT NULL",
@@ -1620,7 +1621,8 @@ impl Db {
 
     /// `peer`'s list of `community`'s discussion starts over, under a
     /// new epoch: what it offered before is offered again, and counted
-    /// again if it's refused.
+    /// again if it's refused. So is what a reopening let in, and the
+    /// reading for it is over (`community_reopened`).
     pub(crate) fn discussion_list_restarted(
         &self,
         community: &CommunityId,
@@ -1628,7 +1630,9 @@ impl Db {
     ) -> Result<()> {
         self.conn()
             .prepare_cached(
-                "UPDATE community_cursors SET short_bytes = 0
+                "UPDATE community_cursors SET short_bytes = 0, reopened_ms = NULL,
+                     reopened_after = 0, reopened_tried = 0, reopened_until = 0,
+                     reopened_short = 0
                  WHERE peer = ?1 AND community = ?2 AND scope = 'discussion'",
             )?
             .execute(params![peer.to_string(), community.to_string()])?;

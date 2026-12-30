@@ -24,11 +24,20 @@ use std::{
 #[cfg(feature = "test-clock")]
 static OFFSET_MS: AtomicI64 = AtomicI64::new(0);
 
+/// Where the clock stands still, in Unix milliseconds, while a test holds
+/// it (`hold_at`); 0 while it runs.
+#[cfg(feature = "test-clock")]
+static HELD_MS: AtomicI64 = AtomicI64::new(0);
+
 /// The current time.
 pub fn now() -> SystemTime {
     let now = SystemTime::now();
     #[cfg(feature = "test-clock")]
     let now = {
+        let held = HELD_MS.load(Ordering::Relaxed);
+        if held > 0 {
+            return UNIX_EPOCH + Duration::from_millis(held.unsigned_abs());
+        }
         let offset = OFFSET_MS.load(Ordering::Relaxed);
         let by = Duration::from_millis(offset.unsigned_abs());
         if offset >= 0 {
@@ -69,9 +78,19 @@ pub fn advance(by: Duration) {
     OFFSET_MS.fetch_add(ms, Ordering::Relaxed);
 }
 
+/// Holds the clock still at `ms`, in Unix milliseconds, for every reader
+/// in this process, until it's held at a later time or `reset`: for a test
+/// at the exact edge of a limit on a record's date, which a running clock
+/// goes past. Forward only, as `advance`.
+#[cfg(feature = "test-clock")]
+pub fn hold_at(ms: i64) {
+    HELD_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Puts the clock back on the system time, at the end of a test file's run.
 #[cfg(feature = "test-clock")]
 pub fn reset() {
+    HELD_MS.store(0, Ordering::Relaxed);
     OFFSET_MS.store(0, Ordering::Relaxed);
 }
 
