@@ -12,6 +12,7 @@ index community_kept_with_by_record on community_kept_with: CREATE INDEX communi
 index community_live_by_actor on community_live: CREATE INDEX community_live_by_actor ON community_live(actor, scope, community)
 index community_live_by_community on community_live: CREATE INDEX community_live_by_community ON community_live(community, seq)
 index community_live_posters on community_live: CREATE INDEX community_live_posters ON community_live(community, actor, published_ms) WHERE scope = 'content'
+index community_media_by_age on community_media: CREATE INDEX community_media_by_age ON community_media(community, published_ms)
 index community_media_by_community on community_media: CREATE INDEX community_media_by_community ON community_media(community, blob)
 index community_peers_by_kind on community_peers: CREATE INDEX community_peers_by_kind ON community_peers(kind, community)
 index community_peers_by_peer on community_peers: CREATE INDEX community_peers_by_peer ON community_peers(peer)
@@ -174,7 +175,7 @@ table community_lists_read on community_lists_read: CREATE TABLE community_lists
   index sqlite_autoindex_community_lists_read_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
   index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY
-table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (record, blob) )
+table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, published_ms INTEGER NOT NULL, PRIMARY KEY (record, blob) )
   index sqlite_autoindex_community_media_1 unique=1 origin=pk partial=0: record asc BINARY, blob asc BINARY
 table community_members on community_members: CREATE TABLE community_members ( community TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (community, member) )
   index sqlite_autoindex_community_members_1 unique=1 origin=pk partial=0: community asc BINARY, member asc BINARY

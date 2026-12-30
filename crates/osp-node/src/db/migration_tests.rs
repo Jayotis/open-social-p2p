@@ -367,6 +367,21 @@ const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_cursors", "short_bytes", 0),
 ];
 
+/// Columns a migration added since that every row from before holds
+/// another table's value in, each with its table and a statement counting
+/// the rows that don't. They're left out of what's compared too, and
+/// looked at on their own: no row differs.
+const COLUMNS_ADDED_SINCE_FROM_ELSEWHERE: &[(&str, &str, &str)] = &[
+    // A file's row carries its record's date (ADR 0052).
+    (
+        "community_media",
+        "published_ms",
+        "SELECT COUNT(*) FROM community_media m
+         LEFT JOIN community_records r ON r.id = m.record
+         WHERE r.published_ms IS NOT m.published_ms",
+    ),
+];
+
 /// How many migrations those databases had run: main's when the cleanup
 /// began. Every migration since runs on them here.
 const MIGRATIONS_BEFORE_CLEANUP: usize = 88;
@@ -549,8 +564,17 @@ fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<S
                 .iter()
                 .map(|(table, column, _)| (*table, *column)),
         )
+        .chain(
+            COLUMNS_ADDED_SINCE_FROM_ELSEWHERE
+                .iter()
+                .map(|(table, column, _)| (*table, *column)),
+        )
         .collect();
     let after = contents_but(&conn, &added);
+    for (table, column, differing) in COLUMNS_ADDED_SINCE_FROM_ELSEWHERE {
+        let differ: i64 = conn.query_row(differing, [], |r| r.get(0)).unwrap();
+        assert_eq!(differ, 0, "{who}: {table}.{column} was to be its record's");
+    }
     for (table, column) in COLUMNS_ADDED_SINCE {
         let filled: i64 = conn
             .query_row(
