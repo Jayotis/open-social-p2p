@@ -2076,6 +2076,10 @@ const MIGRATIONS: &[&str] = &[
     // counted with the newcomers', the owner's own replies' bytes, and
     // what has to be free before a horizon goes back.
     community_discussion::DISCUSSION_ROOM_STEP,
+    // A live record's files carry its date, with an index on it (ADR
+    // 0052): the views are dropped, so `Db::open` builds them again from
+    // the records.
+    community_distribution::NEW_FILES_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2111,13 +2115,15 @@ CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
 CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
     WHERE scope = 'content';
 CREATE TABLE community_media (
-    record    TEXT NOT NULL,
-    community TEXT NOT NULL,
-    blob      TEXT NOT NULL,
-    size      INTEGER NOT NULL,
+    record       TEXT NOT NULL,
+    community    TEXT NOT NULL,
+    blob         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    published_ms INTEGER NOT NULL,
     PRIMARY KEY (record, blob)
 );
 CREATE INDEX community_media_by_community ON community_media(community, blob);
+CREATE INDEX community_media_by_age ON community_media(community, published_ms);
 ";
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -2556,6 +2562,12 @@ impl Drop for Db {
             assert_eq!(
                 astray, 0,
                 "live rows differed from their records as the database closed"
+            );
+        }
+        if let Ok(astray) = community::files_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "files' rows differed from their records as the database closed"
             );
         }
     }

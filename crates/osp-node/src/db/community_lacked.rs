@@ -181,9 +181,9 @@ mod tests {
         let record = format!("r{f}");
         db.conn()
             .execute(
-                "INSERT INTO community_media (record, community, blob, size)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![record, c.to_string(), f.to_string(), size],
+                "INSERT INTO community_media (record, community, blob, size, published_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![record, c.to_string(), f.to_string(), size, at],
             )
             .unwrap();
         db.conn()
