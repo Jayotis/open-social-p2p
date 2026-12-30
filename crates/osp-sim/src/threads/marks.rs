@@ -83,6 +83,10 @@ pub enum Verdict {
     Missed,
     /// Nothing in the run for the mark to judge.
     NotJudged,
+    /// Nothing judged failed, and part of what the mark is about couldn't
+    /// be established either way: not met. Only a mark that says so
+    /// gives it ([`Mark::met_only_if_whole`]).
+    Inconclusive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +127,18 @@ pub struct Judged {
     pub counts: BTreeMap<String, u64>,
     #[serde(skip)]
     pub report: String,
+}
+
+impl Mark {
+    /// For a mark that is met only when everything it is about was
+    /// established: met with something left inconclusive is
+    /// inconclusive.
+    fn met_only_if_whole(mut self) -> Self {
+        if self.verdict == Verdict::Met && self.inconclusive > 0 {
+            self.verdict = Verdict::Inconclusive;
+        }
+        self
+    }
 }
 
 impl Judged {
@@ -2836,11 +2852,16 @@ fn find_in(path: &Path, needles: &[(Vec<u8>, String)]) -> Result<BTreeSet<String
 }
 
 /// What to judge beyond the run's own lines.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Search every subscriber's home for the visitors: reads every byte
     /// of every home.
     pub search_homes: bool,
+    /// For a copy: the folder of the world it copies, where its own
+    /// `meta.json` doesn't name one or names one that has moved. Its
+    /// nodes' logs hold what each did before the copy began, and credited
+    /// work is judged from their first line.
+    pub copy_of: Option<PathBuf>,
 }
 
 /// Judges the run under `dir`.
@@ -3059,31 +3080,71 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         });
     }
     // Credited work, followed to its evidence apart from the nodes' word.
+    // A copy is judged from its world's first line where that world's
+    // folder is there: what its harness did before the copy began is
+    // read from it too.
+    let before: Option<PathBuf> = run
+        .meta
+        .copy
+        .and(options.copy_of.clone().or(run.meta.copy_from.clone()))
+        .filter(|from| from.join("nodes").is_dir());
+    let mut did: Vec<Did> = Vec::new();
+    if let Some(from) = &before
+        && from.join("harness.jsonl").exists()
+    {
+        did.extend(
+            read_lines::<Did>(&from.join("harness.jsonl"))?
+                .into_iter()
+                .filter(|did| match did {
+                    Did::Wrote { at_ms, .. }
+                    | Did::Away { at_ms, .. }
+                    | Did::Left { at_ms, .. } => *at_ms < run.start_ms,
+                    _ => false,
+                }),
+        );
+    }
+    did.extend(run.did.iter().cloned());
+    let read = credited::read_register(
+        &run.recs,
+        &credited::founding_members(&run.nodes, &run.community),
+        run.flood.keys().cloned(),
+        credited::files_written(&did),
+    );
     let credited = credited::verify(&credited::Described {
         dir,
         nodes: &run.nodes,
-        did: &run.did,
+        did: &did,
         recs: &run.recs,
-        not_work: credited::not_work(
-            &run.recs,
-            |identity| run.founding(identity),
-            run.flood.keys().cloned(),
-        ),
+        read: &read,
         start_ms: run.start_ms,
         end_ms: run.end_ms,
         copy: run.meta.copy.is_some(),
+        before: before.as_deref(),
     })?;
+    // Judged: each verified day, each wrongly credited day and each row
+    // compared. Failed: the wrongly credited days, and each row or source
+    // a log never credited. Inconclusive: what couldn't be established
+    // either way.
     let mut credit = Tally {
-        judged: credited.allowed_days + credited.table_rows,
-        inconclusive: credited.disagreements.len() as u64,
+        judged: credited.verified_days + credited.wrong.len() as u64 + credited.table_rows,
+        failed: (credited.wrong.len() + credited.unlogged.len()) as u64,
+        inconclusive: credited.unverified_days
+            + credited.before_log
+            + credited.rows_before_log
+            + (credited.disagreements.len()
+                + credited.absent.len()
+                + credited.tables_unread
+                + credited.homes_absent) as u64,
         ..Tally::default()
     };
-    for wrong in &credited.wrong {
-        credit.fail(|| wrong.says.clone());
-    }
-    for unlogged in &credited.unlogged {
-        credit.fail(|| unlogged.clone());
-    }
+    credit.examples.extend(
+        credited
+            .wrong
+            .iter()
+            .map(|wrong| wrong.says.clone())
+            .chain(credited.unlogged.iter().cloned())
+            .take(EXAMPLES),
+    );
     // World C: nobody vouches for one of the flood's identities, and
     // none of them vouches.
     let mut earned = std::mem::take(&mut ev.flood_work);
@@ -3380,16 +3441,35 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             "credited_work_verified",
             4,
             Sort::Integrity,
-            "Every credited day rests on a record or a file its receiver asked for of that endpoint, lacked and stored, that a recognized member's standing can be behind, served by a node of the run for its own bound identity and not its own content; and no node's table holds a day or a source its log never credited.",
+            "Every credited day rests on a record or a file its receiver asked for of that endpoint, lacked and stored, that a recognized member's standing is behind, served by a node of the run for its own bound identity and not its own content; and every node's table holds the days and the sources its log credited, and no others.",
             format!(
-                "Verified apart from what the nodes say qualifies, by stage 5.6's judge of crediting on each subscriber's log and the harness's description of the world, then each node's table read from its home. {} credits with an endpoint were judged, making {} credited days the rules allow; {} tables were read, {} rows in all. {} records served are in neither the register nor the flood's list, and count as records that can be work. Judged: the allowed days and the tables' rows; failed: each wrongly credited day once, and each row or source a log never credited; inconclusive: where a log and the judge's model of its table disagree.",
+                "Verified apart from what the nodes say qualifies, by stage 5.6's judge of crediting on each subscriber's log and the harness's description of the world, then each node's tables read from its home. {} credits with an endpoint were judged. {} credited days are verified: the rules allow them and something they rest on is established as work from the register and the harness's own files. {} are wrongly credited. {} are unverified: no rule forbids them, and everything they rest on is something the judge can't establish{}. {} nodes' tables were compared with their logs, {} rows; {} couldn't be{}. Judged: the verified and the wrongly credited days and the rows compared. Failed: each wrongly credited day once, and each row or source a log never credited. Inconclusive: the unverified days, the rows and homes not compared, and where a log and its table, or the judge's model of it, disagree. Met only with nothing inconclusive.",
                 credited.credits,
-                credited.allowed_days,
+                credited.verified_days,
+                credited.wrong.len(),
+                credited.unverified_days + credited.before_log,
+                if credited.before_log > 0 {
+                    format!(
+                        " ({} of them on the copy's first day, their evidence before its log)",
+                        credited.before_log
+                    )
+                } else {
+                    String::new()
+                },
                 credited.tables_read,
                 credited.table_rows,
-                credited.unknown
+                credited.tables_unread + credited.homes_absent,
+                if credited.rows_before_log > 0 {
+                    format!(
+                        ", and {} rows from before the copy's log were compared with nothing",
+                        credited.rows_before_log
+                    )
+                } else {
+                    String::new()
+                },
             ),
-        ),
+        )
+        .met_only_if_whole(),
     ];
 
     // What the harness did.
@@ -3571,9 +3651,20 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     }
     count("credits_judged".into(), credited.credits);
     count("credited_days_allowed".into(), credited.allowed_days);
+    count("credited_days_verified".into(), credited.verified_days);
+    count("credited_days_unverified".into(), credited.unverified_days);
     count("credited_days_wrong".into(), credited.wrong.len() as u64);
     count("credits_wrong".into(), credited.wrong_credits);
-    count("credits_before_copys_log".into(), credited.before_log);
+    count("credited_days_before_copys_log".into(), credited.before_log);
+    count(
+        "credit_rows_before_copys_log".into(),
+        credited.rows_before_log,
+    );
+    count(
+        "credit_copy_from_the_start".into(),
+        u64::from(run.meta.copy.is_some() && credited.from_the_start),
+    );
+    count("credit_homes_absent".into(), credited.homes_absent as u64);
     count("credit_tables_read".into(), credited.tables_read as u64);
     count("credit_table_rows".into(), credited.table_rows);
     count("credit_tables_unread".into(), credited.tables_unread as u64);
@@ -3589,7 +3680,19 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     count("credit_refusals".into(), credited.refusals);
     count("credit_days_from_no_node".into(), credited.from_no_node);
     count("credit_days_missed".into(), credited.missed.values().sum());
-    count("credit_records_unknown".into(), credited.unknown);
+    count(
+        "credit_served_established".into(),
+        credited.served_established,
+    );
+    count("credit_served_ruled_out".into(), credited.served_ruled_out);
+    count(
+        "credit_served_unestablished".into(),
+        credited.served_unestablished,
+    );
+    count("credit_records_unknown".into(), credited.served_unknown);
+    count("register_work".into(), read.work.len() as u64);
+    count("register_not_work".into(), read.not_work.len() as u64);
+    count("register_unestablished".into(), read.unestablished);
     count("horizon_on".into(), days_horizon.0);
     count("horizon_back".into(), days_horizon.1);
     count("replies_moved".into(), moved);
@@ -3776,6 +3879,7 @@ impl Report<'_> {
                     Verdict::Met => "met",
                     Verdict::Missed => "**missed**",
                     Verdict::NotJudged => "nothing to judge",
+                    Verdict::Inconclusive => "**inconclusive**",
                 },
                 m.judged,
                 m.failed,
@@ -4159,19 +4263,60 @@ impl Report<'_> {
             let c = self.credited;
             writeln!(
                 o,
-                "Each credited day followed to its evidence, apart from what the nodes say qualifies: what its receiver asked for of which endpoint, what came and what became of it, the signed assignment it kept (checked again), and the harness's own description of who runs which node, who signed what, and which records no member stands behind. {} credits were judged; {} credited days are allowed and {} are wrongly credited ({} credits).",
+                "Each credited day followed to its evidence, apart from what the nodes say qualifies: what its receiver asked for of which endpoint, what came and what became of it, the signed assignment it kept (checked again), and the harness's own description of who runs which node, who signed what, and what stands behind each record. {} credits were judged.",
                 c.credits,
-                c.allowed_days,
+            )?;
+            writeln!(o)?;
+            writeln!(o, "| Credited days | | |")?;
+            writeln!(o, "|---|---:|---|")?;
+            writeln!(
+                o,
+                "| Verified | {} | the rules allow the day, and something it rests on is established as work |",
+                c.verified_days
+            )?;
+            writeln!(
+                o,
+                "| Wrongly credited | {} | a rule forbids the day ({} credits) |",
                 c.wrong.len(),
                 c.wrong_credits
             )?;
+            writeln!(
+                o,
+                "| Unverified | {} | no rule forbids the day, and nothing it rests on can be established |",
+                c.unverified_days + c.before_log
+            )?;
             writeln!(o)?;
+            writeln!(
+                o,
+                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, a delete of one of those, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records.",
+                c.served_established,
+                c.served_ruled_out,
+                c.served_unestablished,
+                c.served_unknown,
+                run.recs.len(),
+            )?;
+            writeln!(o)?;
+            if c.unverified_days + c.before_log > 0 {
+                writeln!(o, "The first unverified days:")?;
+                writeln!(o)?;
+                for line in c.unverified.iter().take(EXAMPLES) {
+                    writeln!(o, "- {line}")?;
+                }
+                writeln!(o)?;
+            }
             if run.meta.copy.is_some() {
-                writeln!(
-                    o,
-                    "A copy's first day isn't judged. Its nodes' logs begin after the rounds its world ran that day before it was kept, so a credit of that day may rest on an assignment taken before the log began, and its tables hold rows no line of the log shows: {} credits of the first day couldn't be allowed from the copy's log alone and are left out, and the tables are compared from the second day on.",
-                    c.before_log
-                )?;
+                if c.from_the_start {
+                    writeln!(
+                        o,
+                        "A copy, judged from its world's first line: each node's log is its world's up to where the world was kept, then the copy's own, so the copy's first day and every row of its tables are judged as a whole run's are. The credits counted are those from the copy's first moment on."
+                    )?;
+                } else {
+                    writeln!(
+                        o,
+                        "A copy, judged without its world's logs for at least one node (`--copy-of` names the world's folder). Such a node's log begins with the copy, after the last round its world ran before it was kept, which is on the copy's first UTC day: {} days credited on that day that the copy's log alone doesn't allow are unverified, and {} rows of that day and earlier in the tables were compared with nothing.",
+                        c.before_log, c.rows_before_log
+                    )?;
+                }
                 writeln!(o)?;
             }
             let mut causes: BTreeMap<&str, u64> = BTreeMap::new();
@@ -4192,12 +4337,13 @@ impl Report<'_> {
             }
             writeln!(
                 o,
-                "The tables: {} nodes' tables of credited days were read from their homes, {} rows; {} rows or sources are in a table and were never credited in its node's log, and {} days a log credited and never removed aren't in its table (reported; a node that left its community dropped its rows, and isn't read). {} homes were left unread for a write-ahead log beside their database.",
+                "The tables: {} nodes' tables of credited days and their sources were read from their homes and compared with their logs both ways, {} rows. {} rows or sources are in a table and were never credited in its node's log (failed). {} days or sources a log credited and never removed aren't in its table (inconclusive). A node with no log is compared with an empty table, and a node that left its community keeps the days it credited there until they age out, so it is compared as any other. {} homes were left unread for a write-ahead log beside their database, and {} nodes of the run have no home under its folder (inconclusive). Of a node's database only the days and their sources are read: assignments, blocks and what waits are judged from the log.",
                 c.tables_read,
                 c.table_rows,
                 c.unlogged.len(),
                 c.absent.len(),
-                c.tables_unread
+                c.tables_unread,
+                c.homes_absent
             )?;
             for line in c.unlogged.iter().chain(&c.absent).take(EXAMPLES) {
                 writeln!(o, "- {line}")?;
@@ -4206,7 +4352,7 @@ impl Report<'_> {
             let missed: u64 = c.missed.values().sum();
             writeln!(
                 o,
-                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, and {} were correctly refused (the worker's own content, a blocked endpoint). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} records served are in neither the register nor the flood's list; {} places where a log and the judge's model of its table disagree{}",
+                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, and {} were correctly refused (the worker's own content, a blocked endpoint). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
                 missed,
                 if c.missed.is_empty() {
                     String::new()
@@ -4222,7 +4368,6 @@ impl Report<'_> {
                 },
                 c.refusals,
                 c.from_no_node,
-                c.unknown,
                 c.disagreements.len(),
                 if c.disagreements.is_empty() { "." } else { ":" }
             )?;
@@ -4232,7 +4377,7 @@ impl Report<'_> {
             writeln!(o)?;
             writeln!(
                 o,
-                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer; that each issuer a reply's basis names stood when it was written (such a reply counts as one that can be work); and founding standing is read as lasting the run."
+                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer; and what stands behind a record that was on no node at any day's end, which the register never saw. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds."
             )?;
             writeln!(o)?;
         }

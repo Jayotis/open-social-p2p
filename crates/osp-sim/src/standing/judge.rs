@@ -275,6 +275,23 @@ pub struct Wrong {
     pub apart: bool,
 }
 
+/// A credit the rules allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowed {
+    pub receiver: usize,
+    pub community: String,
+    pub subject: String,
+    pub day: i64,
+    pub endpoint: String,
+    pub at_ms: i64,
+    /// Something it rests on is established as work by the world's
+    /// description: asked for of the endpoint, lacked, stored, not the
+    /// subject's own and not from a blocked endpoint. Without it the
+    /// credit rests only on what the description can't rule out: allowed,
+    /// and not verified.
+    pub established: bool,
+}
+
 /// A credit to the identity the receiver's kept, checked assignment named,
 /// where the worker the shared node had fixed for the day is another, or
 /// one the harness never read.
@@ -333,6 +350,11 @@ pub struct Item {
     /// Carrying it can be work: not a record the world's description
     /// says no recognized member's standing is behind.
     pub work: bool,
+    /// The world's description establishes it as work: it knows the
+    /// record or the file and what stands behind it. False for one it
+    /// only can't rule out, in a world that says which it establishes
+    /// ([`World::with_established`]); true everywhere else.
+    pub established: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +388,9 @@ pub struct Judged {
     pub missed: Vec<Missed>,
     /// Days credited and allowed: (receiver, community, subject, day).
     pub allowed: BTreeSet<(usize, String, String, i64)>,
+    /// Every credit the rules allow, with whether the world's description
+    /// establishes what it rests on.
+    pub credits_allowed: Vec<Allowed>,
     /// Days credited from a fixture's work (no endpoint): not natural work.
     pub fixture_credits: usize,
     /// Where a receiver's log and the world disagree, item by item.
@@ -448,6 +473,10 @@ pub struct World<'a> {
     /// Records whose carrying is never work, by ID: empty in stage 5.6's
     /// worlds.
     not_work: HashSet<String>,
+    /// The records and files the description establishes as work, by ID
+    /// or hash, where it says which ([`World::with_established`]). None:
+    /// whatever isn't in `not_work`, as in stage 5.6's worlds.
+    established: Option<HashSet<String>>,
     /// A delete that comes beside the record it deletes, by ID, to that
     /// record's: the node takes it from the answer to the `get` that
     /// asked for the record, and its own ID was never asked for.
@@ -588,6 +617,7 @@ impl<'a> World<'a> {
             online,
             end_ms,
             not_work: HashSet::new(),
+            established: None,
             beside: HashMap::new(),
             tables: false,
             rows_until: None,
@@ -617,6 +647,7 @@ impl<'a> World<'a> {
             online,
             end_ms,
             not_work: HashSet::new(),
+            established: None,
             beside: HashMap::new(),
             tables: false,
             rows_until: None,
@@ -629,6 +660,22 @@ impl<'a> World<'a> {
     pub fn without_work(mut self, ids: HashSet<String>) -> Self {
         self.not_work = ids;
         self
+    }
+
+    /// With the records and files the description establishes as work,
+    /// by ID or hash: what it knows, and knows a recognized member's
+    /// standing behind. Anything else that isn't in
+    /// [`World::without_work`]'s list still counts as one that can be
+    /// work, so no credit is called wrong for it, and a credit that rests
+    /// on nothing else is allowed without being verified
+    /// ([`Allowed::established`]).
+    pub fn with_established(mut self, ids: HashSet<String>) -> Self {
+        self.established = Some(ids);
+        self
+    }
+
+    fn establishes(&self, id: &str) -> bool {
+        self.established.as_ref().is_none_or(|ids| ids.contains(id))
     }
 
     /// With the deletes that come beside the record they delete: each
@@ -922,6 +969,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let Some(community) = community else { continue };
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
+                let established = work && world.establishes(&id);
                 item_answer.push(request.map(|q| (session, q)));
                 j.items.push(Item {
                     receiver: r,
@@ -938,6 +986,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     answer_refused: false,
                     woke: false,
                     work,
+                    established,
                 });
             }
             StandingEvent::Woke {
@@ -953,6 +1002,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let was_asked = waiting.get(&id).is_some_and(|(p, a)| p == from && *a);
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
+                let established = work && world.establishes(&id);
                 item_answer.push(None);
                 j.items.push(Item {
                     receiver: r,
@@ -973,6 +1023,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     answer_refused: false,
                     woke: true,
                     work,
+                    established,
                 });
             }
             StandingEvent::FileAsked {
@@ -993,6 +1044,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let key = (community.to_string(), blob.to_string());
                 let held_before = files.get(&key).copied();
                 let authors = author_of(&key.1, authors, j);
+                let established = world.establishes(&key.1);
                 for (endpoint, bytes) in sources {
                     if *bytes == 0 {
                         continue;
@@ -1017,6 +1069,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         answer_refused: false,
                         woke: false,
                         work: true,
+                        established,
                     });
                 }
             }
@@ -1241,6 +1294,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         Verdict {
                             cause: Some(Cause::Twice),
                             apart: None,
+                            unestablished: false,
                         }
                     } else {
                         credit_cause(
@@ -1286,6 +1340,15 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         }),
                         None => {
                             j.allowed.insert((r, key.0.clone(), key.1.clone(), *day));
+                            j.credits_allowed.push(Allowed {
+                                receiver: r,
+                                community: key.0.clone(),
+                                subject: key.1.clone(),
+                                day: *day,
+                                endpoint: endpoint.clone(),
+                                at_ms: *at_ms,
+                                established: !verdict.unestablished,
+                            });
                         }
                     }
                 }
@@ -1430,6 +1493,9 @@ struct Verdict {
     /// read one, and the first rule a receiver can check that the credit
     /// fails after its identity.
     apart: Option<(Option<String>, Option<Cause>)>,
+    /// Allowed by the rules a receiver can check, and nothing it rests on
+    /// is established as work by the world's description.
+    unestablished: bool,
 }
 
 /// A receiver's items by the community, endpoint and day they came on.
@@ -1449,6 +1515,7 @@ fn credit_cause<'k>(
     let fails = |cause: Cause| Verdict {
         cause: Some(cause),
         apart: None,
+        unestablished: false,
     };
     let (c, subject, day) = key;
     let from: Vec<&&Item> = items
@@ -1519,14 +1586,20 @@ fn credit_cause<'k>(
     } else {
         None
     };
+    let unestablished = rest.is_none()
+        && !others
+            .iter()
+            .any(|it| it.established && !blocked_at(c, endpoint, it.at_ms));
     match apart {
         None => Verdict {
             cause: rest,
             apart: None,
+            unestablished,
         },
         Some(worker) => Verdict {
             cause: Some(identity()),
             apart: Some((worker, rest)),
+            unestablished,
         },
     }
 }
@@ -1957,6 +2030,82 @@ mod tests {
         assert!(j.wrong.is_empty() && j.missed.is_empty(), "{:?}", j.missed);
         // The same day in a world that names no such record is missed.
         assert_eq!(judged_without(e, &[]).missed.len(), 1);
+    }
+
+    /// A world that says which records it establishes as work tells three
+    /// credits apart. A day that rests on an established record is
+    /// allowed and established. A day that rests only on a record the
+    /// description doesn't know is allowed, since no rule calls it wrong,
+    /// and isn't established: nothing the judge can check stands behind
+    /// it. With an established record beside the unknown one it is
+    /// established. And a record the description rules out stays wrongly
+    /// credited whatever is established beside nothing. A world that
+    /// names no such list establishes everything, as stage 5.6's do.
+    #[test]
+    fn a_day_resting_only_on_what_the_world_cant_establish_is_allowed_and_not_established() {
+        let nodes = nodes();
+        let judged_with = |kim: Vec<StandingEvent>, established: &[ObjectId]| {
+            let logs = logs_of(kim);
+            let world = World::new(&nodes, &harness("Alice"), &logs)
+                .with_established(established.iter().map(|id| id.to_string()).collect());
+            judge(&world, &logs)
+        };
+        let established =
+            |j: &Judged| -> Vec<bool> { j.credits_allowed.iter().map(|a| a.established).collect() };
+        // The honest day, its post established.
+        let j = judged_with(honest(), &[post()]);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(established(&j), [true]);
+        // The same day, the post unknown to the description.
+        let j = judged_with(honest(), &[]);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+        assert_eq!(established(&j), [false]);
+        let a = &j.credits_allowed[0];
+        assert_eq!((a.receiver, a.day, a.at_ms), (2, DAY, T + 1));
+        assert_eq!(a.endpoint, bob().to_string());
+        // An established reply beside the unknown post.
+        let reply = ObjectId::of(b"a member's reply");
+        let mut e = vec![
+            StandingEvent::Asked {
+                request: 0,
+                community: community(),
+                peer: bob(),
+                ids: vec![post(), reply],
+                at_ms: T,
+            },
+            came(Some(0), CameAs::Stored { woke: 0 }),
+            StandingEvent::Came {
+                request: Some(0),
+                peer: bob(),
+                id: reply,
+                community: Some(community()),
+                kind: Some("reply".into()),
+                author: key(1).public(),
+                came_as: CameAs::Stored { woke: 0 },
+                at_ms: T,
+            },
+        ];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        assert_eq!(established(&judged_with(e.clone(), &[reply])), [true]);
+        // The established reply came after the credit: it rests on the
+        // unknown post alone.
+        let mut late = e.clone();
+        if let StandingEvent::Came { at_ms, .. } = &mut late[2] {
+            *at_ms = T + 2;
+        }
+        assert_eq!(established(&judged_with(late, &[reply])), [false]);
+        // Ruled out and established at once: ruled out.
+        let logs = logs_of(honest());
+        let world = World::new(&nodes, &harness("Alice"), &logs)
+            .without_work([post().to_string()].into())
+            .with_established([post().to_string()].into());
+        let j = judge(&world, &logs);
+        assert_eq!(causes(&j), [Cause::NoMember]);
+        assert!(j.credits_allowed.is_empty());
+        // No list: everything is established.
+        assert_eq!(established(&judged("Alice", honest())), [true]);
     }
 
     /// A delete that comes beside the record it deletes is in the answer

@@ -119,6 +119,12 @@ enum Command {
         /// later judge keeps the verdicts it was first given.
         #[arg(long)]
         to: Option<PathBuf>,
+        /// For a copy: the folder of the world it copies, if the copy's
+        /// own files don't say or the world has moved. Credited work is
+        /// then judged from that world's first line, the copy's first
+        /// day included.
+        #[arg(long)]
+        copy_of: Option<PathBuf>,
     },
 }
 
@@ -212,13 +218,27 @@ async fn main() -> Result<()> {
             dir,
             search_homes,
             to: None,
-        } => marks::report_with(&dir, Options { search_homes })?,
+            copy_of,
+        } => marks::report_with(
+            &dir,
+            Options {
+                search_homes,
+                copy_of,
+            },
+        )?,
         Command::Report {
             dir,
             search_homes,
             to: Some(to),
+            copy_of,
         } => {
-            let judged = marks::judge(&dir, Options { search_homes })?;
+            let judged = marks::judge(
+                &dir,
+                Options {
+                    search_homes,
+                    copy_of,
+                },
+            )?;
             std::fs::create_dir_all(&to)?;
             std::fs::write(to.join("marks.json"), serde_json::to_vec_pretty(&judged)?)?;
             std::fs::write(to.join("report.md"), &judged.report)?;

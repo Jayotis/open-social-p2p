@@ -2278,6 +2278,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         settings: s.clone(),
         t0_ms: t0,
         copy: None,
+        copy_from: None,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: 0,
     };
@@ -2397,6 +2398,7 @@ pub async fn run_copy(
             days,
             change,
         }),
+        copy_from: Some(std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf())),
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: 0,
     };
@@ -2819,6 +2821,7 @@ impl Over {
             settings,
             t0_ms: t0,
             copy: None,
+            copy_from: None,
             commit: std::env::var("OSP_COMMIT").ok(),
             wall_secs: 0,
         };

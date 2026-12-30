@@ -77,19 +77,13 @@ fn word(v: Verdict) -> &'static str {
         Verdict::Met => "met",
         Verdict::Missed => "missed",
         Verdict::NotJudged => "not judged",
+        Verdict::Inconclusive => "inconclusive",
     }
 }
 
 /// The run at `run` beside its control at `control`, as a report.
 pub fn compare(run: &Path, control: &Path) -> Result<String> {
-    let judge = |dir: &Path| -> Result<Judged> {
-        marks::judge(
-            dir,
-            Options {
-                search_homes: false,
-            },
-        )
-    };
+    let judge = |dir: &Path| -> Result<Judged> { marks::judge(dir, Options::default()) };
     let (with, without) = (judge(run)?, judge(control)?);
     let mut o = String::new();
     writeln!(o, "# A world beside its control")?;

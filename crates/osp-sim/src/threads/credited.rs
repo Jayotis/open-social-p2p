@@ -15,28 +15,62 @@
 //!   here.
 //! - **The world's description** is this harness's: its nodes and their
 //!   endpoints, who signed each record (the register) and wrote each
-//!   file, when each node was there, and which records no member stands
-//!   behind. Mallory's nodes are in no list of nodes, so a day credited
-//!   through one of their endpoints names an identity the world doesn't.
+//!   file, when each node was there, and what stands behind each record
+//!   ([`read_register`]). Mallory's nodes are in no list of nodes, so a
+//!   day credited through one of their endpoints names an identity the
+//!   world doesn't.
 //! - **The rule added** for this stage is the mark's: a day whose every
 //!   record asked for, lacked and stored from its endpoint is one no
 //!   member stands behind is wrongly credited.
 //!
-//! Then each node's table of credited days is read from its home, where
-//! the run left one, and compared with what its log leaves: a day or a
-//! source in the table that no logged credit put there is a credit the
-//! log left out, and the judge above never saw it.
+//! **A credited day gets one of three verdicts.** *Verified:* the rules
+//! allow it, and something it rests on is a record or a file the
+//! description establishes as work. *Wrongly credited:* a rule forbids
+//! it. *Unverified:* no rule forbids it, and everything it rests on is
+//! something the description can't establish: a record the register
+//! never saw, one whose basis names a voucher it never saw, a file the
+//! harness didn't have written. Such a day isn't called wrong and isn't
+//! called verified.
+//!
+//! **A copy's first day.** A copy's own logs begin as it starts, after
+//! the last round its world ran before it was kept, which is on the
+//! copy's first UTC day. With its world's folder (`Described::before`)
+//! each node's log is read from the world's first line, the world's up
+//! to where it was kept and then the copy's, so every credit and every
+//! row of the copy is judged as a whole run's are. Without it, a credit
+//! of the first day that the copy's log alone doesn't allow is
+//! unverified, and the rows of that day and earlier are not reconciled.
+//!
+//! Then **each node's tables** of credited days and their sources are
+//! read from its home and compared with what its log leaves, both ways,
+//! for every node of the run: a day or a source in a table that no
+//! logged credit put there fails the mark, and one the log leaves that
+//! the table hasn't is a disagreement. A home that can't be read, or
+//! isn't there, is counted and never passed over.
 //!
 //! What this doesn't establish, as in stage 5.6: that the endpoint served
 //! the record. A serving node logs no asker, so the receiver's log is the
-//! only account of an answer.
+//! only account of an answer. And of a node's database it reads the days
+//! and their sources: assignments, blocks and what waits are judged from
+//! the log alone.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
 use anyhow::{Context, Result};
+use iroh::PublicKey;
+use osp_node::community::{Logged, StandingEvent};
+use osp_proto::{
+    ObjectId,
+    community::CommunityId,
+    standing::{
+        self as rules, BasisShows, Evidence, IssuerBasis, Verdict, VoucherFacts, Walked,
+        founding_until, recognized_at,
+    },
+};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Did, NodeInfo, Role, seen::Rec};
@@ -52,19 +86,19 @@ pub struct Described<'a> {
     pub nodes: &'a [NodeInfo],
     pub did: &'a [Did],
     pub recs: &'a [Rec],
-    /// The records no recognized member's standing is behind, by ID, as
-    /// far as the register says: carrying one is never work.
-    pub not_work: HashSet<String>,
+    /// What stands behind each record of the register.
+    pub read: &'a Read,
     /// The run's first moment and its end, on the test clock: a copy's
     /// are its own.
     pub start_ms: i64,
     pub end_ms: i64,
-    /// A copy of a world. Its nodes' logs begin after the rounds its
-    /// world ran before it was kept, that day's first among them: a
-    /// credit of the copy's first UTC day may rest on an assignment
-    /// taken before the log began, and its tables hold rows no line of
-    /// the log shows. Its first day isn't judged.
+    /// A copy of a world.
     pub copy: bool,
+    /// For a copy: the folder of the world it copies, whose logs hold
+    /// what each node did before the copy began. None, or a folder that
+    /// hasn't a node's log: that node is judged from the copy's log
+    /// alone.
+    pub before: Option<&'a Path>,
 }
 
 /// A day credited that the judge doesn't allow.
@@ -77,14 +111,26 @@ pub struct Wrong {
 /// What following every credited day to its evidence found.
 #[derive(Debug, Default)]
 pub struct Verified {
-    /// Credits logged with an endpoint: each one judged.
+    /// Credits logged with an endpoint from the run's first moment on:
+    /// each one judged.
     pub credits: u64,
-    /// Days credited and allowed, each once for its receiver, community,
-    /// identity and day.
+    /// Days credited that the rules allow, each once for its receiver,
+    /// community, identity and day: the verified and the unverified.
     pub allowed_days: u64,
-    /// In a copy: credits of its first UTC day that the judge can't
-    /// allow from the copy's log alone. Not judged.
+    /// Of those, the days with a credit that rests on a record or a file
+    /// the description establishes as work.
+    pub verified_days: u64,
+    /// The others: allowed, and resting only on what the description
+    /// can't establish. With the first of them, for a reader.
+    pub unverified_days: u64,
+    pub unverified: Vec<String>,
+    /// In a copy judged without its world's logs: days of its first UTC
+    /// day whose credit the copy's log alone doesn't allow. Unverified,
+    /// not wrong: the evidence may lie before the log.
     pub before_log: u64,
+    /// Whether every node of a copy was judged from its world's first
+    /// line. True for a run that isn't a copy.
+    pub from_the_start: bool,
     /// Wrongly credited days, each once, with how many credits made it.
     pub wrong: Vec<Wrong>,
     pub wrong_credits: u64,
@@ -102,83 +148,342 @@ pub struct Verified {
     /// Where a receiver's log and the world disagree, or its log and the
     /// judge's model of its table.
     pub disagreements: Vec<String>,
-    /// Records served that neither the register nor the flood's list
-    /// knows: they count as records that can be work.
-    pub unknown: u64,
-    /// Nodes whose table was read from their home, and its rows.
+    /// Records served, each time one came: those the description
+    /// establishes as work, those it rules out, those the register holds
+    /// and can't establish, and those the register never saw.
+    pub served_established: u64,
+    pub served_ruled_out: u64,
+    pub served_unestablished: u64,
+    pub served_unknown: u64,
+    /// Nodes whose tables were read from their home and compared, and the
+    /// days (rows) compared.
     pub tables_read: usize,
     pub table_rows: u64,
+    /// Rows of a copy's first day and earlier, in a copy judged without
+    /// its world's logs: read, and compared with nothing.
+    pub rows_before_log: u64,
     /// Homes left unread: a write-ahead log beside the database holds
     /// what the file doesn't yet, and reading it would write beside it.
     pub tables_unread: usize,
+    /// Nodes of the run with no home under its folder.
+    pub homes_absent: usize,
     /// A day, or a day's source, in a node's table that its log never
     /// credited.
     pub unlogged: Vec<String>,
-    /// A day its log credited and never removed that its table hasn't.
+    /// A day, or a day's source, its log credited and never removed that
+    /// its table hasn't.
     pub absent: Vec<String>,
 }
 
-/// The records no recognized member's standing is behind, as far as the
-/// register says, by the node's own rule read from the records
-/// themselves (ADR 0049, 6.0i; `community_work_to_carry`):
-///
-/// - a reply with no basis, one that names founding standing its author
-///   hasn't, or one whose basis names vouchers of fewer issuers than a
-///   member needs;
-/// - the delete of such a reply;
-/// - a declaration of participation;
-/// - a carried delete signed by another key than its object's;
-/// - everything Mallory's nodes held (`flood`).
-///
-/// A reply whose basis names enough issuers counts as one that can be
-/// work: whether each issuer stood then is a walk the files don't hold,
-/// and a node that found one didn't refuses the reply or holds it as a
-/// newcomer's. So does a delete whose object the register doesn't know.
-pub fn not_work(
-    recs: &[Rec],
-    founding: impl Fn(&str) -> bool,
-    flood: impl Iterator<Item = String>,
-) -> HashSet<String> {
-    let by_id: HashMap<&str, &Rec> = recs.iter().map(|r| (r.id.as_str(), r)).collect();
-    let member_reply = |r: &Rec| {
-        if r.no_basis {
-            return false;
-        }
-        if r.founding {
-            return founding(&r.author);
-        }
-        let issuers: BTreeSet<&str> = r
-            .vouchers
-            .iter()
-            .filter_map(|v| by_id.get(v.as_str()))
-            .filter(|v| v.kind == "membership_voucher" && v.author != r.author)
-            .map(|v| v.author.as_str())
+/// What the register establishes of a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// A recognized member's standing is behind it: carrying it is work.
+    Member,
+    /// None is, by the rule's own list (ADR 0049, 6.0i): carrying it is
+    /// never work.
+    NoMember,
+    /// The register can't say.
+    Unestablished,
+}
+
+/// What stands behind the register's records, read from the records
+/// themselves.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// Established as work, by ID: records, and the files the harness
+    /// had written, by hash.
+    pub work: HashSet<String>,
+    /// Never work, by ID: the rule's own list, and everything Mallory's
+    /// nodes held.
+    pub not_work: HashSet<String>,
+    /// The register's records in neither.
+    pub unestablished: u64,
+}
+
+/// One community's vouchers and founding standing, for the protocol's
+/// walk (`osp_proto::standing::walk`).
+struct Vouchers {
+    by_id: HashMap<ObjectId, VoucherFacts>,
+    admitted: BTreeSet<ObjectId>,
+    founding: HashMap<PublicKey, (i64, i64)>,
+    kept: RefCell<HashMap<ObjectId, Verdict>>,
+}
+
+impl Evidence for Vouchers {
+    fn voucher(&self, id: &ObjectId) -> Option<VoucherFacts> {
+        self.by_id.get(id).cloned()
+    }
+
+    fn admitted(&self, voucher: &VoucherFacts) -> bool {
+        self.admitted.contains(&voucher.id)
+    }
+
+    fn founding(&self, identity: &PublicKey) -> Option<(i64, i64)> {
+        self.founding.get(identity).copied()
+    }
+
+    fn kept(&self, id: &ObjectId) -> Option<Verdict> {
+        self.kept.borrow().get(id).cloned()
+    }
+}
+
+impl Vouchers {
+    /// Every voucher walked back to founding standing, the earliest
+    /// first: a basis names vouchers strictly earlier, so each walk finds
+    /// what it names decided.
+    fn walk_all(&self) {
+        let mut ids: Vec<(i64, ObjectId)> = self
+            .by_id
+            .values()
+            .map(|v| (v.published_ms, v.id))
             .collect();
-        // A voucher the register never saw may be another issuer's.
-        let unseen = r
-            .vouchers
-            .iter()
-            .filter(|v| !by_id.contains_key(v.as_str()))
-            .count();
-        issuers.len() + unseen >= osp_proto::standing::MIN_ISSUERS
-    };
-    let mut out: HashSet<String> = flood.collect();
-    for r in recs {
-        let work = match r.kind.as_str() {
-            "reply" => member_reply(r),
-            "participation" => false,
-            "delete" => match r.names.as_deref().and_then(|id| by_id.get(id)) {
-                Some(of) if of.kind == "reply" => member_reply(of),
-                Some(of) if r.carried => of.author == r.author,
-                _ => true,
-            },
-            _ => true,
-        };
-        if !work {
-            out.insert(r.id.clone());
+        ids.sort_unstable();
+        for (_, id) in ids {
+            let (walked, reached) = rules::walk(&id, self, usize::MAX);
+            let mut kept = self.kept.borrow_mut();
+            kept.extend(reached);
+            if let Walked::Done(v) = walked {
+                kept.insert(id, v);
+            }
         }
     }
-    out
+
+    /// Whether the register shows `identity` a recognized member at `t`:
+    /// founding standing then, or vouchers for it from enough issuers,
+    /// each admitted, valid then and found valid by its walk.
+    fn member_at(&self, identity: &PublicKey, t: i64) -> bool {
+        let kept = self.kept.borrow();
+        let counted: Vec<VoucherFacts> = self
+            .by_id
+            .values()
+            .filter(|v| {
+                v.subject == *identity
+                    && v.published_ms <= t
+                    && self.admitted.contains(&v.id)
+                    && kept.get(&v.id) == Some(&Verdict::Valid)
+            })
+            .cloned()
+            .collect();
+        recognized_at(identity, t, self.founding(identity), &counted)
+    }
+}
+
+/// The basis a record of the register names.
+fn basis_of(r: &Rec) -> Option<IssuerBasis> {
+    if r.founding {
+        return Some(IssuerBasis::Founding);
+    }
+    let vouchers = r
+        .vouchers
+        .iter()
+        .map(|v| v.parse().ok())
+        .collect::<Option<Vec<ObjectId>>>()?;
+    Some(IssuerBasis::Vouchers { vouchers })
+}
+
+/// What stands behind each record of the register, read from the records
+/// themselves by the protocol's own rules, and never from what a node
+/// made of them (ADR 0049, 6.0i; ADR 0048).
+///
+/// `founding`: each community's founding members, by the community's ID,
+/// as the harness had the founding record written. Founding standing
+/// runs from that record's date, which the register holds, for 30 days
+/// and each member's stagger. `flood`: everything Mallory's nodes held.
+/// `files`: the files the harness had written.
+///
+/// - **A reply** is a member's when its own basis shows its author a
+///   recognized member at its date: founding standing then, or vouchers
+///   for the author from two issuers, each walked back to founding
+///   standing through the register. It is no member's when the basis
+///   shows less with everything it names known, or it has none. With a
+///   voucher the register never saw among those it names, and not enough
+///   without it, the register can't say.
+/// - **A declaration of participation** is never work.
+/// - **A delete** is as the reply it deletes. A carried delete signed by
+///   another key than its object's is never work. Of anything else it
+///   is work when what it deletes is; one whose object the register
+///   doesn't know can't be established.
+/// - **A voucher** is work when its walk finds it valid and its period
+///   admits it; **a receipt** when its basis shows its signer a member.
+/// - **A placement** is work when its signer, or the sponsor it names,
+///   is a recognized member at its date, and **any other record** when
+///   its signer is. **A founding record** is work when the harness
+///   founded its community.
+/// - **A file** is work when the harness had it written.
+///
+/// Everything else is unestablished: no rule calls a day that rests on
+/// it wrong, and it verifies none.
+pub fn read_register(
+    recs: &[Rec],
+    founding: &HashMap<String, Vec<String>>,
+    flood: impl Iterator<Item = String>,
+    files: impl Iterator<Item = String>,
+) -> Read {
+    let mut by_community: HashMap<&str, Vouchers> = HashMap::new();
+    for community in recs.iter().map(|r| r.community.as_str()) {
+        by_community.entry(community).or_insert_with(|| Vouchers {
+            by_id: HashMap::new(),
+            admitted: BTreeSet::new(),
+            founding: HashMap::new(),
+            kept: RefCell::new(HashMap::new()),
+        });
+    }
+    for r in recs {
+        let Some(v) = by_community.get_mut(r.community.as_str()) else {
+            continue;
+        };
+        match r.kind.as_str() {
+            "membership_voucher" => {
+                let facts = (|| {
+                    Some(VoucherFacts {
+                        id: r.id.parse().ok()?,
+                        issuer: r.author.parse().ok()?,
+                        subject: r.subject.as_ref()?.parse().ok()?,
+                        published_ms: r.published_ms,
+                        basis: basis_of(r)?,
+                    })
+                })();
+                if let Some(facts) = facts {
+                    v.by_id.insert(facts.id, facts);
+                }
+            }
+            // The founding record is its community's ID, and its date is
+            // the activation.
+            "fixture_founding" if r.id == r.community => {
+                let Ok(community) = r.community.parse::<CommunityId>() else {
+                    continue;
+                };
+                for member in founding.get(&r.community).into_iter().flatten() {
+                    if let Ok(member) = member.parse::<PublicKey>() {
+                        let until = founding_until(&community, &member, r.published_ms);
+                        v.founding.insert(member, (r.published_ms, until));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for v in by_community.values_mut() {
+        v.admitted = rules::admitted(v.by_id.values());
+        v.walk_all();
+    }
+
+    let by_id: HashMap<&str, &Rec> = recs.iter().map(|r| (r.id.as_str(), r)).collect();
+    let member = |r: &Rec, who: &str| {
+        by_community
+            .get(r.community.as_str())
+            .zip(who.parse::<PublicKey>().ok())
+            .is_some_and(|(v, who)| v.member_at(&who, r.published_ms))
+    };
+    let shows = |r: &Rec| -> Option<BasisShows> {
+        let v = by_community.get(r.community.as_str())?;
+        Some(rules::basis_shows(
+            &r.author.parse().ok()?,
+            r.published_ms,
+            &basis_of(r)?,
+            v,
+        ))
+    };
+    // Everything but the deletes, which are as what they delete.
+    let behind = |r: &Rec| -> Behind {
+        let established = |yes: bool| {
+            if yes {
+                Behind::Member
+            } else {
+                Behind::Unestablished
+            }
+        };
+        match r.kind.as_str() {
+            "reply" if r.no_basis => Behind::NoMember,
+            "reply" => match shows(r) {
+                Some(BasisShows::Member) => Behind::Member,
+                Some(BasisShows::Vouched | BasisShows::Nothing(_)) => Behind::NoMember,
+                Some(BasisShows::Unknown { .. }) | None => Behind::Unestablished,
+            },
+            "participation" => Behind::NoMember,
+            "membership_voucher" => established(
+                by_community
+                    .get(r.community.as_str())
+                    .zip(r.id.parse::<ObjectId>().ok())
+                    .is_some_and(|(v, id)| {
+                        v.admitted.contains(&id) && v.kept(&id) == Some(Verdict::Valid)
+                    }),
+            ),
+            "receipt" => established(shows(r) == Some(BasisShows::Member)),
+            "placement" => established(
+                member(r, &r.author) || r.subject.as_ref().is_some_and(|s| member(r, s)),
+            ),
+            // The founding record of a community the harness founded:
+            // every member's standing begins with it, and a key made for
+            // it signs it.
+            "fixture_founding" if r.id == r.community && founding.contains_key(&r.community) => {
+                Behind::Member
+            }
+            _ => established(member(r, &r.author)),
+        }
+    };
+    let mut read = Read {
+        work: files.collect(),
+        not_work: flood.collect(),
+        unestablished: 0,
+    };
+    for r in recs {
+        let behind = match r.kind.as_str() {
+            "delete" => match r.names.as_deref().and_then(|id| by_id.get(id)) {
+                Some(of) if of.kind == "reply" => behind(of),
+                Some(of) if r.carried && of.author != r.author => Behind::NoMember,
+                Some(of) if of.kind != "delete" && behind(of) == Behind::Member => Behind::Member,
+                _ => Behind::Unestablished,
+            },
+            _ => behind(r),
+        };
+        if read.not_work.contains(&r.id) {
+            continue;
+        }
+        match behind {
+            Behind::Member => {
+                read.work.insert(r.id.clone());
+            }
+            Behind::NoMember => {
+                read.not_work.insert(r.id.clone());
+            }
+            Behind::Unestablished => read.unestablished += 1,
+        }
+    }
+    // Nothing Mallory's nodes held is work, whatever else is said of it.
+    read.work.retain(|id| !read.not_work.contains(id));
+    read
+}
+
+/// Each community's founding members, by the community's ID: the nodes
+/// the harness started as founding members of the community each ID
+/// names (`names`: a community's ID to its name).
+pub fn founding_members(
+    nodes: &[NodeInfo],
+    names: &HashMap<String, String>,
+) -> HashMap<String, Vec<String>> {
+    names
+        .iter()
+        .map(|(id, name)| {
+            let members = nodes
+                .iter()
+                .filter(|n| n.role.founding() && n.community == *name)
+                .map(|n| n.identity.clone())
+                .collect();
+            (id.clone(), members)
+        })
+        .collect()
+}
+
+/// The files the harness had written, by hash.
+pub fn files_written(did: &[Did]) -> impl Iterator<Item = String> + '_ {
+    did.iter()
+        .filter_map(|did| match did {
+            Did::Wrote { blobs, .. } => Some(blobs.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
 }
 
 /// The UTC day of `at_ms`, as a node notes days of work.
@@ -296,8 +601,38 @@ fn table_of(db: &Path) -> Result<judge::Table> {
     Ok(table)
 }
 
+/// A node's log in the world a copy was made from, up to where that
+/// world was kept as the copy's first day began: every line before the
+/// session the world's node started after it was kept. None if the world
+/// has no such log, or it shows no session begun at or after `start_ms`:
+/// nothing then says where the copy took over.
+fn log_before(from: &Path, name: &str, start_ms: i64) -> Result<Option<Vec<Logged>>> {
+    let path = from
+        .join("nodes")
+        .join(name.to_lowercase())
+        .join("events.jsonl");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let (mut log, _) = read_events(&path)?;
+    let kept = log
+        .iter()
+        .position(|l| matches!(l.event, StandingEvent::Started { at_ms } if at_ms >= start_ms));
+    Ok(kept.map(|at| {
+        log.truncate(at);
+        log
+    }))
+}
+
+/// What a credit, a row or a judgment is about, for a reader.
+fn key_of(receiver: usize, community: &str, subject: &str, day: i64) -> Key {
+    (receiver, community.to_string(), subject.to_string(), day)
+}
+
+type Key = (usize, String, String, i64);
+
 /// Follows every credited day of the run to its evidence, and compares
-/// each node's table with its log.
+/// each node's tables with its log.
 pub fn verify(w: &Described) -> Result<Verified> {
     let nodes = nodes_of(w);
     let beside: HashMap<String, String> = w
@@ -307,20 +642,25 @@ pub fn verify(w: &Described) -> Result<Verified> {
         .filter_map(|r| Some((r.id.clone(), r.names.clone()?)))
         .collect();
     let first_day = day_of(w.start_ms);
-    let world = judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
-        .without_work(w.not_work.clone())
-        .with_beside(beside)
-        .with_tables();
-    let world = if w.copy {
-        world.with_rows_until(first_day)
-    } else {
-        world
-    };
-    // In a copy, what is judged begins the day after its first.
-    let judged_from = first_day + i64::from(w.copy);
     let known: HashSet<&str> = w.recs.iter().map(|r| r.id.as_str()).collect();
+    let described = || {
+        judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
+            .without_work(w.read.not_work.clone())
+            .with_established(w.read.work.clone())
+            .with_beside(beside.clone())
+            .with_tables()
+    };
+    // A node of a copy whose log begins with the copy: its table held
+    // rows before its log did.
+    let whole = described();
+    let late = described().with_rows_until(first_day);
     let mut j = Judged::default();
-    let mut out = Verified::default();
+    let mut out = Verified {
+        from_the_start: true,
+        ..Verified::default()
+    };
+    // The nodes judged from the copy's own log alone.
+    let mut from_copy: HashSet<usize> = HashSet::new();
     for (x, n) in w.nodes.iter().enumerate() {
         let path = w
             .dir
@@ -330,28 +670,44 @@ pub fn verify(w: &Described) -> Result<Verified> {
         if !path.exists() {
             continue;
         }
-        let (log, _) = read_events(&path)?;
+        let (own, _) = read_events(&path)?;
+        let before = match w.before.filter(|_| w.copy) {
+            Some(from) => log_before(from, &n.name, w.start_ms)?,
+            None => None,
+        };
+        let covered = !w.copy || before.is_some();
+        if !covered {
+            from_copy.insert(x);
+            out.from_the_start = false;
+        }
+        let log: Vec<Logged> = before.into_iter().flatten().chain(own).collect();
         out.credits += log
             .iter()
             .filter(|l| {
                 matches!(
                     &l.event,
-                    osp_node::community::StandingEvent::Credited { endpoint, .. }
-                        if !endpoint.is_empty()
+                    StandingEvent::Credited { endpoint, at_ms, .. }
+                        if !endpoint.is_empty() && *at_ms >= w.start_ms
                 )
             })
             .count() as u64;
         let first = j.items.len();
-        judge::judge_node(&world, x, &log, &mut j);
-        out.unknown += j.items[first..]
-            .iter()
-            .filter(|it| {
-                !it.file && !known.contains(it.what.as_str()) && !w.not_work.contains(&it.what)
-            })
-            .count() as u64;
+        judge::judge_node(if covered { &whole } else { &late }, x, &log, &mut j);
+        for it in j.items[first..].iter().filter(|it| it.at_ms >= w.start_ms) {
+            if it.established {
+                out.served_established += 1;
+            } else if !it.work {
+                out.served_ruled_out += 1;
+            } else if it.file || !known.contains(it.what.as_str()) {
+                out.served_unknown += 1;
+            } else {
+                out.served_unestablished += 1;
+            }
+        }
         // Only the last node's items are looked at again.
         j.items.clear();
     }
+    let world = &whole;
     let name_of = |identity: &str| world.name_of(identity);
     let node_of = |endpoint: &str| {
         endpoint
@@ -368,9 +724,61 @@ pub fn verify(w: &Described) -> Result<Verified> {
                 |x| format!("{}'s node", w.nodes[x].name),
             )
     };
-    out.allowed_days = j.allowed.len() as u64;
-    out.before_log = j.wrong.iter().filter(|w| w.day < judged_from).count() as u64;
-    j.wrong.retain(|w| w.day >= judged_from);
+    // What is judged: every credit from the run's first moment on. A
+    // copy's logs read from its world's first line hold that world's
+    // earlier credits too, which are that world's to judge.
+    j.credits_allowed.retain(|a| a.at_ms >= w.start_ms);
+    j.wrong.retain(|wrong| wrong.at_ms >= w.start_ms);
+    j.missed.retain(|missed| missed.day >= first_day);
+
+    // The allowed days, each once: verified if any credit of it rests on
+    // something established.
+    let mut days: BTreeMap<Key, (bool, &judge::Allowed)> = BTreeMap::new();
+    for a in &j.credits_allowed {
+        let day = days
+            .entry(key_of(a.receiver, &a.community, &a.subject, a.day))
+            .or_insert((false, a));
+        day.0 |= a.established;
+    }
+    out.allowed_days = days.len() as u64;
+    for (key, (established, a)) in &days {
+        if *established {
+            out.verified_days += 1;
+            continue;
+        }
+        out.unverified_days += 1;
+        out.unverified.push(format!(
+            "{} credited {} a day (UTC day {}) from {}, and nothing it rests on is established: \
+             records the register never saw or can't place, or files the harness didn't have written",
+            w.nodes[key.0].name,
+            name_of(&key.2),
+            key.3,
+            node_of(&a.endpoint)
+        ));
+    }
+
+    // A copy's node judged from the copy's log alone: a credit of its
+    // first day that the log doesn't allow may rest on what came before
+    // the log. Unverified, each day once, unless the day is allowed by
+    // another credit.
+    let before_log =
+        |wrong: &judge::Wrong| from_copy.contains(&wrong.receiver) && wrong.day <= first_day;
+    let mut early: BTreeSet<Key> = BTreeSet::new();
+    for wrong in j.wrong.iter().filter(|wrong| before_log(wrong)) {
+        let key = key_of(wrong.receiver, &wrong.community, &wrong.subject, wrong.day);
+        if !days.contains_key(&key) && early.insert(key) {
+            out.unverified.push(format!(
+                "{} credited {} a day (UTC day {}) from {} on the copy's first day, and its log, which begins with the copy, doesn't show why: {}",
+                w.nodes[wrong.receiver].name,
+                name_of(&wrong.subject),
+                wrong.day,
+                node_of(&wrong.endpoint),
+                wrong.cause.text()
+            ));
+        }
+    }
+    out.before_log = early.len() as u64;
+    j.wrong.retain(|wrong| !before_log(wrong));
     out.wrong_credits = j.wrong.len() as u64;
     for (wrong, credits) in judge::days_of(&j.wrong) {
         out.wrong.push(Wrong {
@@ -398,18 +806,12 @@ pub fn verify(w: &Described) -> Result<Verified> {
     }
     out.disagreements = std::mem::take(&mut j.disagreements);
 
-    // Each node's table, against what its log leaves. A node that left
-    // its community for good dropped the community's rows with it, and
-    // a copy's log begins after its tables did: its rows of its first
-    // day and earlier were credited before the log, or may have been.
-    let left: HashSet<&str> = w
-        .did
-        .iter()
-        .filter_map(|did| match did {
-            Did::Left { node, .. } => Some(node.as_str()),
-            _ => None,
-        })
-        .collect();
+    // Each node's tables, against what its log leaves: every node of the
+    // run, both ways. A node with no log credited nothing, and is
+    // compared with an empty table. A node that left its community keeps
+    // the days it credited there until they age out, and its log says
+    // so: it is compared as any other.
+    let nothing = judge::Table::new();
     for (x, n) in w.nodes.iter().enumerate() {
         // A world of this stage keeps its homes beside its files; world
         // D, which lays talk over stage 4.6's, keeps its files in a
@@ -421,25 +823,35 @@ pub fn verify(w: &Described) -> Result<Verified> {
         let db = match (w.dir.join(&home), w.dir.parent()) {
             (db, _) if db.exists() => db,
             (_, Some(up)) if over && up.join(&home).exists() => up.join(&home),
-            _ => continue,
-        };
-        if left.contains(n.name.as_str()) {
-            continue;
-        }
-        let Some(logged) = j.tables.get(&x) else {
-            continue;
+            _ => {
+                out.homes_absent += 1;
+                continue;
+            }
         };
         let wal = db.with_file_name("osp.db-wal");
         if wal.metadata().is_ok_and(|m| m.len() > 0) {
             out.tables_unread += 1;
             continue;
         }
+        let logged = j.tables.get(&x).unwrap_or(&nothing);
         let table = table_of(&db)?;
         out.tables_read += 1;
-        out.table_rows += table.len() as u64;
+        // In a copy's node judged from the copy's log alone, the rows of
+        // its first day and earlier were credited before the log, or may
+        // have been.
+        let judged_from = if from_copy.contains(&x) {
+            first_day + 1
+        } else {
+            i64::MIN
+        };
         let says =
             |key: &(String, String, i64)| format!("{}'s day (UTC day {})", name_of(&key.1), key.2);
-        for (key, sources) in table.iter().filter(|(key, _)| key.2 >= judged_from) {
+        for (key, sources) in &table {
+            if key.2 < judged_from {
+                out.rows_before_log += 1;
+                continue;
+            }
+            out.table_rows += 1;
             match logged.get(key) {
                 None => out.unlogged.push(format!(
                     "{}'s table holds {}, and its log never credited it",
@@ -450,6 +862,14 @@ pub fn verify(w: &Described) -> Result<Verified> {
                     for endpoint in sources.difference(credited) {
                         out.unlogged.push(format!(
                             "{}'s table holds {} from {}, and its log never credited that source",
+                            n.name,
+                            says(key),
+                            node_of(endpoint)
+                        ));
+                    }
+                    for endpoint in credited.difference(sources) {
+                        out.absent.push(format!(
+                            "{}'s log credited {} from {} and never removed that source, and its table hasn't it",
                             n.name,
                             says(key),
                             node_of(endpoint)
@@ -474,98 +894,731 @@ pub fn verify(w: &Described) -> Result<Verified> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::path::PathBuf;
 
-    fn rec(id: &str, kind: &str, author: &str) -> Rec {
+    use iroh::{EndpointId, SecretKey};
+    use osp_node::community::{CameAs, TakenAs};
+    use osp_proto::{
+        Payload, Person, SignedObject,
+        standing::{DAY_MS, VOUCHER_VALID_MS},
+        work::DayAssignment,
+    };
+
+    use super::*;
+    use crate::standing::{Lines, write_events};
+
+    const T0: i64 = 20_000 * DAY_MS;
+
+    fn key(n: u8) -> String {
+        SecretKey::from_bytes(&[n; 32]).public().to_string()
+    }
+
+    fn id(name: &str) -> String {
+        ObjectId::of(name.as_bytes()).to_string()
+    }
+
+    /// The community, by its founding record's ID.
+    fn community() -> String {
+        id("the founding record")
+    }
+
+    fn rec(name: &str, kind: &str, author: &str, at_ms: i64) -> Rec {
         Rec {
-            id: id.into(),
+            id: id(name),
             kind: kind.into(),
+            community: community(),
             author: author.into(),
+            published_ms: at_ms,
             ..Rec::default()
         }
     }
 
-    /// The register's records, read by the node's rule for what is work
-    /// to carry: Alice is a founding member, Kim a newcomer.
+    fn founding(r: Rec) -> Rec {
+        Rec {
+            founding: true,
+            ..r
+        }
+    }
+
+    fn naming(r: Rec, vouchers: &[&str]) -> Rec {
+        Rec {
+            vouchers: vouchers.iter().map(|v| id(v)).collect(),
+            ..r
+        }
+    }
+
+    fn voucher(name: &str, issuer: &str, subject: &str, at_ms: i64) -> Rec {
+        Rec {
+            subject: Some(subject.into()),
+            ..rec(name, "membership_voucher", issuer, at_ms)
+        }
+    }
+
+    fn deletes(r: Rec, object: &str, carried: bool) -> Rec {
+        Rec {
+            names: Some(id(object)),
+            carried,
+            ..r
+        }
+    }
+
+    /// What stands behind each record is read from the register by the
+    /// protocol's own rules. Alice and Bob are founding members, Kim and
+    /// Ned came later, and Mallory is nobody's.
     #[test]
-    fn the_records_no_member_stands_behind_are_read_from_the_register() {
-        let names = |id: &str| Some(id.to_string());
+    fn what_stands_behind_each_record_is_read_from_the_register() {
+        let (alice, bob, kim, ned, mallory) = (key(1), key(2), key(3), key(4), key(9));
+        let c: CommunityId = community().parse().unwrap();
+        let alice_until = founding_until(&c, &alice.parse().unwrap(), T0);
+        let day = DAY_MS;
         let recs = vec![
+            // The founding record, signed by a key made for it.
             Rec {
-                founding: true,
-                ..rec("a member's reply", "reply", "alice")
+                id: community(),
+                ..rec("unused", "fixture_founding", &key(77), T0)
             },
-            Rec {
-                founding: true,
-                ..rec("founding standing claimed", "reply", "mallory")
-            },
+            // Vouchers: two founding members' for Kim, her own for
+            // herself, Mallory's for Ned, and, through Kim's standing,
+            // Kim's for Ned beside Alice's.
+            founding(voucher("v alice kim", &alice, &kim, T0 + day)),
+            founding(voucher("v bob kim", &bob, &kim, T0 + day + 1)),
+            founding(voucher("v kim kim", &kim, &kim, T0 + day)),
+            founding(voucher("v mallory ned", &mallory, &ned, T0 + day)),
+            naming(
+                voucher("v kim ned", &kim, &ned, T0 + 3 * day),
+                &["v alice kim", "v bob kim"],
+            ),
+            founding(voucher("v alice ned", &alice, &ned, T0 + 3 * day)),
+            // Replies.
+            founding(rec("alice's", "reply", &alice, T0 + 2 * day)),
+            founding(rec(
+                "alice's, her founding standing over",
+                "reply",
+                &alice,
+                alice_until,
+            )),
+            founding(rec(
+                "founding standing claimed",
+                "reply",
+                &mallory,
+                T0 + 2 * day,
+            )),
             Rec {
                 no_basis: true,
-                ..rec("a reaction", "reply", "kim")
+                ..rec("a reaction", "reply", &kim, T0 + 2 * day)
             },
-            rec("v1", "membership_voucher", "alice"),
-            rec("v2", "membership_voucher", "bob"),
-            rec("v3", "membership_voucher", "kim"),
-            Rec {
-                vouchers: vec!["v1".into()],
-                ..rec("one issuer", "reply", "kim")
-            },
-            Rec {
-                vouchers: vec!["v1".into(), "v3".into()],
-                ..rec("one issuer and herself", "reply", "kim")
-            },
-            Rec {
-                vouchers: vec!["v1".into(), "v2".into()],
-                ..rec("two issuers", "reply", "kim")
-            },
-            Rec {
-                vouchers: vec!["v1".into(), "never seen".into()],
-                ..rec("one issuer and a voucher unseen", "reply", "kim")
-            },
-            Rec {
-                names: names("a reaction"),
-                ..rec("a reaction's delete", "delete", "kim")
-            },
-            Rec {
-                names: names("a member's reply"),
-                ..rec("a member's reply's delete", "delete", "alice")
-            },
-            Rec {
-                names: names("never seen"),
-                ..rec("a delete of the unknown", "delete", "alice")
-            },
-            rec("a declaration", "participation", "kim"),
-            rec("a placement", "placement", "alice"),
-            Rec {
-                names: names("a placement"),
-                carried: true,
-                ..rec("carried, her own", "delete", "alice")
-            },
-            Rec {
-                names: names("a placement"),
-                carried: true,
-                ..rec("carried, by a made key", "delete", "made")
-            },
-        ];
-        let not = not_work(
-            &recs,
-            |who| who == "alice",
-            ["a flood's reaction".to_string()].into_iter(),
-        );
-        let mut got: Vec<&str> = not.iter().map(String::as_str).collect();
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                "a declaration",
-                "a flood's reaction",
+            naming(
+                rec("one issuer", "reply", &kim, T0 + 2 * day),
+                &["v alice kim"],
+            ),
+            naming(
+                rec("one issuer and herself", "reply", &kim, T0 + 2 * day),
+                &["v alice kim", "v kim kim"],
+            ),
+            naming(
+                rec("two issuers", "reply", &kim, T0 + 2 * day),
+                &["v alice kim", "v bob kim"],
+            ),
+            naming(
+                rec(
+                    "one issuer and a voucher unseen",
+                    "reply",
+                    &kim,
+                    T0 + 2 * day,
+                ),
+                &["v alice kim", "never seen"],
+            ),
+            naming(
+                rec("two issuers, one not yet", "reply", &kim, T0 + day + 1),
+                &["v alice kim", "v bob kim"],
+            ),
+            naming(
+                rec(
+                    "two issuers, expired",
+                    "reply",
+                    &kim,
+                    T0 + day + 1 + VOUCHER_VALID_MS,
+                ),
+                &["v alice kim", "v bob kim"],
+            ),
+            naming(
+                rec("through kim's standing", "reply", &ned, T0 + 4 * day),
+                &["v kim ned", "v alice ned"],
+            ),
+            naming(
+                rec(
+                    "mallory's voucher beside alice's",
+                    "reply",
+                    &ned,
+                    T0 + 4 * day,
+                ),
+                &["v mallory ned", "v alice ned"],
+            ),
+            // Deletes.
+            deletes(
+                rec("a reaction's delete", "delete", &kim, T0 + 3 * day),
                 "a reaction",
-                "a reaction's delete",
-                "carried, by a made key",
+                false,
+            ),
+            deletes(
+                rec("alice's delete", "delete", &alice, T0 + 3 * day),
+                "alice's",
+                false,
+            ),
+            deletes(
+                rec("a delete of the unknown", "delete", &alice, T0 + 3 * day),
+                "never seen",
+                false,
+            ),
+            // Declarations, placements, receipts, another record.
+            rec("a declaration", "participation", &kim, T0 + day),
+            rec("alice's placement", "placement", &alice, T0 + 2 * day),
+            Rec {
+                subject: Some(alice.clone()),
+                ..rec("sponsored by alice", "placement", &ned, T0 + 2 * day)
+            },
+            rec("mallory's placement", "placement", &mallory, T0 + 2 * day),
+            deletes(
+                rec("carried, her own", "delete", &alice, T0 + 3 * day),
+                "alice's placement",
+                true,
+            ),
+            deletes(
+                rec("carried, by a made key", "delete", &mallory, T0 + 3 * day),
+                "alice's placement",
+                true,
+            ),
+            founding(rec("alice's receipt", "receipt", &alice, T0 + 2 * day)),
+            founding(rec("mallory's receipt", "receipt", &mallory, T0 + 2 * day)),
+            rec("alice's closure", "thread_closure", &alice, T0 + 2 * day),
+            rec(
+                "mallory's closure",
+                "thread_closure",
+                &mallory,
+                T0 + 2 * day,
+            ),
+            rec("the flood's reaction", "reply", &mallory, T0 + 2 * day),
+        ];
+        let members = HashMap::from([(community(), vec![alice.clone(), bob.clone()])]);
+        let read = read_register(
+            &recs,
+            &members,
+            [id("the flood's reaction"), id("the flood's, never seen")].into_iter(),
+            ["a file".to_string()].into_iter(),
+        );
+        let named = |ids: &HashSet<String>| -> Vec<&str> {
+            let mut names: Vec<&str> = [
+                "v alice kim",
+                "v bob kim",
+                "v kim kim",
+                "v mallory ned",
+                "v kim ned",
+                "v alice ned",
+                "alice's",
+                "alice's, her founding standing over",
                 "founding standing claimed",
+                "a reaction",
                 "one issuer",
                 "one issuer and herself",
+                "two issuers",
+                "one issuer and a voucher unseen",
+                "two issuers, one not yet",
+                "two issuers, expired",
+                "through kim's standing",
+                "mallory's voucher beside alice's",
+                "a reaction's delete",
+                "alice's delete",
+                "a delete of the unknown",
+                "a declaration",
+                "alice's placement",
+                "sponsored by alice",
+                "mallory's placement",
+                "carried, her own",
+                "carried, by a made key",
+                "alice's receipt",
+                "mallory's receipt",
+                "alice's closure",
+                "mallory's closure",
+                "the flood's reaction",
+                "the flood's, never seen",
+            ]
+            .into_iter()
+            .filter(|name| ids.contains(&id(name)))
+            .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(
+            named(&read.work),
+            [
+                "alice's",
+                "alice's closure",
+                "alice's delete",
+                "alice's placement",
+                "alice's receipt",
+                "carried, her own",
+                "sponsored by alice",
+                "through kim's standing",
+                "two issuers",
+                "v alice kim",
+                "v alice ned",
+                "v bob kim",
+                "v kim ned",
             ]
         );
+        assert!(read.work.contains("a file"));
+        assert!(read.work.contains(&community()), "the founding record");
+        assert_eq!(
+            named(&read.not_work),
+            [
+                "a declaration",
+                "a reaction",
+                "a reaction's delete",
+                "alice's, her founding standing over",
+                "carried, by a made key",
+                "founding standing claimed",
+                "mallory's voucher beside alice's",
+                "one issuer",
+                "one issuer and herself",
+                "the flood's reaction",
+                "the flood's, never seen",
+                "two issuers, expired",
+                "two issuers, one not yet",
+            ]
+        );
+        // Neither: what the register can't say.
+        //   a delete of the unknown, mallory's closure, mallory's
+        //   placement, mallory's receipt, one issuer and a voucher
+        //   unseen, v kim kim, v mallory ned
+        assert_eq!(read.unestablished, 7);
+        assert_eq!(read.work.len() + read.not_work.len() + 7, recs.len() + 2);
+    }
+
+    /// A copy's node is judged from its world's first line: the world's
+    /// log up to the session it began after it was kept. Without a log
+    /// there, or with one that shows no session begun since, nothing
+    /// says where the copy took over.
+    #[test]
+    fn a_copys_log_begins_with_its_worlds_up_to_where_it_was_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = T0 + DAY_MS;
+        let log = |events: &[StandingEvent]| {
+            let at = dir.path().join("nodes").join("kim");
+            std::fs::create_dir_all(&at).unwrap();
+            let mut out = Lines::create(&at.join("events.jsonl")).unwrap();
+            let logged: Vec<Logged> = events
+                .iter()
+                .enumerate()
+                .map(|(seq, event)| Logged {
+                    seq: seq as u64,
+                    event: event.clone(),
+                })
+                .collect();
+            write_events(&mut out, &logged).unwrap();
+            out.flush().unwrap();
+        };
+        let started = |at_ms| StandingEvent::Started { at_ms };
+        let stopped = |at_ms| StandingEvent::Stopped { at_ms };
+        // The world's last round before it was kept is on the copy's
+        // first day, a moment after it began.
+        log(&[
+            started(T0),
+            stopped(T0 + 1),
+            started(T0 + 2),
+            stopped(start + 5),
+            started(start + 6),
+            stopped(start + DAY_MS),
+        ]);
+        let before = log_before(dir.path(), "Kim", start).unwrap().unwrap();
+        assert_eq!(before.len(), 4);
+        assert_eq!(before.last().unwrap().event, stopped(start + 5));
+        // No session began at the copy's start or after.
+        log(&[started(T0), stopped(T0 + 1)]);
+        assert!(log_before(dir.path(), "Kim", start).unwrap().is_none());
+        // No log of that node.
+        assert!(log_before(dir.path(), "Ned", start).unwrap().is_none());
+    }
+
+    // A run of three nodes on disk, for `verify`. Alice (key 1) is a
+    // founding member, Bob (key 2, media endpoint key 12) serves, Kim
+    // (key 3, endpoint 13) receives, and Lee is a visitor.
+
+    const DAY: i64 = 20_000;
+    /// The run's first moment: the UTC day's start.
+    const START: i64 = DAY * DAY_MS;
+
+    fn secret(n: u8) -> SecretKey {
+        SecretKey::from_bytes(&[n; 32])
+    }
+
+    fn bob_media() -> EndpointId {
+        secret(12).public()
+    }
+
+    fn run_nodes() -> Vec<NodeInfo> {
+        [
+            ("Alice", 1, 11, Role::Founder),
+            ("Bob", 2, 12, Role::Newcomer),
+            ("Kim", 3, 13, Role::Newcomer),
+            ("Lee", 4, 14, Role::Visitor),
+        ]
+        .into_iter()
+        .map(|(name, identity, media, role)| NodeInfo {
+            name: name.into(),
+            community: if role == Role::Visitor {
+                String::new()
+            } else {
+                "Film".into()
+            },
+            identity: key(identity),
+            media: key(media),
+            endpoints: vec![key(media)],
+            role,
+            joined_ms: START - DAY_MS,
+        })
+        .collect()
+    }
+
+    /// The register: the founding record, Alice's reply by her founding
+    /// standing, and Kim's declaration.
+    fn run_recs() -> Vec<Rec> {
+        vec![
+            Rec {
+                id: community(),
+                ..rec("unused", "fixture_founding", &key(77), START - DAY_MS)
+            },
+            founding(rec("alice's reply", "reply", &key(1), START)),
+            rec("a declaration", "participation", &key(3), START),
+        ]
+    }
+
+    /// Kim asked Bob's endpoint for `what` and stored it.
+    fn served(what: &str, at_ms: i64) -> Vec<StandingEvent> {
+        let c: CommunityId = community().parse().unwrap();
+        let what: ObjectId = id(what).parse().unwrap();
+        vec![
+            StandingEvent::Asked {
+                request: 0,
+                community: c,
+                peer: bob_media(),
+                ids: vec![what],
+                at_ms,
+            },
+            StandingEvent::Came {
+                request: Some(0),
+                peer: bob_media(),
+                id: what,
+                community: Some(c),
+                kind: Some("reply".into()),
+                author: secret(1).public(),
+                came_as: CameAs::Stored { woke: 0 },
+                at_ms,
+            },
+        ]
+    }
+
+    /// Bob's endpoint named Bob for the day, with his profile, which
+    /// binds it.
+    fn named(at_ms: i64) -> Vec<StandingEvent> {
+        let c: CommunityId = community().parse().unwrap();
+        let person = Person {
+            actor: secret(2).public(),
+            name: "Bob".into(),
+            summary: None,
+            discoverable: false,
+            nodes: vec![bob_media()],
+            media_endpoints: vec![],
+            icon: None,
+            attachment: Vec::new(),
+            published: "2026-12-01T12:00:00.000Z".into(),
+        };
+        let profile = SignedObject::sign(&secret(2), &Payload::Person(person)).unwrap();
+        vec![
+            StandingEvent::Evidence {
+                id: profile.id(),
+                object: profile.clone(),
+            },
+            StandingEvent::WorkerTaken {
+                community: c,
+                endpoint: bob_media(),
+                day: DAY,
+                worker: secret(2).public(),
+                taken_as: TakenAs::Kept { credited: true },
+                limit: None,
+                assignment: DayAssignment::sign(&secret(12), c, DAY, secret(2).public()),
+                profile: profile.id(),
+                at_ms,
+            },
+        ]
+    }
+
+    fn credit(subject: u8, at_ms: i64) -> StandingEvent {
+        StandingEvent::Credited {
+            community: community().parse().unwrap(),
+            subject: secret(subject).public(),
+            day: DAY,
+            endpoint: bob_media().to_string(),
+            new_day: true,
+            source_kept: true,
+            at_ms,
+        }
+    }
+
+    fn write_log(dir: &Path, node: &str, events: Vec<StandingEvent>) {
+        let at = dir.join("nodes").join(node);
+        std::fs::create_dir_all(&at).unwrap();
+        let mut out = Lines::create(&at.join("events.jsonl")).unwrap();
+        let logged: Vec<Logged> = events
+            .into_iter()
+            .enumerate()
+            .map(|(seq, event)| Logged {
+                seq: seq as u64,
+                event,
+            })
+            .collect();
+        write_events(&mut out, &logged).unwrap();
+        out.flush().unwrap();
+    }
+
+    /// A node's home with the two tables of credited days, holding
+    /// `rows`: a subject's key and the endpoints kept as its day's
+    /// sources.
+    fn write_home(dir: &Path, node: &str, rows: &[(u8, &[String])]) -> PathBuf {
+        let at = dir.join("homes").join(node);
+        std::fs::create_dir_all(&at).unwrap();
+        let db = at.join("osp.db");
+        let _ = std::fs::remove_file(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE community_work_days (community TEXT NOT NULL, subject TEXT NOT NULL,
+                 day INTEGER NOT NULL, PRIMARY KEY (community, subject, day));
+             CREATE TABLE community_work_sources (community TEXT NOT NULL, subject TEXT NOT NULL,
+                 day INTEGER NOT NULL, endpoint TEXT NOT NULL,
+                 PRIMARY KEY (community, subject, day, endpoint));",
+        )
+        .unwrap();
+        for (subject, sources) in rows {
+            conn.execute(
+                "INSERT INTO community_work_days VALUES (?1, ?2, ?3)",
+                rusqlite::params![community(), key(*subject), DAY],
+            )
+            .unwrap();
+            for endpoint in *sources {
+                conn.execute(
+                    "INSERT INTO community_work_sources VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![community(), key(*subject), DAY, endpoint],
+                )
+                .unwrap();
+            }
+        }
+        db
+    }
+
+    fn verified(dir: &Path, copy: bool, before: Option<&Path>) -> Verified {
+        let nodes = run_nodes();
+        let recs = run_recs();
+        let members = HashMap::from([(community(), vec![key(1)])]);
+        let read = read_register(&recs, &members, std::iter::empty(), std::iter::empty());
+        verify(&Described {
+            dir,
+            nodes: &nodes,
+            did: &[],
+            recs: &recs,
+            read: &read,
+            start_ms: START,
+            end_ms: START + 2 * DAY_MS,
+            copy,
+            before,
+        })
+        .unwrap()
+    }
+
+    /// Kim's whole day: started, served `what`, the assignment, the
+    /// credit to `subject`, stopped.
+    fn a_day(what: &str, subject: u8) -> Vec<StandingEvent> {
+        let mut e = vec![StandingEvent::Started { at_ms: START }];
+        e.extend(served(what, START + 1_000));
+        e.extend(named(START + 2_000));
+        e.push(credit(subject, START + 3_000));
+        e.push(StandingEvent::Stopped {
+            at_ms: START + DAY_MS,
+        });
+        e
+    }
+
+    /// A credited day gets one of three verdicts: verified, when
+    /// something it rests on is established as work; wrongly credited,
+    /// when a rule forbids it; unverified, when no rule forbids it and
+    /// all it rests on is a record the register never saw.
+    #[test]
+    fn a_credited_day_is_verified_wrongly_credited_or_unverified() {
+        let dir = tempfile::tempdir().unwrap();
+        let days = |v: &Verified| {
+            (
+                v.verified_days,
+                v.wrong.len() as u64,
+                v.unverified_days,
+                v.allowed_days,
+            )
+        };
+        // Alice's reply, a member's by the register's walk.
+        write_log(dir.path(), "kim", a_day("alice's reply", 2));
+        let v = verified(dir.path(), false, None);
+        assert_eq!(days(&v), (1, 0, 0, 1), "{:?}", v.wrong);
+        assert_eq!((v.credits, v.served_established), (1, 1));
+        assert!(v.from_the_start);
+        // A record the register never saw.
+        write_log(dir.path(), "kim", a_day("never seen", 2));
+        let v = verified(dir.path(), false, None);
+        assert_eq!(days(&v), (0, 0, 1, 1), "{:?}", v.wrong);
+        assert_eq!((v.served_established, v.served_unknown), (0, 1));
+        assert!(
+            v.unverified[0].contains("Kim credited Bob"),
+            "{:?}",
+            v.unverified
+        );
+        // A declaration: never work.
+        write_log(dir.path(), "kim", a_day("a declaration", 2));
+        let v = verified(dir.path(), false, None);
+        assert_eq!(days(&v), (0, 1, 0, 0));
+        assert_eq!(v.wrong[0].cause, Cause::NoMember);
+        assert_eq!(v.served_ruled_out, 1);
+        // Credited to Alice, whom Bob's endpoint didn't name.
+        write_log(dir.path(), "kim", a_day("alice's reply", 1));
+        let v = verified(dir.path(), false, None);
+        assert_eq!(days(&v), (0, 1, 0, 0));
+        assert_eq!(v.wrong[0].cause, Cause::WrongIdentity);
+    }
+
+    /// Every node's tables are compared with its log, both ways, and a
+    /// home that can't be compared is counted: never passed over.
+    #[test]
+    fn every_nodes_tables_are_compared_with_its_log_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let bob = [bob_media().to_string()];
+        let other = [key(11)];
+        let both = [bob_media().to_string(), key(11)];
+        write_log(dir.path(), "kim", a_day("alice's reply", 2));
+        // The table as the log leaves it. The other three nodes have no
+        // home under the run's folder.
+        write_home(dir.path(), "kim", &[(2, &bob)]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.tables_read, v.table_rows, v.homes_absent), (1, 1, 3));
+        assert!(v.unlogged.is_empty() && v.absent.is_empty(), "{v:?}");
+        // A day the log never credited.
+        write_home(dir.path(), "kim", &[(2, &bob), (1, &bob)]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.table_rows, v.unlogged.len(), v.absent.len()), (2, 1, 0));
+        assert!(v.unlogged[0].contains("its log never credited it"));
+        // A source the log never credited, beside the one it did.
+        write_home(dir.path(), "kim", &[(2, &both)]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.unlogged.len(), v.absent.len()), (1, 0));
+        assert!(v.unlogged[0].contains("never credited that source"));
+        // The day is there and the source the log kept isn't.
+        write_home(dir.path(), "kim", &[(2, &other)]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.unlogged.len(), v.absent.len()), (1, 1));
+        assert!(v.absent[0].contains("never removed that source"));
+        // The day the log credited isn't in the table.
+        write_home(dir.path(), "kim", &[]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.table_rows, v.unlogged.len(), v.absent.len()), (0, 0, 1));
+        assert!(v.absent[0].contains("its table hasn't it"));
+        // A node with no log, a visitor's among them, credited nothing:
+        // a row in its table is one its log never credited.
+        write_home(dir.path(), "kim", &[(2, &bob)]);
+        write_home(dir.path(), "lee", &[(2, &bob)]);
+        write_home(dir.path(), "alice", &[]);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.tables_read, v.table_rows, v.homes_absent), (3, 2, 1));
+        assert_eq!(v.unlogged.len(), 1);
+        assert!(
+            v.unlogged[0].starts_with("Lee's table holds"),
+            "{:?}",
+            v.unlogged
+        );
+        // A write-ahead log beside a database: left unread, and counted.
+        let db = write_home(dir.path(), "lee", &[]);
+        std::fs::write(db.with_file_name("osp.db-wal"), b"not empty").unwrap();
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.tables_read, v.tables_unread, v.homes_absent), (2, 1, 1));
+        assert!(v.unlogged.is_empty());
+    }
+
+    /// A copy's first day. Its world's last round before it was kept is
+    /// on that day, and in that world's log: there Kim was served and
+    /// took the assignment, and the copy's own log has only the credit.
+    /// With the world's folder the day is verified and its row compared.
+    /// Without it the day is unverified, not wrong, and the row is
+    /// compared with nothing. And a credit of the first day that a rule
+    /// forbids is wrongly credited with the world's folder, where it was
+    /// left out before.
+    #[test]
+    fn a_copys_first_day_is_judged_from_its_worlds_log() {
+        let world = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let mut before = vec![StandingEvent::Started {
+            at_ms: START - DAY_MS,
+        }];
+        before.extend(served("alice's reply", START + 1));
+        before.extend(named(START + 2));
+        before.push(StandingEvent::Stopped { at_ms: START + 5 });
+        // The world went on after it was kept.
+        before.push(StandingEvent::Started { at_ms: START + 6 });
+        before.push(credit(1, START + 7));
+        before.push(StandingEvent::Stopped {
+            at_ms: START + DAY_MS,
+        });
+        write_log(world.path(), "kim", before);
+        let own = |subject: u8| {
+            vec![
+                StandingEvent::Started { at_ms: START + 6 },
+                credit(subject, START + 10),
+                StandingEvent::Stopped {
+                    at_ms: START + DAY_MS,
+                },
+            ]
+        };
+        let bob = [bob_media().to_string()];
+        write_log(copy.path(), "kim", own(2));
+        write_home(copy.path(), "kim", &[(2, &bob)]);
+
+        let v = verified(copy.path(), true, Some(world.path()));
+        assert!(v.from_the_start);
+        assert_eq!(
+            (v.credits, v.verified_days, v.wrong.len()),
+            (1, 1, 0),
+            "{:?}",
+            v.wrong
+        );
+        assert_eq!((v.before_log, v.unverified_days), (0, 0));
+        assert_eq!((v.table_rows, v.rows_before_log), (1, 0));
+        assert!(v.unlogged.is_empty() && v.absent.is_empty(), "{v:?}");
+
+        let v = verified(copy.path(), true, None);
+        assert!(!v.from_the_start);
+        assert_eq!((v.verified_days, v.wrong.len(), v.before_log), (0, 0, 1));
+        assert_eq!((v.table_rows, v.rows_before_log), (0, 1));
+        assert!(
+            v.unverified[0].contains("on the copy's first day"),
+            "{:?}",
+            v.unverified
+        );
+
+        // Credited to Alice, whom Bob's endpoint didn't name.
+        write_log(copy.path(), "kim", own(1));
+        write_home(copy.path(), "kim", &[(1, &bob)]);
+        let v = verified(copy.path(), true, Some(world.path()));
+        assert_eq!((v.verified_days, v.wrong.len(), v.before_log), (0, 1, 0));
+        assert_eq!(v.wrong[0].cause, Cause::WrongIdentity);
+        let v = verified(copy.path(), true, None);
+        assert_eq!((v.wrong.len(), v.before_log), (0, 1));
+
+        // A world's folder that has no log of the node: as without it.
+        let empty = tempfile::tempdir().unwrap();
+        let v = verified(copy.path(), true, Some(empty.path()));
+        assert!(!v.from_the_start);
+        assert_eq!(v.before_log, 1);
     }
 }

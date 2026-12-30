@@ -61,13 +61,7 @@ fn settings(dir: &Path, hostile: bool) -> Settings {
 }
 
 fn judge(dir: &Path) -> Judged {
-    marks::judge(
-        dir,
-        Options {
-            search_homes: false,
-        },
-    )
-    .unwrap()
+    marks::judge(dir, Options::default()).unwrap()
 }
 
 fn missed(judged: &Judged, sort: Sort) -> Vec<&str> {

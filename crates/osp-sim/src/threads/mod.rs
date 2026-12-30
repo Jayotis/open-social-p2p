@@ -559,6 +559,11 @@ pub struct Meta {
     /// changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<CopyOf>,
+    /// For a copy: the folder of the world it copies, as it was when the
+    /// copy ran. The judge of credited work reads that world's logs for
+    /// what each node did before the copy began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<PathBuf>,
     /// The commit the run was built from, if `OSP_COMMIT` said.
     pub commit: Option<String>,
     pub wall_secs: u64,

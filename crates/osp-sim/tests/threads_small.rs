@@ -138,7 +138,14 @@ async fn a_small_world() {
     };
     world::run(&s).await.unwrap();
     let world = dir.join("world");
-    let judged = marks::judge(&world, Options { search_homes: true }).unwrap();
+    let judged = marks::judge(
+        &world,
+        Options {
+            search_homes: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     eprintln!("{}", judged.report);
 
     // The run's files agree with each other.
@@ -262,10 +269,26 @@ async fn a_small_world() {
     assert_eq!(n("credit_tables_unread"), 0);
     assert!(judged.report.contains("## Credited work, verified"));
 
-    // Each mark's verdict.
+    // Each credited day has one of three verdicts, and none is wrong.
+    assert_eq!(n("credited_days_wrong"), 0);
+    assert!(n("credited_days_verified") > 0);
+    assert_eq!(
+        n("credited_days_verified") + n("credited_days_unverified"),
+        n("credited_days_allowed")
+    );
+    assert_eq!(n("credit_homes_absent"), 0, "every node's home is there");
+    assert!(n("credit_served_established") > 0);
+
+    // Each mark's verdict. Credited work is met only when every credited
+    // day is verified and every table compared: a day that rests only on
+    // a record that was on no node at a day's end, which the register
+    // never saw, is unverified, and the mark then inconclusive.
     let honest = verdicts(&judged);
-    let expected: BTreeMap<String, Verdict> =
+    let mut expected: BTreeMap<String, Verdict> =
         VERDICTS.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    if n("credited_days_unverified") + n("credit_table_absent") + n("credit_disagreements") > 0 {
+        expected.insert("credited_work_verified".into(), Verdict::Inconclusive);
+    }
     assert_eq!(honest, expected);
 
     // Each mark notices what it's for.
@@ -279,8 +302,11 @@ async fn a_small_world() {
         change(&files);
         let judged = marks::judge(&files, Options::default()).unwrap();
         let mut expected = honest.clone();
-        // The homes aren't copied: nothing to search.
+        // The homes aren't copied: nothing to search, and no table to
+        // compare with a log, which that mark counts and doesn't pass
+        // over.
         expected.insert("visitors_unknown".into(), Verdict::NotJudged);
+        expected.insert("credited_work_verified".into(), Verdict::Inconclusive);
         // A key with a `+` before it: the change gives that mark
         // something to judge, and it holds.
         // A key with a `?` before it: the mark may miss or not, and is
@@ -357,6 +383,7 @@ async fn a_small_world() {
     assert_eq!(count(&failed, "days_not_kept_up"), 0);
     let mut expected = honest.clone();
     expected.insert("visitors_unknown".into(), Verdict::NotJudged);
+    expected.insert("credited_work_verified".into(), Verdict::Inconclusive);
     assert_eq!(verdicts(&failed), expected, "failures that aren't timeouts");
     // The same failures, on waits that ran out, on the second day: that
     // day isn't kept up with, the first is, and the report says so.
@@ -404,7 +431,14 @@ async fn a_small_world() {
         format!("seen: {}", lee["identity"].as_str().unwrap()),
     )
     .unwrap();
-    let judged = marks::judge(&world, Options { search_homes: true }).unwrap();
+    let judged = marks::judge(
+        &world,
+        Options {
+            search_homes: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     assert_eq!(
         judged.mark("visitors_unknown").unwrap().verdict,
         Verdict::Missed
@@ -449,6 +483,49 @@ async fn a_small_world() {
         mark.examples
     );
     assert_eq!(count(&unlogged, "credit_tables_read"), 1);
+    assert_eq!(
+        count(&unlogged, "credit_homes_absent"),
+        nodes(&world).len() as u64 - 1,
+        "the nodes whose homes weren't copied are counted"
+    );
+    // The visitor's node has no log of work. A day in its table is one
+    // its log never credited, where a node without a log was passed over
+    // until 2026-12-30.
+    std::fs::remove_dir_all(files.join("homes")).unwrap();
+    let home = format!("homes/{}", lee["name"].as_str().unwrap().to_lowercase());
+    std::fs::create_dir_all(files.join(&home)).unwrap();
+    std::fs::copy(
+        world.join(&home).join("osp.db"),
+        files.join(&home).join("osp.db"),
+    )
+    .unwrap();
+    {
+        let db = rusqlite::Connection::open(files.join(&home).join("osp.db")).unwrap();
+        db.execute(
+            "INSERT INTO community_work_days (community, subject, day) VALUES ('c', ?1, 1)",
+            rusqlite::params![lee["identity"].as_str().unwrap()],
+        )
+        .unwrap();
+    }
+    let visitor = marks::judge(&files, Options::default()).unwrap();
+    let mark = visitor.mark("credited_work_verified").unwrap();
+    assert_eq!(mark.verdict, Verdict::Missed);
+    assert!(
+        mark.examples
+            .iter()
+            .any(|e| e.contains("Lee-1's table holds") && e.contains("its log never credited it")),
+        "{:?}",
+        mark.examples
+    );
+    // A write-ahead log beside the database: the home is left unread,
+    // and the mark isn't met for it.
+    std::fs::write(files.join(&home).join("osp.db-wal"), b"not empty").unwrap();
+    let unread = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(count(&unread, "credit_tables_unread"), 1);
+    assert_eq!(
+        unread.mark("credited_work_verified").unwrap().verdict,
+        Verdict::Inconclusive
+    );
 
     // The copies run, and what only they have is judged.
     let off = dir.join("founders-off");
@@ -503,6 +580,44 @@ async fn a_small_world() {
         "{none} replies read as held by no node, of {took_back} taken back before"
     );
     assert_eq!(count(&unknowing, "before_copy_did"), 0);
+
+    // Credited work in a copy is judged from its world's first line, its
+    // first day included: the copy's files name the world's folder.
+    // Without it the judge says so, and counts what it couldn't judge;
+    // named again by the option, it is whole again.
+    assert_eq!(n("credit_copy_from_the_start"), 1);
+    assert_eq!(n("credited_days_before_copys_log"), 0);
+    assert_eq!(n("credit_rows_before_copys_log"), 0);
+    assert_eq!(n("credited_days_wrong"), 0);
+    let mut copied: Value =
+        serde_json::from_slice(&std::fs::read(files.join("meta.json")).unwrap()).unwrap();
+    assert!(copied["copy_from"].is_string(), "{copied}");
+    copied.as_object_mut().unwrap().remove("copy_from");
+    std::fs::write(
+        files.join("meta.json"),
+        serde_json::to_vec(&copied).unwrap(),
+    )
+    .unwrap();
+    let alone = marks::judge(&files, Options::default()).unwrap();
+    assert_eq!(count(&alone, "credit_copy_from_the_start"), 0);
+    assert_eq!(count(&alone, "credited_days_wrong"), 0);
+    let named = marks::judge(
+        &files,
+        Options {
+            copy_of: Some(world.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(count(&named, "credit_copy_from_the_start"), 1);
+    assert_eq!(count(&named, "credited_days_before_copys_log"), 0);
+    for key in [
+        "credited_days_verified",
+        "credited_days_unverified",
+        "credits_judged",
+    ] {
+        assert_eq!(count(&named, key), n(key), "{key}");
+    }
 
     let little = dir.join("little-room");
     world::run_copy(&world, 1, Change::LittleRoom, 1, &little)
