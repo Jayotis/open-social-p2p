@@ -330,11 +330,10 @@ fn holds(node: &Node, flood: &Flood) -> usize {
 /// that moment, put it in the place of the next of its author's, and find
 /// that one in the list after.
 ///
-/// What does come again comes once from each list and is refused each
-/// time. A list gives no size, so the node asks its store of the smallest
-/// reply there is, and a reaction is a little larger than that: of an
-/// identity just below those who hold the most, an older one that would
-/// put it level with them is asked for.
+/// Nor does it ask for one twice. A list gives no size, so the node asks
+/// its store about a reply as large as the largest reaction. Asked about
+/// the smallest there is, it fetched the older ones of an identity just
+/// below those who hold the most, from each list, and refused them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newcomers_reply_that_went_is_fetched_once_however_many_peers_list_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,10 +373,7 @@ async fn a_newcomers_reply_that_went_is_fetched_once_however_many_peers_list_it(
     );
     assert!(here > 150, "Jo's node has room for {here} of the flood");
     assert_eq!(twice, 0, "replies stored more than once");
-    for came in of_flood.values().filter(|c| c.times > 1) {
-        assert!(came.times <= 5, "once from each list: {came:?}");
-        assert_eq!(came.refused, came.times - came.stored, "{came:?}");
-    }
+    assert_eq!((times, again), (of_flood.len(), 0), "asked for once");
 
     // The lists are read: rounds fetch nothing.
     for node in honest {

@@ -46,15 +46,28 @@ use super::{
     community_discussion::{
         DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused,
     },
+    community_reading::GONE_BYTES,
     community_replies, community_standing,
 };
 
 /// The least a reply that a list offers takes of a node's room, in bytes:
 /// a reaction of one character to a post. One its author took back is
-/// held without its text, and takes more with the delete it comes with. A
-/// list's entry gives no size, so what a node decides from an entry it
-/// decides for a reply of this size: any other takes as much or more.
+/// held without its text, and takes more with the delete it comes with.
+/// Any other takes as much or more: with less free than this, nothing is.
 pub(crate) const SMALLEST_REPLY: u64 = 837;
+
+/// What a reply that a list offers is taken for when the store is asked
+/// about it before a fetch, in bytes: a little more than the largest
+/// reaction there is takes. A list's entry gives no size. Asked about the
+/// smallest there is, a node where what others have to give is a hundred
+/// bytes short of a usual reaction fetches it and then refuses it: every
+/// one a list has, from every list, as often as it's listed. Asked about
+/// this, a reaction that's fetched for another's place is taken.
+///
+/// The price: one that would just have fitted is passed by. That leaves
+/// less room unused than a reply takes, or the last of those who hold more
+/// than the others with a reply more than they'd have had.
+pub(crate) const ASKED_AS: u64 = 1_100;
 
 /// The least an author's declaration takes, in bytes. The first of their
 /// replies that a node takes brings it, and the two are counted together
@@ -557,10 +570,10 @@ impl KnownLevel {
     }
 
     /// Whether those who hold more than `with_it`, but `author`, could give
-    /// `need` bytes, each until they hold no more than that. It's yes
-    /// where that isn't known: a reply gives its bytes less those of the
-    /// entry the node may keep for it.
-    fn could_give(&self, author: &str, with_it: u64, need: u64) -> bool {
+    /// `need` bytes, each until they hold no more than that. Each reply
+    /// gives its bytes less `entry`, those of the entry the node may keep
+    /// for it. It's yes where it isn't known what one has besides.
+    fn could_give(&self, author: &str, with_it: u64, need: u64, entry: u64) -> bool {
         if need == 0 {
             return true;
         }
@@ -571,7 +584,7 @@ impl KnownLevel {
                 if left <= with_it {
                     break;
                 }
-                gave += bytes;
+                gave += bytes.saturating_sub(entry);
                 left = left.saturating_sub(*bytes);
             }
             if gave >= need || (left > with_it && holder.more) {
@@ -643,8 +656,12 @@ pub(super) struct Asked<'a> {
     pub author: &'a iroh::PublicKey,
     pub published_ms: i64,
     pub id: &'a ObjectId,
-    /// What it takes, or the least it can if that isn't known.
+    /// What it takes, or what it's taken for if that isn't known.
     pub bytes: u64,
+    /// How much less than its bytes each reply gives that goes for it, for
+    /// the entry the node may keep of it. None, where it's refused only if
+    /// that's certain: the node may keep no entry.
+    pub entry: u64,
     /// Whether the declaration it names is here, if it's known which.
     pub declared: Option<bool>,
 }
@@ -831,11 +848,11 @@ impl Db {
     /// go, and the author has no older reply here whose place it could
     /// take. One of whom nothing is here brings their declaration, which
     /// is counted with it: so it's asked of each entry, and not once of
-    /// the room. A list's entry gives no size, so it's asked for the
-    /// smallest there is, and a larger one may be fetched and refused.
-    /// It's never the other way round.
-    /// Nothing about the reply is written down: the next time it's
-    /// offered the question is asked again, of what the node holds then.
+    /// the room. A list's entry gives no size, so it's asked about as the
+    /// largest reaction there is ([`ASKED_AS`]): only a larger reply, which
+    /// takes words, may be fetched and refused for its size. Nothing about
+    /// the reply is written down: the next time it's offered the question
+    /// is asked again, of what the node holds then.
     ///
     /// Not asked of a reply that may be a member's by what this node
     /// knows of its author, nor of one by an author whose standing is
@@ -850,6 +867,28 @@ impl Db {
         room: &DiscussionRoom,
         owner: &iroh::PublicKey,
     ) -> Result<bool> {
+        let asked = Asked {
+            community,
+            author,
+            published_ms,
+            id,
+            bytes: ASKED_AS,
+            entry: GONE_BYTES,
+            declared: None,
+        };
+        self.would_refuse(&asked, room, owner)
+    }
+
+    /// [`Db::discussion_would_refuse`], of a reply that takes `asked.bytes`.
+    fn would_refuse(
+        &self,
+        asked: &Asked,
+        room: &DiscussionRoom,
+        owner: &iroh::PublicKey,
+    ) -> Result<bool> {
+        let Asked {
+            community, author, ..
+        } = *asked;
         let conn = self.conn();
         let c = community.to_string();
         if author == owner || !room.newcomers_full(held(&conn, &c)?.newcomers_hold()) {
@@ -862,18 +901,10 @@ impl Db {
                                 WHERE community = ?1 AND identity IN (?2, '*'))",
             )?
             .query_row(params![c, by], |r| r.get(0))?;
-        if unsettled || may_be_a_members(&conn, community, author, published_ms)? {
+        if unsettled || may_be_a_members(&conn, community, author, asked.published_ms)? {
             return Ok(false);
         }
-        let asked = Asked {
-            community,
-            author,
-            published_ms,
-            id,
-            bytes: SMALLEST_REPLY,
-            declared: None,
-        };
-        self.level_refuses(&conn, &asked, room, Some(&owner.to_string()))
+        self.level_refuses(&conn, asked, room, Some(&owner.to_string()))
     }
 
     /// Whether the level refuses the reply `asked` past the newcomers'
@@ -909,7 +940,8 @@ impl Db {
         };
         let holds = level.holds.get(&by).copied().unwrap_or(0);
         let fits = |level: &KnownLevel, bytes: u64| {
-            level.could_give(&by, holds + bytes, bytes.saturating_sub(room.free))
+            let need = bytes.saturating_sub(room.free);
+            level.could_give(&by, holds + bytes, need, asked.entry)
         };
         if fits(level, asked.bytes) {
             let brings_none = match asked.declared {
@@ -1000,6 +1032,44 @@ pub(in crate::db) mod tests {
             .unwrap()
     }
 
+    /// Whether the store of `owner`'s node is certain to refuse `said`,
+    /// whatever it takes: the same question, of the smallest reply there
+    /// is.
+    fn surely_refused(
+        db: &Db,
+        t: &Talk,
+        said: &Said,
+        room: &DiscussionRoom,
+        owner: &PublicKey,
+    ) -> bool {
+        let (author, published_ms) = entry(said);
+        let asked = Asked {
+            community: &t.w.c,
+            author: &author,
+            published_ms,
+            id: &said.0.id(),
+            bytes: SMALLEST_REPLY,
+            entry: 0,
+            declared: None,
+        };
+        db.would_refuse(&asked, room, owner).unwrap()
+    }
+
+    /// Whether `said` is under a newcomer's reply that's held, which
+    /// doesn't go for it.
+    fn under_a_newcomers(conn: &Connection, said: &Said) -> bool {
+        let said = serde_json::to_string(&said.0).unwrap();
+        match community_replies::parsed(&said).unwrap().body {
+            CommunityBody::Reply(Reply {
+                parent: Some(above),
+                ..
+            }) => newcomers_reply_by(conn, &above.to_string())
+                .unwrap()
+                .is_some(),
+            _ => false,
+        }
+    }
+
     /// Taken with its author's declaration or not at all, as one that a
     /// pull has in hand is, on `owner`'s node.
     fn with_declaration(
@@ -1083,6 +1153,26 @@ pub(in crate::db) mod tests {
             }
             _ => got,
         }
+    }
+
+    /// The thread has as many entries of newcomers' replies that went as
+    /// fit in `half`: once one more goes it keeps none. They're of others by
+    /// the author of `like`.
+    fn entries_full(db: &Db, t: &Talk, like: &Said, half: u64, now: i64) {
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        let id = like.0.id().to_string();
+        for n in 0..gone_room(half, Part::Newcomers) {
+            let went = WentForRoom {
+                id: &format!("{n:02x}{}", &id[2..]),
+                thread: &t.thread.to_string(),
+                author: &entry(like).0.to_string(),
+                published_ms: at(2),
+                part: Part::Newcomers,
+            };
+            assert!(note_let_go(&tx, &t.w.c.to_string(), &went, half, now).unwrap());
+        }
+        tx.commit().unwrap();
     }
 
     /// Everything of the talk that's held and that waits, by ID.
@@ -1385,15 +1475,19 @@ pub(in crate::db) mod tests {
         db.discussion_bytes(&t.w.c).unwrap();
     }
 
-    /// What a node passes by without fetching is what its store would
-    /// refuse, over holdings made at random: newcomers with few and many
-    /// replies of all sizes, replies on one date, chains, replies that
-    /// wait for a declaration or for the reply above them, a member's
-    /// that waits, the owner's own, and one that was taken back.
+    /// The question before a fetch is the store's own rule, over holdings
+    /// made at random: newcomers with few and many replies of all sizes,
+    /// replies on one date, chains, replies that wait for a declaration or
+    /// for the reply above them, a member's that waits, the owner's own,
+    /// and one that was taken back.
     ///
-    /// The other way round isn't so, and the test says how often: a reply
-    /// larger than the smallest, or one whose only older reply is the one
-    /// it answers, may be fetched and refused.
+    /// Asked about the smallest reply there is, what it refuses is what
+    /// the store refuses, whatever the reply takes. Asked about the largest
+    /// reaction, as a list's entries are, it refuses that and more, and a
+    /// reaction it doesn't refuse is taken. There are two exceptions, which
+    /// a list can't tell: the reply that would go for it is the one it's
+    /// under, or is an older one of its own author's and too small. The
+    /// test says how often each comes out.
     #[test]
     fn the_store_refuses_before_a_fetch_only_what_it_would_refuse_after() {
         let t = talk();
@@ -1422,7 +1516,7 @@ pub(in crate::db) mod tests {
             .unwrap()
             .received
         };
-        let (mut passed, mut came, mut fetched_and_refused, mut unheard) = (0, 0, 0, 0);
+        let (mut passed, mut just_fits, mut came, mut in_vain, mut unheard) = (0, 0, 0, 0, 0);
         for seed in 1..=30u64 {
             let mut draw = Draw(seed * 7919);
             let (_dir, db) = listening(&t);
@@ -1506,6 +1600,7 @@ pub(in crate::db) mod tests {
                 }
                 let before = holdings(&db);
                 let pass = passes(&db, &t, &next, &full, &owner);
+                let certain = surely_refused(&db, &t, &next, &full, &owner);
                 let mut got = offered(&db, &next, full);
                 if let Received::NoRoomToWait { .. } = got {
                     let by = people.iter().find(|p| p.is() == author).unwrap();
@@ -1513,25 +1608,36 @@ pub(in crate::db) mod tests {
                     got = with_declaration(&db, &next, by, &owner, full, now);
                     unheard += 1;
                 }
-                if let Received::NoRoom { .. } = got {
-                    assert_eq!(holdings(&db), before, "seed {seed}");
-                }
-                match (pass, &got) {
-                    (true, Received::NoRoom { .. }) => passed += 1,
-                    (true, _) => panic!("seed {seed}: passed by, and the store says {got:?}"),
-                    (false, Received::NoRoom { .. }) => fetched_and_refused += 1,
-                    (false, _) => {
-                        came += 1;
-                        said.push(next);
+                let refused = matches!(got, Received::NoRoom { .. });
+                assert!(refused || !certain, "seed {seed}: the store says {got:?}");
+                assert!(pass || !certain, "seed {seed}");
+                match (pass, refused) {
+                    (true, true) => passed += 1,
+                    (true, false) => just_fits += 1,
+                    (false, false) => came += 1,
+                    (false, true) => {
+                        let dated = (dated, &*next.0.id().to_string());
+                        let conn = db.conn();
+                        let (c, by) = (t.w.c.to_string(), author.to_string());
+                        assert!(
+                            under_a_newcomers(&conn, &next)
+                                || has_older_tip(&conn, &c, &by, dated).unwrap(),
+                            "seed {seed}"
+                        );
+                        in_vain += 1;
                     }
+                }
+                match refused {
+                    true => assert_eq!(holdings(&db), before, "seed {seed}"),
+                    false => said.push(next),
                 }
             }
         }
         eprintln!(
-            "{passed} passed by, {came} fetched and taken, {fetched_and_refused} fetched and \
-             refused; {unheard} came with their author's declaration"
+            "{passed} passed by, and {just_fits} that would just have fitted; {came} fetched and \
+             taken, {in_vain} fetched and refused; {unheard} came with their author's declaration"
         );
-        assert!(passed > 50 && came > 50 && fetched_and_refused > 5 && unheard > 5);
+        assert!(passed > 50 && just_fits > 5 && came > 50 && in_vain > 0 && unheard > 5);
     }
 
     /// Asking the store before a fetch writes nothing: the database is
@@ -1831,33 +1937,27 @@ pub(in crate::db) mod tests {
         assert_eq!(gone_room(full.half, Part::Newcomers), 4);
         db.refresh_standing(&t.w.c, now).unwrap();
         let neds = ned.says(&t, None, "🍅", at(8));
-        for entries in [0, 4] {
-            let conn = db.conn();
-            let tx = conn.unchecked_transaction().unwrap();
-            for n in 0..entries {
-                let id = said[0].0.0.id().to_string();
-                let went = WentForRoom {
-                    id: &format!("{n:02x}{}", &id[2..]),
-                    thread: &t.thread.to_string(),
-                    author: &others[0].is().to_string(),
-                    published_ms: at(2),
-                    part: Part::Newcomers,
-                };
-                assert!(note_let_go(&tx, &t.w.c.to_string(), &went, full.half, now).unwrap());
+        for keeps_entries in [true, false] {
+            if !keeps_entries {
+                entries_full(&db, &t, &said[2].0, full.half, now);
             }
-            tx.commit().unwrap();
-            drop(conn);
             let before = holdings(&db);
             assert!(passes(&db, &t, &neds, &full, &jo()));
             let came = offered_with(&db, &neds, &ned, full, now);
             assert_eq!(came, Received::NoRoom { essential: false });
             assert_eq!(holdings(&db), before);
         }
-        // One more of Olga's and there's enough.
-        let more = olga.says(&t, None, "🌻", at(5));
-        offered_with(&db, &more, &olga, room(1 << 30, 1 << 30), now);
-        let full = room(full.half + 10 * size(&more), 0);
-        assert!(!passes(&db, &t, &neds, &full, &jo()));
+        // With one more of Olga's, the two that could go for it would just
+        // do. That's for a reaction as small as his, and a list doesn't
+        // say that it is. With another it's fetched, and taken.
+        let mut full = full;
+        for (day, fetched) in [(5, false), (6, true)] {
+            let more = olga.says(&t, None, "🌻", at(day));
+            offered_with(&db, &more, &olga, room(1 << 30, 1 << 30), now);
+            full = room(full.half + 10 * size(&more), 0);
+            assert!(!surely_refused(&db, &t, &neds, &full, &jo()));
+            assert_eq!(!passes(&db, &t, &neds, &full, &jo()), fetched);
+        }
         let came = offered_with(&db, &neds, &ned, full, now);
         assert_eq!(came, Received::Stored { woke: 0 });
         db.discussion_bytes(&t.w.c).unwrap();
@@ -1879,6 +1979,138 @@ pub(in crate::db) mod tests {
         let most = size(&largest) + held.evidence;
         eprintln!("a newcomer's largest reply and their declaration take {most} bytes");
         assert!(most <= LEAST_AGAIN);
+    }
+
+    /// What an entry is asked about as covers every reaction there is. And
+    /// it leaves someone new heard, with their declaration, where others
+    /// hold two.
+    ///
+    /// Ned holds one reply fewer than Olga. With an older one he'd hold as
+    /// much as she does, a few bytes more than by the smallest reply there
+    /// is: asked about that, it was fetched from each list and refused each
+    /// time. Now it's passed by. A newer one comes, in the place of his
+    /// oldest.
+    #[test]
+    fn an_author_just_below_those_who_hold_the_most_isnt_asked_for() {
+        let t = talk();
+        let now = at(9);
+        let [ned, olga] = [50, 60].map(|n| Newcomer::new(&t, n));
+        let above = ned.says(&t, None, "🌱", at(3));
+        let largest = ned.says(&t, Some(&above), &"🌱".repeat(EMOJI as usize), at(3));
+        assert!(size(&largest) <= ASKED_AS);
+        let declared = serde_json::to_string(&ned.declaration).unwrap().len() as u64;
+        assert!(ASKED_AS + declared < 2 * SMALLEST_REPLY);
+
+        let (_dir, db) = listening(&t);
+        let wide = room(1 << 30, 1 << 30);
+        for n in [4, 5, 6] {
+            offered_with(&db, &olga.says(&t, None, "🌻", at(n)), &olga, wide, now);
+        }
+        let neds = [5, 6].map(|n| ned.says(&t, None, "🌱", at(n)));
+        for said in &neds {
+            offered_with(&db, said, &ned, wide, now);
+        }
+        db.refresh_standing(&t.w.c, now).unwrap();
+        // What an entry of the one that goes takes is free.
+        let full = room(10 * 5 * size(&neds[0]), ENTRY);
+        let before = holdings(&db);
+        assert!(!surely_refused(&db, &t, &above, &full, &jo()));
+        assert!(passes(&db, &t, &above, &full, &jo()));
+        let no_room = Received::NoRoom { essential: false };
+        assert_eq!(offered_with(&db, &above, &ned, full, now), no_room);
+        assert_eq!(holdings(&db), before);
+
+        let newer = ned.says(&t, None, "🍅", at(7));
+        assert!(!passes(&db, &t, &newer, &full, &jo()));
+        assert!(taken(&db, &newer, full, now) && !held(&db, &neds[0].0));
+        db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// A reaction that's fetched for another's place is taken, however
+    /// little is free. Olga holds three replies and Ned one. For a reaction
+    /// of his to a reply of Kim's she can give one of hers, which is less
+    /// than it takes. For the first thing Nora says she can give two, which
+    /// is less than that takes with Nora's declaration.
+    ///
+    /// With nothing free the store refuses each, though the smallest reply
+    /// there is would have fitted. Asked about that one, the node fetched
+    /// every reaction like these that a list had, from every list, for as
+    /// long as nothing changed. Now they're passed by, up to the first byte
+    /// free with which any reaction would be taken. With that much these
+    /// are asked for, and taken.
+    #[test]
+    fn a_reaction_that_is_fetched_for_anothers_place_is_taken_however_little_is_free() {
+        let t = talk();
+        let (now, wide) = (at(9), room(1 << 30, 1 << 30));
+        let [ned, nora, olga] = [50, 51, 60].map(|n| Newcomer::new(&t, n));
+        let kim_s = declare(&t.w.kim, &t, at(1));
+        let kims = say(&t.w.kim, &t, None, &kim_s, founding(), "Ripe", at(2));
+        let many = "🌱".repeat(EMOJI as usize);
+        for (by, text) in [(&ned, "🌱"), (&ned, &*many), (&nora, "🔥")] {
+            let comes = by.says(&t, Some(&kims), text, at(4));
+            let (_dir, db) = listening(&t);
+            hear_with(&db, &kims, &kim_s, now).unwrap();
+            for n in [4, 5, 6] {
+                offered_with(&db, &olga.says(&t, None, "🌻", at(n)), &olga, wide, now);
+            }
+            offered_with(&db, &ned.says(&t, None, "🌱", at(5)), &ned, wide, now);
+            db.refresh_standing(&t.w.c, now).unwrap();
+            let half = 10 * db.discussion_bytes(&t.w.c).unwrap().newcomers_hold();
+            let before = holdings(&db);
+            assert!(!surely_refused(&db, &t, &comes, &room(half, 0), &jo()));
+            let got = offered_with(&db, &comes, by, room(half, 0), now);
+            assert_eq!(got, Received::NoRoom { essential: false });
+            assert_eq!(holdings(&db), before);
+            let enough = (0..=ASKED_AS)
+                .find(|free| !passes(&db, &t, &comes, &room(half, *free), &jo()))
+                .unwrap();
+            let got = offered_with(&db, &comes, by, room(half, enough), now);
+            assert_eq!(got, Received::Stored { woke: 0 }, "with {enough} free");
+            db.discussion_bytes(&t.w.c).unwrap();
+        }
+    }
+
+    /// A first reply that's here and lacks its author's declaration is
+    /// refused only if that's certain. Olga's two older ones would go for
+    /// Nora's, and they're room enough only where the node keeps no entry
+    /// of them. While the thread keeps entries it's refused, once the
+    /// declaration is here. When it keeps no more it's taken. A list's
+    /// entry is passed by in both, as a node doesn't look which it is.
+    #[test]
+    fn a_first_reply_that_is_here_is_refused_only_if_that_is_certain() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (now, wide) = (at(9), room(1 << 30, 1 << 30));
+        let [nora, olga] = [50, 60].map(|n| Newcomer::new(&t, n));
+        let kim_s = declare(&t.w.kim, &t, at(1));
+        let kims = say(&t.w.kim, &t, None, &kim_s, founding(), "Ripe", at(2));
+        hear_with(&db, &kims, &kim_s, now).unwrap();
+        let olgas = [4, 5, 6].map(|n| olga.says(&t, None, "🌻", at(n)));
+        for said in &olgas {
+            offered_with(&db, said, &olga, wide, now);
+        }
+        for other in (61..67).map(|n| Newcomer::new(&t, n)) {
+            offered_with(&db, &other.says(&t, None, "🌱", at(5)), &other, wide, now);
+        }
+        db.refresh_standing(&t.w.c, now).unwrap();
+        let full = room(
+            10 * db.discussion_bytes(&t.w.c).unwrap().newcomers_hold(),
+            0,
+        );
+        assert!(gone_room(full.half, Part::Newcomers) > 2);
+        let first = nora.says(&t, Some(&kims), "🔥", at(4));
+        let before = holdings(&db);
+        assert!(passes(&db, &t, &first, &full, &jo()));
+        let no_room = Received::NoRoom { essential: false };
+        assert_eq!(offered_with(&db, &first, &nora, full, now), no_room);
+        assert_eq!(holdings(&db), before);
+
+        entries_full(&db, &t, &olgas[0], full.half, now);
+        assert!(passes(&db, &t, &first, &full, &jo()));
+        let came = offered_with(&db, &first, &nora, full, now);
+        assert_eq!(came, Received::Stored { woke: 0 });
+        assert!(olgas[..2].iter().all(|said| !held(&db, &said.0)));
+        db.discussion_bytes(&t.w.c).unwrap();
     }
 
     /// One who has just become a member is asked for as a member. Jimmy

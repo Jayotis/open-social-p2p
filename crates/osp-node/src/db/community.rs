@@ -2320,6 +2320,7 @@ impl Waiting<'_> {
                 published_ms: r.published_ms.min(self.arrived),
                 id: self.id,
                 bytes,
+                entry: 0,
                 declared: Some(declared),
             };
             !db.level_refuses(tx, &asked, room, a.owner.as_deref())?
