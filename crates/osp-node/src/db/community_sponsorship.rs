@@ -67,7 +67,7 @@ fn held<T>(
 
 /// Whether the recognition `r` counts, by what it names
 /// ([`writer::recognition_check`]).
-fn recognition_counts(
+pub(super) fn recognition_counts(
     tx: &Transaction,
     community: &CommunityId,
     r: &RecognitionFacts,

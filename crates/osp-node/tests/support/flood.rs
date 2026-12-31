@@ -79,6 +79,11 @@ pub struct Flood {
     /// The withdrawal it puts beside a placement that the node behind it
     /// sends, by the placement's ID.
     pub withdrawals: HashMap<ObjectId, SignedObject>,
+    /// What it lists itself beside discussion, in this order. Of a scope
+    /// that has some, it lists nothing of the node behind it.
+    pub others: Vec<(Scope, SignedObject)>,
+    /// Those it sends in an answer of their own.
+    pub alone: Vec<ObjectId>,
 }
 
 /// An identity nobody has heard of, with its declaration.
@@ -350,6 +355,30 @@ impl Mallory {
         }
     }
 
+    /// What it lists itself of `scope` after `after`, if it has any there.
+    fn list_of(&self, scope: Scope, after: u64) -> Option<CommunityResponse> {
+        let all = self.flood.others.iter().zip(1u64..);
+        let of_it: Vec<_> = all.filter(|((of, _), _)| *of == scope).collect();
+        let entry = |((_, obj), seq): &(&(Scope, SignedObject), u64)| HeldRecord {
+            seq: *seq,
+            id: obj.id(),
+            kind: match obj.stored_payload() {
+                Ok(Payload::Community(record)) => record.body.kind().into(),
+                other => panic!("{other:?}"),
+            },
+            author: None,
+            published_ms: None,
+            target: None,
+        };
+        (!of_it.is_empty()).then(|| CommunityResponse::Ids {
+            epoch: self.epoch(),
+            records: (of_it.iter().filter(|(_, seq)| *seq > after))
+                .map(entry)
+                .collect(),
+            more: false,
+        })
+    }
+
     /// The reactions above `record`, nearest first, a page of them.
     fn path(&self, record: &ObjectId) -> CommunityResponse {
         let flood = &self.flood;
@@ -384,6 +413,14 @@ impl Mallory {
         let mut bytes = 0;
         let withheld = self.withholds.lock().unwrap().clone();
         for id in ids.iter().filter(|id| !withheld.contains(id)) {
+            if let Some((_, obj)) = flood.others.iter().find(|(_, obj)| obj.id() == *id) {
+                let alone = |obj: &SignedObject| flood.alone.contains(&obj.id());
+                if !records.is_empty() && records.iter().chain([obj]).any(alone) {
+                    break;
+                }
+                records.push(obj.clone());
+                continue;
+            }
             let found = match (flood.place.get(id), flood.declarations.get(id)) {
                 (Some(n), _) => {
                     let drop = &flood.all[*n];
@@ -497,9 +534,21 @@ impl ProtocolHandler for Mallory {
                     self.path(record)
                 }
                 CommunityRequest::Get { community, ids } => self.get(*community, ids).await,
-                CommunityRequest::Ids { .. }
-                | CommunityRequest::Path { .. }
-                | CommunityRequest::Thread { .. } => self.pass_on(&req).await,
+                CommunityRequest::Ids {
+                    scope,
+                    after,
+                    epoch,
+                    ..
+                } => {
+                    let after = if *epoch == self.epoch() { *after } else { 0 };
+                    match self.list_of(*scope, after) {
+                        Some(list) => list,
+                        None => self.pass_on(&req).await,
+                    }
+                }
+                CommunityRequest::Path { .. } | CommunityRequest::Thread { .. } => {
+                    self.pass_on(&req).await
+                }
                 // What a node asks from its own media endpoint: taken as
                 // a peer, and it names nobody and holds no files.
                 CommunityRequest::Introduce { .. } => CommunityResponse::Introduced {

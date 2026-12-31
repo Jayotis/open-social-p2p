@@ -45,6 +45,8 @@
 //! That can't be read from the records again, so these tables aren't
 //! views.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use iroh::PublicKey;
 use osp_proto::{
@@ -57,8 +59,8 @@ use osp_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Db, community_sponsorship, community_standing, community_threads, community_vouching,
-    community_walk, community_writer::parsed,
+    Db, community_behind::Behind, community_sponsorship, community_standing, community_threads,
+    community_vouching, community_walk, community_writer::parsed,
 };
 
 pub(super) const PLACEMENT: &str = "placement";
@@ -793,7 +795,8 @@ impl Db {
     /// vouchers have been walked since are counted, or removed if they
     /// turned out not to count; placements they confirm are confirmed; and
     /// one shown for 72 hours without two receipts stops being shown, its
-    /// files no longer wanted for it.
+    /// files no longer wanted for it. The answers that brought those receipts
+    /// are told what was found of them.
     pub(crate) fn placements_round(
         &self,
         community: &CommunityId,
@@ -803,6 +806,8 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         let mut round = PlacementsRound::default();
+        // What's found of each receipt, for the answers that brought it.
+        let mut found: HashMap<ObjectId, Behind> = HashMap::new();
         let unproved: Vec<(String, String)> = tx
             .prepare_cached(
                 "SELECT c.id, r.signed FROM community_receipts c
@@ -815,7 +820,7 @@ impl Db {
             let Some(r) = ReceiptFacts::of(id.parse()?, &parsed(&signed)?) else {
                 continue;
             };
-            match receipt_basis(&tx, community, &r)? {
+            let behind = match receipt_basis(&tx, community, &r)? {
                 BasisCheck::Holds => {
                     tx.execute(
                         "UPDATE community_receipts SET counts = 1 WHERE id = ?1",
@@ -826,13 +831,16 @@ impl Db {
                     if confirm(&tx, community, &r.placement)? {
                         round.confirmed += 1;
                     }
+                    Behind::Member
                 }
-                BasisCheck::Fails(_) => {
+                BasisCheck::Fails(why) => {
                     super::community_budget::remove_record(&tx, &c, &id)?;
                     round.refused += 1;
+                    Behind::Refused(why)
                 }
-                BasisCheck::Unknown { .. } => {}
-            }
+                BasisCheck::Unknown { undecided } => Behind::Unknown(undecided),
+            };
+            found.insert(r.id, behind);
         }
         let over: Vec<String> = tx
             .prepare_cached(
@@ -853,6 +861,8 @@ impl Db {
         }
         round.unshown = over.len();
         tx.commit()?;
+        drop(conn);
+        self.receipts_checked(community, &found, now)?;
         Ok(round)
     }
 

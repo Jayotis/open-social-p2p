@@ -464,6 +464,29 @@ pub enum StandingEvent {
         took_ms: u64,
         at_ms: i64,
     },
+    /// What this node found of whose standing is behind a record it was
+    /// sent (ADR 0048, 5.1b), as it stored it or once the vouchers it names
+    /// were walked: `valid`, a recognized member's, so carrying it is work;
+    /// `nobody`; `refused`, with why; or `gone`, if the record went before
+    /// that was known. While it isn't known there's no line. Nor is there
+    /// one:
+    ///
+    /// - of a kind of which it's known before the record is stored: the
+    ///   founding record, a note, a reply, a declaration;
+    /// - of a voucher, whose walk is logged, but for one that's sent again;
+    /// - of what waited in the store first, or was here before, unless it
+    ///   names vouchers; and of a withdrawal stored beside its placement.
+    ///   None of these is work.
+    ///
+    /// Not in logs from before 2026-12-31.
+    Behind {
+        community: CommunityId,
+        id: ObjectId,
+        found: Cow<'static, str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        at_ms: i64,
+    },
     /// A change in the standing this node derives for `identity`: the
     /// row before (None if it had none) and after (None if it went), as
     /// `level status status_ms office link_pending next_change_ms`.

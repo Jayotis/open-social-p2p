@@ -51,7 +51,7 @@ use iroh::{EndpointId, PublicKey};
 use osp_node::community::{CameAs, Logged, Removal, StandingEvent, TakenAs};
 use osp_proto::{
     Payload, SignedObject,
-    work::{DayAssignment, VOUCHER_WAIT_MS},
+    work::{CHECK_WAIT_MS, DayAssignment},
 };
 
 use super::{
@@ -1027,7 +1027,7 @@ impl Vouched {
 
     /// Whether it has waited as long as it does, at `at_ms`.
     fn has_waited(&self, at_ms: i64) -> bool {
-        self.asked_ms + VOUCHER_WAIT_MS <= at_ms
+        self.asked_ms + CHECK_WAIT_MS <= at_ms
     }
 
     /// From when `what`, an item of this answer, counts. `voucher`: it is
@@ -1037,7 +1037,7 @@ impl Vouched {
         if self.forgotten || (voucher && !valid) {
             Counts::Never
         } else if self.waits() {
-            Counts::Without(self.asked_ms + VOUCHER_WAIT_MS)
+            Counts::Without(self.asked_ms + CHECK_WAIT_MS)
         } else {
             Counts::Found(self.decided.0, self.decided.1)
         }
@@ -2897,7 +2897,7 @@ mod tests {
             // Bad all the same, though its answer waits for it no more.
             vec![
                 pay(T + 3),
-                found("refused", T + osp_proto::work::VOUCHER_WAIT_MS + 2),
+                found("refused", T + osp_proto::work::CHECK_WAIT_MS + 2),
             ],
         ] {
             assert_eq!(causes(&day(then.clone())), [Cause::FailedCheck], "{then:?}");
@@ -2914,7 +2914,7 @@ mod tests {
     /// once.
     #[test]
     fn what_came_with_a_voucher_counts_once_thats_decided() {
-        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let half = T + osp_proto::work::CHECK_WAIT_MS;
         let pay = |at_ms| credited(2, true, at_ms);
         let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
         let (early, bad) = (Cause::NotFoundValid, Cause::FailedCheck);
@@ -3068,7 +3068,7 @@ mod tests {
 
         // The first answer had waited its half day and was credited without
         // it. It stays so when the voucher is stored again.
-        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let half = T + osp_proto::work::CHECK_WAIT_MS;
         let mut e = vec![pay(half), asks(1, alices, &[voucher(1)], half + 1)];
         e.push(voucher_came(1, alices, 1, stored(), half + 2));
         assert_eq!(causes(&with_a_voucher(true, e)), []);
@@ -3112,7 +3112,7 @@ mod tests {
     /// forgotten what waited for a walk.
     #[test]
     fn a_day_whose_voucher_was_never_shown_isnt_missed_and_isnt_called_bad() {
-        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let half = T + osp_proto::work::CHECK_WAIT_MS;
         let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
         let restarts = || {
             [

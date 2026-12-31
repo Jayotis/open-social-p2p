@@ -66,7 +66,7 @@ use tracing::{debug, info};
 
 use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
-    community_answers::{Carried, GetAnswer},
+    community_answers::GetAnswer,
     community_budget::{ROOM_RESUME_EVERY_MS, room_returned},
     community_copies::{known_holder, rank_sources},
     community_diag::{
@@ -77,6 +77,7 @@ use crate::{
     db::{
         BlobHold,
         community::{Came, sits_under},
+        community_behind,
         community_budget::{Admission, Needed},
         community_peers::{Referral, ReferralTurn, TriesOut},
         community_reopened::Before,
@@ -3998,6 +3999,7 @@ impl Pull<'_> {
             false => Needed::No,
         };
         let db = &self.core.db;
+        let known_of = community_behind::known;
         for sent in came {
             let obj = &sent.obj;
             let id = obj.id();
@@ -4016,7 +4018,7 @@ impl Pull<'_> {
                     Ok(Payload::Community(record)) if record.deletes() == Some(id)
                 );
                 let taken = match its_own {
-                    true => db.look_for(&sent.answer, delete.id(), false, || {
+                    true => db.look_for(&sent.answer, delete.id(), known_of(delete), || {
                         self.core
                             .receive_community_as(delete, Some(self.peer), sent.request)
                     }),
@@ -4051,10 +4053,15 @@ impl Pull<'_> {
                             if w.placement == id)
                 );
                 let taken = match its_own {
-                    true => db.look_for(&sent.answer, withdrawal.id(), false, || {
-                        self.core
-                            .receive_community_as(withdrawal, Some(self.peer), sent.request)
-                    }),
+                    true => {
+                        db.look_for(&sent.answer, withdrawal.id(), known_of(withdrawal), || {
+                            self.core.receive_community_as(
+                                withdrawal,
+                                Some(self.peer),
+                                sent.request,
+                            )
+                        })
+                    }
                     false => self.not_its_own(&sent, withdrawal, "withdrawal"),
                 };
                 pulled.fetched += 1;
@@ -4066,7 +4073,7 @@ impl Pull<'_> {
             }
             let began = Instant::now();
             let beside = sent.beside.as_ref();
-            let received = db.look_for(&sent.answer, id, is_voucher(obj), || {
+            let received = db.look_for(&sent.answer, id, known_of(obj), || {
                 let from = Some(self.peer);
                 let received =
                     (self.core).receive_community_unlogged(obj, beside, from, needed, !context);
@@ -4143,30 +4150,23 @@ impl Pull<'_> {
     }
 
     /// The stored record `obj`, with what came `beside` it in `answer`, is
-    /// work for whoever served it, unless it's a record no recognized
-    /// member's standing is behind (ADR 0049, 6.0i): a newcomer's reply or
-    /// its delete, a declaration. It's credited once nothing of its answer
-    /// is left to be checked ([`Db::credit_answers`]), and a voucher only
-    /// if it's found valid.
+    /// work for whoever served it, if a recognized member's standing is
+    /// behind it ([`Db::carried`]). It's credited once nothing of its answer
+    /// is left to be checked ([`Db::credit_answers`]), and one that's checked
+    /// later, a voucher say, only if it's found valid.
     pub(crate) fn carried(
         &self,
         obj: &SignedObject,
         beside: Option<&Came>,
         answer: &GetAnswer,
     ) -> Result<()> {
-        if self.core.db.community_work_to_carry(&obj.id())? {
+        self.core.db.carried(answer, obj, now_ms(), || {
             let mut bytes = serde_json::to_vec(obj)?.len() as u64;
             if let Some(beside) = beside {
                 bytes += beside.bytes()?;
             }
-            let carried = Carried {
-                bytes,
-                author: obj.signer(),
-                at_ms: now_ms(),
-            };
-            self.core.db.answers().carried(answer, &obj.id(), carried);
-        }
-        Ok(())
+            Ok(bytes)
+        })
     }
 
     /// One request, if the subscription hasn't been paused or ended since
@@ -4350,13 +4350,6 @@ fn is_reply(obj: &SignedObject) -> bool {
     matches!(
         obj.stored_payload(),
         Ok(Payload::Community(record)) if matches!(record.body, CommunityBody::Reply(_))
-    )
-}
-
-pub(crate) fn is_voucher(obj: &SignedObject) -> bool {
-    matches!(
-        obj.stored_payload(),
-        Ok(Payload::Community(record)) if matches!(record.body, CommunityBody::MembershipVoucher(_))
     )
 }
 

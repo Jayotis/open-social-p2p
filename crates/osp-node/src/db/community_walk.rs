@@ -707,6 +707,8 @@ impl Db {
             step
         };
         self.answers().walked(&step.verdicts, now);
+        // And what names one of these may be decided now.
+        self.find_behind_again(community, &step.verdicts, now)?;
         Ok(step)
     }
 
@@ -798,6 +800,7 @@ impl Db {
 
     /// A voucher's verdict as this node keeps it: `None` if it hasn't taken
     /// it in, `todo` if not yet walked.
+    #[cfg(test)]
     pub(crate) fn voucher_verdict(&self, id: &ObjectId) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -1124,9 +1127,10 @@ pub(super) mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::community::{Received, is_voucher};
-    use crate::community_answers::{Carried, GetAnswer};
+    use crate::community::Received;
+    use crate::community_answers::GetAnswer;
     use crate::db::community::{SERVABLE, servable_ids_sql, servable_one_sql};
+    use crate::db::community_behind::known;
 
     const WALK: usize = standing::WALK_BATCH;
 
@@ -3038,18 +3042,19 @@ pub(super) mod tests {
 
     /// `objs` come to `db` in one answer of `peer`'s at `at`, as a pull
     /// takes them in.
-    fn answered(db: &Db, c: &CommunityId, peer: &SecretKey, objs: &[&SignedObject], at: i64) {
+    pub(in crate::db) fn answered(
+        db: &Db,
+        c: &CommunityId,
+        peer: &SecretKey,
+        objs: &[&SignedObject],
+        at: i64,
+    ) {
         let answer = GetAnswer::new(*c, peer.public(), at);
         for obj in objs {
             let look = || db.receive_community(obj, Some(peer.public()), at, |o| o.verify());
-            let came = db.look_for(&answer, obj.id(), is_voucher(obj), look);
+            let came = db.look_for(&answer, obj.id(), known(obj), look);
             if let Ok(Received::Stored { .. }) = came {
-                let carried = Carried {
-                    bytes: 100,
-                    author: obj.signer(),
-                    at_ms: at,
-                };
-                db.answers().carried(&answer, &obj.id(), carried);
+                db.carried(&answer, obj, at, || Ok(100)).unwrap();
             }
         }
         drop(answer);
@@ -3057,14 +3062,17 @@ pub(super) mod tests {
     }
 
     /// A round at `now` walks what's here, and credits what that decided.
-    fn round(db: &Db, c: &CommunityId, now: i64) {
+    pub(in crate::db) fn round(db: &Db, c: &CommunityId, now: i64) {
         db.walk_vouchers(c, WALK, now).unwrap();
         db.credit_what_was_decided(now).unwrap();
     }
 
-    /// `peer`'s work at `db`: whose record it was on each day noted, and in
-    /// the partner record its days, and how many records its bytes are.
-    fn work_of(db: &Db, peer: &SecretKey) -> (Vec<(i64, String)>, Vec<i64>, i64) {
+    /// A peer's work: whose record it was on each day noted, and in the
+    /// partner record its days, and how many records its bytes are.
+    pub(in crate::db) type Work = (Vec<(i64, String)>, Vec<i64>, i64);
+
+    /// `peer`'s work at `db`.
+    pub(in crate::db) fn work_of(db: &Db, peer: &SecretKey) -> Work {
         let conn = db.conn();
         let peer = peer.public().to_string();
         let noted = conn
@@ -3090,7 +3098,7 @@ pub(super) mod tests {
     }
 
     /// Work on `day`, of a record each by `authors`.
-    fn on(day: i64, authors: &[&SecretKey]) -> (Vec<(i64, String)>, Vec<i64>, i64) {
+    pub(in crate::db) fn on(day: i64, authors: &[&SecretKey]) -> Work {
         let mut noted: Vec<_> = (authors.iter())
             .map(|by| (day, by.public().to_string()))
             .collect();
@@ -3098,7 +3106,7 @@ pub(super) mod tests {
         (noted, vec![day], authors.len() as i64)
     }
 
-    fn none() -> (Vec<(i64, String)>, Vec<i64>, i64) {
+    pub(in crate::db) fn none() -> Work {
         Default::default()
     }
 
@@ -3177,7 +3185,7 @@ pub(super) mod tests {
         // Faye's node sends one that was refused.
         answered(&db, &c, &faye, &[&notes[2], &bad], now);
         // Then or later: it isn't waited for, as one that's undecided is.
-        for at in [now, now + osp_proto::work::VOUCHER_WAIT_MS] {
+        for at in [now, now + osp_proto::work::CHECK_WAIT_MS] {
             round(&db, &c, at);
             for peer in [&faye, &gail, &mallory] {
                 assert_eq!(work_of(&db, peer), none());
@@ -3205,7 +3213,7 @@ pub(super) mod tests {
             subscribed(&db, &found, &c);
             (dir, db)
         };
-        let waits = osp_proto::work::VOUCHER_WAIT_MS;
+        let waits = osp_proto::work::CHECK_WAIT_MS;
 
         let (_dir, db) = listening();
         let a = voucher(&alice, c, &kim, &[], 3);

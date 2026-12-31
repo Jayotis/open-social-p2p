@@ -24,7 +24,7 @@ use std::{
     path::Path,
 };
 
-use discussion::{DAY, MINUTE, delete, media, now, rows, sign, start, write};
+use discussion::{DAY, MINUTE, delete, media, note, now, rows, sign, start, write};
 use flood::{Drop, Flood, Hints, Mallory, Stranger, forged};
 use iroh::{EndpointId, protocol::Router};
 use osp_node::{
@@ -35,17 +35,18 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, ObjectId, PublicKey, SecretKey, SignedObject,
     closing::ThreadClosure,
-    community::{CommunityDelete, ThreadId, thread_id},
-    placement::PlacementWithdrawal,
+    community::{CommunityDelete, Scope, ThreadId, thread_id},
+    placement::{PlacementWithdrawal, Receipt},
     rpc::{ClientRequest, ClientResponse},
+    sponsorship::{Sponsorship, WriterBasis},
     standing::{IssuerBasis, MembershipVoucher, POLICY},
 };
 use replies::*;
 
 /// Gardeners on the nodes of three of its founding members, with Alice's
 /// thread open in it, and Jo's node, which subscribes. Gail is a founder
-/// and a founding member too, and Hal a founding member, whose keys the
-/// test holds.
+/// and a founding member too, and Hal and Ida are founding members, whose
+/// keys the test holds.
 struct Garden {
     net: SimNet,
     alice: Node,
@@ -54,6 +55,7 @@ struct Garden {
     jo: Node,
     gail: SecretKey,
     hal: SecretKey,
+    ida: SecretKey,
     community: CommunityId,
     tomatoes: ObjectId,
 }
@@ -68,8 +70,9 @@ impl Garden {
         let kim = start(dir, &net, "Kim").await;
         let jimmy = start(dir, &net, "Jimmy").await;
         let jo = start(dir, &net, "Jo").await;
-        let (gail, hal) = (SecretKey::generate(), SecretKey::generate());
-        let (founders, others) = ([gail.public()], [gail.public(), hal.public()]);
+        let [gail, hal, ida] = [0; 3].map(|_| SecretKey::generate());
+        let founders = [gail.public()];
+        let others = [&gail, &hal, &ida].map(|k| k.public());
         let (community, tomatoes) = open_thread_by(&alice, &kim, &jimmy, &founders, &others).await;
         jo.subscribe_community(&community, Some(media(&alice).await))
             .await
@@ -83,6 +86,7 @@ impl Garden {
             jo,
             gail,
             hal,
+            ida,
             community,
             tomatoes,
         }
@@ -90,6 +94,18 @@ impl Garden {
 
     fn thread(&self) -> ThreadId {
         thread_id(&self.community, &self.tomatoes)
+    }
+
+    /// Alice's placement of her post.
+    async fn placed(&self) -> ObjectId {
+        let asked = ClientRequest::CommunityPlacements {
+            community: self.community,
+            post: self.tomatoes,
+        };
+        match self.alice.handle(asked).await {
+            ClientResponse::Placements { placements, .. } => placements[0].placement,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Jo's node gets room for `replies` reactions beside what it holds,
@@ -1815,6 +1831,143 @@ async fn a_voucher_is_no_work_until_a_round_finds_it_valid() {
     }
 }
 
+/// A record that names the vouchers that made its signer a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// Zoe's receipt for Alice's placement.
+    Receipt,
+    /// Gail's sponsorship of a post. She's a founder, and names vouchers all
+    /// the same.
+    Sponsorship,
+}
+
+/// What Mallory's peer earns at Jo's node with a record that names two
+/// vouchers, before a round walks those and after it: whose records are
+/// noted as its work, and whether it's one the node has worked with.
+///
+/// The record comes in one answer with something Hal wrote. In the first
+/// garden the vouchers are Hal's and Ida's, who are members, so its signer is
+/// one too. In the second Nora signed one, who is nobody there. The round
+/// finds that out. A receipt was the peer's to check, so what came with it
+/// waited, and nothing of that answer is work. A sponsorship wasn't, so what
+/// Hal wrote is work at once and stays that. The last is the second again,
+/// with something else of Hal's in an answer of its own.
+async fn what_it_earns(what: Naming, seed: u64) {
+    let (mut found, mut due) = (Vec::new(), Vec::new());
+    let gardens = [(false, false), (true, false), (true, true)];
+    for (seed, (nobody, beside)) in (seed..).zip(gardens) {
+        let dir = tempfile::tempdir().unwrap();
+        let garden = Garden::planted(dir.path(), seed).await;
+        let (community, jo, hal) = (garden.community, &garden.jo, &garden.hal);
+        let from = now();
+        let [zoe, nora] = [0; 2].map(|_| SecretKey::generate());
+        let signer = match what {
+            Naming::Receipt => &zoe,
+            Naming::Sponsorship => &garden.gail,
+        };
+        let other = if nobody { &nora } else { &garden.ida };
+        let vouchers = garden.vouchers_by([hal, other], &signer.public(), from);
+        let member_basis = IssuerBasis::Vouchers {
+            vouchers: vouchers.each_ref().map(|voucher| voucher.id()).into(),
+        };
+        let body = match what {
+            Naming::Receipt => CommunityBody::Receipt(Receipt {
+                placement: garden.placed().await,
+                member_basis,
+            }),
+            Naming::Sponsorship => CommunityBody::Sponsorship(Sponsorship {
+                post: ObjectId::of(b"what Zoe posted"),
+                author: zoe.public(),
+                writer_basis: WriterBasis::Founding,
+                member_basis,
+            }),
+        };
+        let record = sign(signer, Some(community), body, from + 1);
+        let [beans, peas] = ["Beans", "Peas"].map(|text| note(hal, community, text, from));
+
+        let mut flood = Flood::default();
+        let membership = vouchers.iter().map(|v| (Scope::Membership, v.clone()));
+        flood.others.extend(membership);
+        for obj in [&record, &beans] {
+            flood.others.push((Scope::Content, obj.clone()));
+        }
+        if beside {
+            flood.others.push((Scope::Content, peas.clone()));
+            flood.alone.push(peas.id());
+        }
+        let (_router, mallory) = garden.mallory(flood).await;
+        let peer = mallory.id();
+        jo.pull_community_from(&community, peer).await.unwrap();
+        let before = told(jo, peer);
+        for obj in vouchers.iter().chain([&record, &beans]) {
+            assert_eq!(before.came[&obj.id()].1, CameAs::Stored { woke: 0 });
+        }
+        let answer = |obj: &SignedObject| before.came[&obj.id()].0;
+        assert_eq!(answer(&record), answer(&beans));
+        assert!(!beside || answer(&peas) != answer(&record));
+        let worked = worked_with(jo, &community, peer);
+        jo.pull_communities().await.unwrap();
+        let mut after = told(jo, peer).noted;
+        after.sort();
+        let worked_since = worked_with(jo, &community, peer);
+        found.push((before.noted, worked, after, worked_since));
+
+        let waits = what == Naming::Receipt;
+        let hals = |yes: bool| yes.then(|| hal.public());
+        let at_once: Vec<_> = hals(!waits).into_iter().chain(hals(beside)).collect();
+        // The two vouchers and the record, and what waited with it.
+        let mut later = vec![hal.public(), other.public(), signer.public()];
+        later.extend(hals(waits));
+        later.sort();
+        later.retain(|_| !nobody);
+        let worked = !at_once.is_empty();
+        due.push((at_once, worked, later, worked || !nobody));
+        // Once: another round finds nothing more to note.
+        jo.pull_communities().await.unwrap();
+        assert_eq!(told(jo, peer).noted, []);
+    }
+    assert_eq!(found, due, "{what:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_is_no_work_until_a_round_finds_its_signer_a_member() {
+    what_it_earns(Naming::Receipt, 940).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sponsorship_is_no_work_until_a_round_finds_its_signer_a_member() {
+    what_it_earns(Naming::Sponsorship, 943).await;
+}
+
+/// Work in a community is of its own records. Jo's node carries Birds as well,
+/// and Mallory's peer lists something of that community's among Gardeners'.
+/// Gail wrote it, a member there. It's stored in Birds, and earns the peer
+/// nothing in Gardeners.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_of_another_community_is_no_work_in_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 946).await;
+    let (gardeners, jo) = (garden.community, &garden.jo);
+    let gail = || vec![garden.gail.public()];
+    let birds = found_named(&garden.alice, "Birds", gail(), gail()).await;
+    jo.subscribe_community(&birds, Some(media(&garden.alice).await))
+        .await
+        .unwrap();
+    hears(jo, birds, &[&garden.alice]).await;
+    jo.take_standing_events();
+    let theirs = note(&garden.gail, birds, "A robin", now());
+    let mut flood = Flood::default();
+    flood.others.push((Scope::Content, theirs.clone()));
+    let (_router, mallory) = garden.mallory(flood).await;
+    let peer = mallory.id();
+    jo.pull_community_from(&gardeners, peer).await.unwrap();
+    jo.pull_communities().await.unwrap();
+    let told = told(jo, peer);
+    assert_eq!(told.came[&theirs.id()].1, CameAs::Stored { woke: 0 });
+    assert_eq!(told.noted, []);
+    assert!(!worked_with(jo, &gardeners, peer));
+}
+
 /// The delete that comes beside what Gail said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WithIt {
@@ -1898,12 +2051,7 @@ async fn a_placement_with_somebody_elses_withdrawal_beside_it_is_no_work() {
     for bad in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let garden = Garden::planted(dir.path(), 958 + u64::from(bad)).await;
-        let (community, post) = (garden.community, garden.tomatoes);
-        let asked = ClientRequest::CommunityPlacements { community, post };
-        let placed = match garden.alice.handle(asked).await {
-            ClientResponse::Placements { placements, .. } => placements[0].placement,
-            other => panic!("{other:?}"),
-        };
+        let (community, placed) = (garden.community, garden.placed().await);
         let mut flood = Flood::default();
         let body = CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement: placed });
         let withdrawal = sign(&garden.gail, Some(community), body, now());
