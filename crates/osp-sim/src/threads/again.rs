@@ -7,7 +7,9 @@
 //! the run's register, a node at a time ([`Follow`]). Who held how much
 //! at an exchange is added up here, from what came, what its owner wrote,
 //! what left, and what each reply counts as by its own signed record
-//! (`marks/counted.rs`). It isn't taken from the node.
+//! (`marks/counted.rs`). It isn't taken from the node. A copy's node is
+//! followed from its world's first line, since it began with what it held
+//! there, and is judged from the copy's.
 //!
 //! **Stored again without room** is a failure (the mark
 //! `newcomers_not_stored_again_without_room`). A reply that went for room
@@ -361,6 +363,9 @@ pub struct Follow<'a> {
     order: u64,
     lost: HashMap<&'a str, u64>,
     context: Vec<AsContext>,
+    /// A copy's node, whose world's lines aren't there: nothing says what
+    /// anybody held here as the copy began.
+    blind: bool,
     done: Followed,
 }
 
@@ -447,8 +452,14 @@ impl<'a> Follow<'a> {
             order: 0,
             lost: HashMap::new(),
             context: Vec::new(),
+            blind: false,
             done: Followed::default(),
         }
+    }
+
+    /// The node is a copy's, and its world's lines aren't there.
+    pub fn blind(&mut self) {
+        self.blind = true;
     }
 
     /// The next line of the node's log.
@@ -556,6 +567,14 @@ impl<'a> Follow<'a> {
         }
     }
 
+    /// What is counted and judged begins here. The lines before this were a
+    /// copy's world's, and say what its node held as the copy began.
+    pub fn begins(&mut self) {
+        self.done = Followed::default();
+        self.goings.clear();
+        self.context.clear();
+    }
+
     /// What the node's lines came to.
     pub fn end(mut self) -> Followed {
         self.rows_until(i64::MAX, None);
@@ -658,9 +677,10 @@ impl<'a> Follow<'a> {
             });
             exchange.newcomers += 1;
             let unsure = author != comes
-                && [author, comes]
-                    .iter()
-                    .any(|who| self.replies.unsure.contains(*who));
+                && (self.blind
+                    || [author, comes]
+                        .iter()
+                        .any(|who| self.replies.unsure.contains(*who)));
             exchange.unsure |= unsure;
             if !in_order && !unsure && exchange.out_of_order.is_none() {
                 exchange.out_of_order = Some(match author == comes {
@@ -1337,6 +1357,31 @@ pub(super) mod tests {
                 made_for: made_for.map(|m| id(m).to_string()),
             });
             self
+        }
+
+        /// The lines so far.
+        pub fn len(&self) -> usize {
+            self.events.len()
+        }
+
+        /// The same for a copy that began with line `began`, and by its own
+        /// lines alone.
+        pub fn followed_from(&self, replies: &Replies, began: usize) -> Followed {
+            let mut follow = Follow::new(replies, &self.rows, Vec::new(), Vec::new());
+            let (before, copys) = self.events.split_at(began);
+            before.iter().for_each(|event| follow.saw(event));
+            follow.begins();
+            copys.iter().for_each(|event| follow.saw(event));
+            follow.end()
+        }
+
+        pub fn alone_from(&self, replies: &Replies, began: usize) -> Followed {
+            let mut follow = Follow::new(replies, &self.rows, Vec::new(), Vec::new());
+            follow.blind();
+            self.events[began..]
+                .iter()
+                .for_each(|event| follow.saw(event));
+            follow.end()
         }
 
         pub fn followed(&self, replies: &Replies, looks: &[i64]) -> Followed {

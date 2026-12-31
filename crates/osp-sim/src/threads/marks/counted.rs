@@ -634,6 +634,38 @@ mod tests {
         }
     }
 
+    /// A copy's node began with what it held in its world. Pam's three were
+    /// there before the copy, and one of them goes for Ned's once it began:
+    /// rightly, since they're more than his five. What went before isn't the
+    /// copy's to judge.
+    #[test]
+    fn a_copys_node_begins_with_what_it_held() {
+        let mut world = World::new();
+        (1..=3).for_each(|n| _ = world.says(n, "Pam", WORDS, None));
+        (50..=54).for_each(|n| _ = world.floods(n, "Ned"));
+        let replies = world.replies(&world.run());
+        let mut lines = back_at_the_door((1..=3).chain(51..=54), 50, "Ned");
+        let began = lines.len();
+        lines.comes(50, AskedAs::List, &[(1, "Pam", PAST)], STORED);
+        let f = lines.followed_from(&replies, began);
+        right(&f);
+        assert_eq!((f.judged, f.traffic.stored), (1, 1));
+        assert_eq!(f.holds[&key("Pam")], 2 * WORDS.takes());
+
+        // By the copy's own lines nobody held anything before it. One of
+        // Ned's that goes in the copy and comes back is no failure for that.
+        let mut lines = Lines::default();
+        lines.room(50_000);
+        (1..=3).chain(51..=54).for_each(|n| _ = lines.stored(n));
+        let began = lines.len();
+        lines.stored(50).room(0).goes(50, "Ned", PAST, None);
+        lines.room(5_000).room(0).tick();
+        lines.comes(50, AskedAs::List, &[(1, "Pam", PAST)], STORED);
+        right(&lines.followed_from(&replies, began));
+        let alone = lines.alone_from(&replies, began);
+        assert_eq!((alone.misses.len(), alone.unknown), (0, 1));
+    }
+
     /// Where the files don't say what a reply of either counts as, the
     /// judge can't tell an exchange in order from another: it says so, and
     /// calls it neither right nor wrong. A failure that doesn't rest on it

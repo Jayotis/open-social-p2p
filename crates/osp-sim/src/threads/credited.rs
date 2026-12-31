@@ -677,7 +677,7 @@ fn table_of(db: &Path) -> Result<judge::Table> {
 /// session the world's node started after it was kept. None if the world
 /// has no such log, or it shows no session begun at or after `start_ms`:
 /// nothing then says where the copy took over.
-fn log_before(from: &Path, name: &str, start_ms: i64) -> Result<Option<Vec<Logged>>> {
+pub(super) fn log_before(from: &Path, name: &str, start_ms: i64) -> Result<Option<Vec<Logged>>> {
     let path = from
         .join("nodes")
         .join(name.to_lowercase())

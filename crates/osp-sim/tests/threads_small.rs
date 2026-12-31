@@ -17,6 +17,9 @@
 //!   changing one of the run's files by hand: it is missed, and no mark
 //!   but those that must go with it changes.
 
+#[path = "support/holds.rs"]
+mod holds;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -657,6 +660,13 @@ async fn a_small_world() {
     let judged = marks::judge(&off, Options::default()).unwrap();
     eprintln!("{}", judged.report);
     let n = |key: &str| judged.counts.get(key).copied().unwrap_or(0);
+    // Its nodes began with what they held in the world, and the judge of
+    // what is stored again counts from there: what it adds up is what the
+    // nodes' rows come to, as in the world itself.
+    let whole = marks::judge(&world, Options::default()).unwrap();
+    let compared = [(&world, &whole), (&off, &judged)]
+        .map(|(run, judged)| holds::the_judge_adds_up_what_the_nodes_hold(run, judged));
+    assert!(compared.iter().all(|n| *n > 0), "{compared:?}");
     assert_eq!(n("did_away"), 2, "Alice's node went off, and came back");
     assert_eq!(
         n("did_deleted_post"),

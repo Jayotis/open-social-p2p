@@ -765,8 +765,30 @@ fn passed_why(why: &str) -> String {
     }
 }
 
+/// What the node of `run`, a copy, logged and let go in the world at `from`
+/// before the copy began. None where that world's files don't say.
+fn before_the_copy(
+    run: &Run,
+    from: &Path,
+    name: &str,
+) -> Result<Option<(Vec<Logged>, Vec<DiscussionGone>)>> {
+    let Some(log) = credited::log_before(from, name, run.start_ms)? else {
+        return Ok(None);
+    };
+    let path = from.join("nodes").join(name.to_lowercase());
+    let path = path.join("gone.jsonl");
+    let mut rows: Vec<DiscussionGone> = match path.exists() {
+        true => read_lines(&path)?,
+        false => Vec::new(),
+    };
+    rows.retain(|row| row.at_ms < run.start_ms);
+    Ok(Some((log, rows)))
+}
+
+/// `before`: for a copy, the folder of its world.
 fn read_events(
     run: &Run,
+    before: Option<&Path>,
     replies: &Replies,
     gone: &Gone,
     taken: &mut Tally,
@@ -813,15 +835,26 @@ fn read_events(
         let own = run.recs.iter().filter(|r| {
             r.author == run.nodes[x].identity && matches!(r.kind.as_str(), "reply" | "delete")
         });
+        let earlier = match before {
+            Some(from) => before_the_copy(run, from, run.name(x))?,
+            None => None,
+        };
+        let blind = run.meta.copy.is_some() && earlier.is_none();
+        let (earlier, earlier_rows) = earlier.unwrap_or_default();
+        let rows = gone.rows.iter().filter(|(of, _)| *of == x);
         let mut follow = Follow::new(
             replies,
-            gone.rows
-                .iter()
-                .filter(|(of, _)| *of == x)
-                .map(|(_, row)| row),
+            earlier_rows.iter().chain(rows.map(|(_, row)| row)),
             looks.collect(),
             own.map(|r| (r.published_ms, r.id.clone())).collect(),
         );
+        for line in earlier {
+            follow.saw(&line.event);
+        }
+        follow.begins();
+        if blind {
+            follow.blind();
+        }
         let stream = check_stream(&path)?;
         whole.check(stream.complete(), || {
             format!(
@@ -3285,7 +3318,14 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let mut taken = Tally::default();
     let mut whole = Tally::default();
     let gone = read_gone(&run)?;
-    let mut ev = read_events(&run, &replies, &gone, &mut taken, &mut whole)?;
+    let mut ev = read_events(
+        &run,
+        before.as_deref(),
+        &replies,
+        &gone,
+        &mut taken,
+        &mut whole,
+    )?;
     let hours = read_hours(&run)?;
     let days = read_days(&run, &gone)?;
     let bad_days: BTreeSet<i64> = days
@@ -3712,7 +3752,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             4,
             Sort::Integrity,
             "No newcomer's reply that a node let go for room is stored on that node again while the room there is as it was.",
-            "As amended on 2026-12-30. Judged: each time a newcomer's reply went from a subscriber's node for another newcomer's past their tenth, for a member's, or because the community was over its room. It fails if the node stores that reply again and none of these holds: no newcomer's reply went for it, so it took free room; or room for a reply of its size had come free since it went (or its author's holdings among the newcomers' had fallen otherwise than for room: a delete of theirs, a closure, a member's answer under one of theirs), and what it took the place of was of an identity holding more than its author does with it, or was an older reply of its own author; or the node's owner opened its thread and it came by a page of it; or it came as the reply above one that waited, and one under it was stored with it. A list read again for room is no reason by itself. Who held how much is added up from what came and what left, not taken from the node. Each reply counts in it as its own signed record says: with the newcomers' unless its basis shows a recognized member, which one member's voucher alone doesn't, and at the bytes a node keeps of it. Inconclusive: stored again in a run whose lines don't say what it made room for, which are those from before 2026-12-30, or where the run's files don't say what a reply of either author counts as.",
+            "As amended on 2026-12-30. Judged: each time a newcomer's reply went from a subscriber's node for another newcomer's past their tenth, for a member's, or because the community was over its room. It fails if the node stores that reply again and none of these holds: no newcomer's reply went for it, so it took free room; or room for a reply of its size had come free since it went (or its author's holdings among the newcomers' had fallen otherwise than for room: a delete of theirs, a closure, a member's answer under one of theirs), and what it took the place of was of an identity holding more than its author does with it, or was an older reply of its own author; or the node's owner opened its thread and it came by a page of it; or it came as the reply above one that waited, and one under it was stored with it. A list read again for room is no reason by itself. Who held how much is added up from what came and what left, not taken from the node. Each reply counts in it as its own signed record says: with the newcomers' unless its basis shows a recognized member, which one member's voucher alone doesn't, and at the bytes a node keeps of it. Inconclusive: stored again in a run whose lines don't say what it made room for, which are those from before 2026-12-30, or where the run's files don't say what a reply of either author counts as, or what a copy's node held as the copy began.",
         )
         .met_only_if_whole(),
         behind.mark(
