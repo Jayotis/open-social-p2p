@@ -10,7 +10,7 @@
 //! is the measured world's to say; what this one showed is in the plan.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     path::Path,
 };
 
@@ -98,9 +98,9 @@ enum Planted {
     /// but the files say that another newcomer's reply went for it, and
     /// nowhere that there was room.
     WhereRoomWasFree,
-    /// As the run has it already, once room had come free; but the files say
-    /// that a person's reply went for it, who held less than its author did
-    /// with it.
+    /// From a list once room had come free, by lines that say so, and in the
+    /// place of a person's. It went from its author as the one who held the
+    /// most, so nobody else holds more than they would with it again.
     OfAPersonWhoHeldLess,
 }
 
@@ -197,59 +197,63 @@ impl Files {
         self.rows.sort_by_key(|row| row["at_ms"].as_i64());
     }
 
-    /// The replies that are held at `at`, of those that came.
+    /// The replies that came and are held at `at`.
     fn held(&self, at: i64) -> HashSet<&str> {
-        let last = |all: &mut dyn Iterator<Item = (&'_ str, i64)>, id: &str| {
-            let before = all.filter(|(other, when)| *other == id && *when < at);
-            before.map(|(_, when)| when).max()
-        };
-        let came = self.stored().filter(|(_, when, _)| *when < at);
-        came.map(|(id, ..)| id)
-            .filter(|id| {
-                let stored = last(&mut self.stored().map(|(id, when, _)| (id, when)), id);
-                stored > last(&mut self.went(), id)
-            })
-            .collect()
+        let came = self
+            .events
+            .iter()
+            .filter_map(said)
+            .filter(|(kind, what, _)| {
+                ["Came", "Woke", "Retried"].contains(kind)
+                    && what["came_as"].get("Stored").is_some()
+            });
+        let came = came.filter_map(|(_, what, when)| Some((what["id"].as_str()?, when, true)));
+        let gone = self.rows.iter().filter(|row| row["kind"] == "reply");
+        let gone =
+            gone.filter_map(|row| Some((row["id"].as_str()?, row["at_ms"].as_i64()?, false)));
+        let mut all: Vec<(i64, bool, &str)> = came
+            .chain(gone)
+            .filter(|(_, when, _)| *when <= at)
+            .map(|(id, when, there)| (when, there, id))
+            .collect();
+        all.sort_unstable();
+        let mut held = HashSet::new();
+        for (_, there, id) in all {
+            match there {
+                true => held.insert(id),
+                false => held.remove(id),
+            };
+        }
+        held
     }
 
-    /// A reply of the flood's that was stored again once there was room, and
-    /// when; and a person's that was held then by one who held less than its
-    /// author did with it. `reactions`: people's, and whose each is, and the
-    /// flood's.
-    fn of_one_who_held_less(
-        &self,
-        flood: &HashSet<String>,
-        reactions: &HashMap<String, (String, bool)>,
-    ) -> Option<(String, String, i64)> {
-        let taken: HashSet<&str> = self
-            .rows
-            .iter()
-            .filter_map(|row| row["made_for"].as_str())
-            .collect();
-        self.stored().find_map(|(id, at, from_list)| {
-            let (_, went) = self.went().find(|(gone, when)| *gone == id && *when < at)?;
-            let fits = from_list && flood.contains(id) && !taken.contains(id);
-            if !fits || !self.room_between(went, at) {
-                return None;
-            }
-            let held = self.held(at);
-            let of = |who: &str| -> Vec<&str> {
-                let theirs = held
-                    .iter()
-                    .filter(|id| reactions.get(**id).is_some_and(|(author, _)| author == who));
-                theirs.copied().collect()
-            };
-            // One of the flood's takes 947 bytes, and a person's at most
-            // 1,500.
-            let with_it = 947 * (of(&reactions[id].0).len() + 1);
-            let mut persons: Vec<&str> = held.iter().copied().collect();
-            persons.sort_unstable();
-            let person = persons.into_iter().find(|id| {
-                let (author, person) = &reactions.get(*id).cloned().unwrap_or_default();
-                *person && 1500 * of(author).len() < with_it
-            })?;
-            Some((id.to_string(), person.to_string(), at))
-        })
+    /// The line that says at `at` how the newcomers stand to their room.
+    fn room_line(&self, at: i64, pressed: bool) -> serde_json::Value {
+        let room = |line: &&serde_json::Value| line["event"]["NewcomersRoom"].is_object();
+        let mut line = self.events.iter().find(room).unwrap().clone();
+        let room = &mut line["event"]["NewcomersRoom"];
+        room["pressed"] = pressed.into();
+        room["free"] = if pressed { 0 } else { 100_000 }.into();
+        room["at_ms"] = at.into();
+        line
+    }
+
+    /// The line of the reply `id`, stored at `at` as it came from a list.
+    fn comes_line(&self, id: &str, at: i64) -> serde_json::Value {
+        let (like, ..) = self.stored().find(|(_, _, from_list)| *from_list).unwrap();
+        let came = |line: &&serde_json::Value| line["event"]["Came"]["id"] == like;
+        let mut line = self.events.iter().find(came).unwrap().clone();
+        line["event"]["Came"]["id"] = id.into();
+        line["event"]["Came"]["at_ms"] = at.into();
+        line
+    }
+
+    /// Puts `lines` right after what the node said by `went`.
+    fn splice(&mut self, went: i64, lines: Vec<serde_json::Value>) {
+        let after = |line| said(line).is_some_and(|(.., when)| when > went);
+        let place = self.events.iter().position(after);
+        let place = place.unwrap_or(self.events.len());
+        self.events.splice(place..place, lines);
     }
 
     /// Makes the change. False if this node's files have no place for it.
@@ -257,14 +261,26 @@ impl Files {
         &mut self,
         planted: Planted,
         flood: &HashSet<String>,
-        reactions: &HashMap<String, (String, bool)>,
+        persons: &HashSet<String>,
     ) -> bool {
         if planted == Planted::OfAPersonWhoHeldLess {
-            let found = self.of_one_who_held_less(flood, reactions);
-            let Some((id, other, at)) = found else {
+            let found = self.went().filter(|(id, _)| flood.contains(*id));
+            let mut found = found.filter_map(|(id, went)| {
+                let held = self.held(went);
+                let theirs = held.into_iter().filter(|id| persons.contains(*id));
+                Some((id.to_string(), theirs.min()?.to_string(), went))
+            });
+            let Some((id, person, went)) = found.next() else {
                 return false;
             };
-            self.goes_for(&other, &id, at);
+            drop(found);
+            let lines = vec![
+                self.room_line(went + 1, false),
+                self.room_line(went + 2, true),
+                self.comes_line(&id, went + 3),
+            ];
+            self.goes_for(&person, &id, went + 3);
+            self.splice(went, lines);
             return true;
         }
         if planted == Planted::WhereRoomWasFree {
@@ -306,12 +322,7 @@ impl Files {
         self.goes_for(&other, &id, at);
         // Its line, like one of a reply that came from a list and was
         // stored.
-        let (like, ..) = self.stored().find(|(_, _, from_list)| *from_list).unwrap();
-        let came = |line: &&serde_json::Value| line["event"]["Came"]["id"] == like;
-        let mut line = self.events.iter().find(came).unwrap().clone();
-        line["event"]["Came"]["id"] = id.into();
-        line["event"]["Came"]["at_ms"] = at.into();
-        let mut lines = vec![line];
+        let mut lines = vec![self.comes_line(&id, at)];
         if planted == Planted::AfterAListReadAgain {
             let peer = lines[0]["event"]["Came"]["peer"].clone();
             let community = lines[0]["event"]["Came"]["community"].clone();
@@ -322,10 +333,7 @@ impl Files {
                 serde_json::json!({ "seq": 0, "event": { "ListAgain": again } }),
             );
         }
-        let after = |line| said(line).is_some_and(|(.., when)| when > went);
-        let place = self.events.iter().position(after);
-        let place = place.unwrap_or(self.events.len());
-        self.events.splice(place..place, lines);
+        self.splice(went, lines);
         true
     }
 }
@@ -365,18 +373,14 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         .filter(|line| !answered.contains(line["author"].as_str().unwrap()))
         .map(|line| line["id"].as_str().unwrap().to_string())
         .collect();
-    // Every reaction's author, and whether it's a person of the run: not
-    // one that somebody answered.
+    // The reactions of the run's people that nobody answered.
+    let people = people(from);
     let text = |line: &serde_json::Value, key: &str| line[key].as_str().unwrap().to_string();
-    let people: HashSet<String> = people(from);
-    let reactions: HashMap<String, (String, bool)> = records
+    let persons: HashSet<String> = records
         .iter()
-        .filter(|line| line["no_basis"] == true)
-        .map(|line| (text(line, "id"), text(line, "author")))
-        .map(|(id, author)| {
-            let person = people.contains(&author) && !under.contains(id.as_str());
-            (id, (author, person))
-        })
+        .filter(|line| line["no_basis"] == true && people.contains(&text(line, "author")))
+        .map(|line| text(line, "id"))
+        .filter(|id| !under.contains(id.as_str()))
         .collect();
     for (planted, says) in [
         (Planted::InAnothersPlace, "no room had come free since"),
@@ -397,7 +401,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         nodes.sort();
         let changed = nodes.into_iter().any(|node| {
             let mut files = Files::read(node);
-            let changed = files.plant(planted, &flood, &reactions);
+            let changed = files.plant(planted, &flood, &persons);
             if changed {
                 files.write();
             }
