@@ -45,9 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     community::Received,
-    db::{
-        community_standing::Refreshed, community_threads::CLOSED, community_walk::WalkStep, now_ms,
-    },
+    db::{community_standing::Refreshed, community_threads::CLOSED, now_ms},
     node::Core,
 };
 
@@ -861,14 +859,15 @@ fn micros(d: std::time::Duration) -> u64 {
 }
 
 impl Core {
-    /// Logs that this node asked `peer` for `ids` of `community`, and
-    /// returns the request's number, if logging.
+    /// Logs that this node asked `peer` for `ids` of `community` at
+    /// `at_ms`, and returns the request's number, if logging.
     pub(crate) fn log_asked(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         ids: &[ObjectId],
         asked_as: AskedAs,
+        at_ms: i64,
     ) -> Option<u64> {
         let log = self.db.standing_log();
         let request = log.request()?;
@@ -877,7 +876,7 @@ impl Core {
             community: *community,
             peer,
             ids: ids.to_vec(),
-            at_ms: now_ms(),
+            at_ms,
             asked_as: Some(asked_as),
         });
         Some(request)
@@ -994,26 +993,6 @@ impl Core {
                 at_ms: now,
             }
         });
-    }
-
-    /// One batch of `community`'s voucher walks, logged.
-    pub(crate) fn walk_logged(&self, community: &CommunityId) -> Result<WalkStep> {
-        let started = Instant::now();
-        let walked = self
-            .db
-            .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
-        self.db.standing_log().push(|| StandingEvent::Walked {
-            community: *community,
-            verdicts: walked
-                .verdicts
-                .iter()
-                .map(|(id, v, why)| (*id, Cow::Borrowed(*v), why.clone()))
-                .collect(),
-            more: walked.more,
-            took_ms: started.elapsed().as_millis() as u64,
-            at_ms: now_ms(),
-        });
-        Ok(walked)
     }
 
     /// Brings `community`'s standing up to now, logging every row that

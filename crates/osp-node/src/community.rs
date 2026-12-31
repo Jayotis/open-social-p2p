@@ -58,7 +58,7 @@ use osp_proto::{
     rfc3339_from_ms,
     rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
-    standing::{MembershipReactivation, MembershipWithdrawal},
+    standing::{MembershipReactivation, MembershipWithdrawal, WALK_BATCH},
 };
 
 use tokio::sync::Semaphore;
@@ -1143,7 +1143,7 @@ impl Core {
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
             // "Issuer basis").
-            let walked = self.walk_logged(community)?;
+            let walked = self.db.walk_vouchers(community, WALK_BATCH, now_ms())?;
             if walked.decided > 0 {
                 debug!(
                     community = %community.fmt_short(),
@@ -1167,9 +1167,9 @@ impl Core {
             }
             timer.lap(PhaseKind::Standing);
         }
-        // What waited was looked at again, and more of what peers sent is
-        // decided.
-        self.credit_what_was_decided()?;
+        // What waited was looked at again and the vouchers were walked, so
+        // more of what peers sent is decided.
+        self.db.credit_what_was_decided(now_ms())?;
         // Work waiting for its day's worker: its endpoints asked, on new
         // connections, at most hourly each (ADR 0048 §5.1). And this node's
         // own day workers, fixed before their day starts.
@@ -2164,7 +2164,8 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
     ) -> Result<(Option<SignedObject>, Option<u64>)> {
-        let request = self.log_asked(community, peer, &[community.founding()], AskedAs::Needed);
+        let founding = [community.founding()];
+        let request = self.log_asked(community, peer, &founding, AskedAs::Needed, now_ms());
         let mut found = None;
         for obj in founding_records(conn, community).await? {
             if obj.id() == community.founding() && found.is_none() {
@@ -2936,7 +2937,7 @@ impl Core {
         let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
-        self.credit_what_was_decided()?;
+        self.db.credit_what_was_decided(now_ms())?;
         // A pause stopped it (§4.1). What came in before is kept and
         // credited, and nothing more is made of the pull: the peer isn't
         // noted as having served or failed, the node refused to go on, and
@@ -3903,13 +3904,12 @@ impl Pull<'_> {
             community: *self.community,
             ids: asked.to_vec(),
         };
-        let request = self
-            .core
-            .log_asked(self.community, self.peer, asked, asked_as);
+        let asked_ms = now_ms();
+        let request = (self.core).log_asked(self.community, self.peer, asked, asked_as, asked_ms);
         let CommunityResponse::Records { records, beside } = self.ask(&req).await? else {
             bail!("it answered `get` with something else");
         };
-        let answer = GetAnswer::new(*self.community, self.peer);
+        let answer = GetAnswer::new(*self.community, self.peer, asked_ms);
         let mut came: HashMap<ObjectId, Sent> = HashMap::new();
         for obj in records {
             if !asked.contains(&obj.id()) {
@@ -4016,7 +4016,7 @@ impl Pull<'_> {
                     Ok(Payload::Community(record)) if record.deletes() == Some(id)
                 );
                 let taken = match its_own {
-                    true => db.look_for(&sent.answer, delete.id(), || {
+                    true => db.look_for(&sent.answer, delete.id(), false, || {
                         self.core
                             .receive_community_as(delete, Some(self.peer), sent.request)
                     }),
@@ -4051,7 +4051,7 @@ impl Pull<'_> {
                             if w.placement == id)
                 );
                 let taken = match its_own {
-                    true => db.look_for(&sent.answer, withdrawal.id(), || {
+                    true => db.look_for(&sent.answer, withdrawal.id(), false, || {
                         self.core
                             .receive_community_as(withdrawal, Some(self.peer), sent.request)
                     }),
@@ -4066,11 +4066,15 @@ impl Pull<'_> {
             }
             let began = Instant::now();
             let beside = sent.beside.as_ref();
-            let received = db.look_for(&sent.answer, id, || {
-                self.core
-                    .receive_community_unlogged(obj, beside, Some(self.peer), needed, !context)
+            let received = db.look_for(&sent.answer, id, is_voucher(obj), || {
+                let from = Some(self.peer);
+                let received =
+                    (self.core).receive_community_unlogged(obj, beside, from, needed, !context);
+                // Before an answer that brought it earlier is credited
+                // without it.
+                self.log_sent(&sent, obj, &received);
+                received
             });
-            self.log_sent(&sent, obj, &received);
             self.core
                 .community_diag
                 .phase(PhaseKind::Intake, began.elapsed());
@@ -4112,7 +4116,7 @@ impl Pull<'_> {
                 Err(e) => debug!("a community record from a peer was refused: {e:#}"),
             }
         }
-        self.core.credit_answers()
+        db.credit_answers(now_ms())
     }
 
     /// What came beside the record `sent` as its `what` isn't that: `other`
@@ -4142,7 +4146,8 @@ impl Pull<'_> {
     /// work for whoever served it, unless it's a record no recognized
     /// member's standing is behind (ADR 0049, 6.0i): a newcomer's reply or
     /// its delete, a declaration. It's credited once nothing of its answer
-    /// is left to be checked ([`Core::credit_answers`]).
+    /// is left to be checked ([`Db::credit_answers`]), and a voucher only
+    /// if it's found valid.
     pub(crate) fn carried(
         &self,
         obj: &SignedObject,
@@ -4159,7 +4164,7 @@ impl Pull<'_> {
                 author: obj.signer(),
                 at_ms: now_ms(),
             };
-            self.core.db.answers().carried(answer, carried);
+            self.core.db.answers().carried(answer, &obj.id(), carried);
         }
         Ok(())
     }
@@ -4345,6 +4350,13 @@ fn is_reply(obj: &SignedObject) -> bool {
     matches!(
         obj.stored_payload(),
         Ok(Payload::Community(record)) if matches!(record.body, CommunityBody::Reply(_))
+    )
+}
+
+pub(crate) fn is_voucher(obj: &SignedObject) -> bool {
+    matches!(
+        obj.stored_payload(),
+        Ok(Payload::Community(record)) if matches!(record.body, CommunityBody::MembershipVoucher(_))
     )
 }
 
@@ -5174,7 +5186,9 @@ impl Node {
     /// round does. For tests and `osp-sim`.
     #[cfg(feature = "community-fixtures")]
     pub fn walk_community_vouchers(&self, community: &CommunityId) -> Result<()> {
-        self.core.walk_logged(community)?;
+        self.core
+            .db
+            .walk_vouchers(community, WALK_BATCH, now_ms())?;
         Ok(())
     }
 

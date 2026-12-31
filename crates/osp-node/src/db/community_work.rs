@@ -471,6 +471,21 @@ impl Db {
         authors: &BTreeSet<PublicKey>,
         now: i64,
     ) -> Result<()> {
+        self.note_work_since(community, endpoint, day, authors, now, now)
+    }
+
+    /// The same for work done at `at` that counts only `now`, once all that
+    /// came with it has been checked (`community_answers`). None is noted
+    /// from an endpoint whose work didn't count then either.
+    pub(crate) fn note_work_since(
+        &self,
+        community: &CommunityId,
+        endpoint: &EndpointId,
+        day: i64,
+        authors: &BTreeSet<PublicKey>,
+        at: i64,
+        now: i64,
+    ) -> Result<()> {
         if authors.is_empty() {
             return Ok(());
         }
@@ -483,7 +498,9 @@ impl Db {
         let e = endpoint.to_string();
         // With `SetsFull`: the author sets the endpoint-day held then.
         let mut sets_held = None;
-        let noted = if blocked(&tx, &c, &e, now)? {
+        // A block lasts far longer than work waits to count, so one that
+        // began since `at` still runs, and is found by this too.
+        let noted = if blocked(&tx, &c, &e, at)? {
             Noted::Blocked
         } else {
             match held {
@@ -1835,6 +1852,28 @@ mod tests {
         db.note_work(&other, &key(20).public(), day, &by(&[1]), T + 1)
             .unwrap();
         assert_eq!(pending(&db), 1);
+    }
+
+    /// Work may count only later than it was done, once all that came with it
+    /// has been checked. It doesn't if its endpoint was blocked when it was
+    /// done, though that's over by then, nor if bad data came in between.
+    #[test]
+    fn work_that_counts_later_is_none_of_an_endpoint_blocked_then_or_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let (c, endpoint) = (gardeners(), key(20).public());
+        let hour = 60 * 60 * 1000;
+        let over = T + KEPT_MS;
+        db.work_bad_data(&c, &endpoint, T).unwrap();
+        let waits_after = |done: i64| {
+            let (day, now) = (day_of(done), done + 2 * hour);
+            db.note_work_since(&c, &endpoint, day, &by(&[1]), done, now)
+                .unwrap();
+            pending(&db)
+        };
+        assert_eq!(waits_after(T - hour), 0, "bad data came since");
+        assert_eq!(waits_after(over - hour), 0, "it was blocked then");
+        assert_eq!(waits_after(over), 1);
     }
 
     #[test]

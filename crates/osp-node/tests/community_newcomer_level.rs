@@ -1281,10 +1281,11 @@ async fn a_reply_that_was_in_hand_is_work_unless_its_answer_had_a_bad_record() {
 /// The same of what comes for a reply that's in hand. Mallory's peer lists
 /// what Gail said and what Zoe did, who is new as a member. Gail's
 /// declaration, Zoe's, and the two vouchers Zoe's stands on come in one
-/// answer. Gail's reply is held with hers, and that and the vouchers are
-/// noted as that peer's work. In the second garden nobody signed what was
-/// sent as Gail's declaration. Her reply isn't held for want of it, and
-/// the vouchers, which are good, are stored and are no work.
+/// answer. Gail's reply is held with hers, and that and, once a round has
+/// walked them, the vouchers are noted as that peer's work. In the second
+/// garden nobody signed what was sent as Gail's declaration. Her reply
+/// isn't held for want of it, and the vouchers, which are good, are stored
+/// and are no work.
 #[tokio::test(flavor = "multi_thread")]
 async fn vouchers_that_come_with_a_bad_declaration_are_no_work() {
     for lies in [false, true] {
@@ -1319,6 +1320,7 @@ async fn vouchers_that_come_with_a_bad_declaration_are_no_work() {
         jo.pull_community_from(&community, mallory.id())
             .await
             .unwrap();
+        jo.pull_communities().await.unwrap();
 
         let (mut came, mut noted) = (HashMap::new(), HashSet::new());
         for line in jo.take_standing_events() {
@@ -1738,6 +1740,78 @@ async fn an_answer_is_no_work_until_a_round_decides_what_a_reply_of_it_is_under(
         };
         assert_eq!(after.noted, work, "bad: {bad}");
         assert_eq!(worked_with(jo, &community, mallory.id()), !bad);
+    }
+}
+
+/// And where a round walks a voucher of it. A voucher is stored before its
+/// walk, and is work once that finds it valid. Zoe names two, which come in
+/// one answer, and until the round it's nobody's work.
+///
+/// Hal and Gail are members, so in the first garden both vouchers are
+/// valid. In the second Nora signed one, who is no member: it's refused, and
+/// Hal's, which came with it, is no work either. In the third no member
+/// signed one. The last is the second again, with something Gail says in an
+/// answer of its own. That's work at once, whatever becomes of the vouchers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voucher_is_no_work_until_a_round_finds_it_valid() {
+    let gardens = [(0, false), (1, false), (2, false), (1, true)];
+    for (n, (strangers, beside)) in gardens.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (garden, gail) = garden_that_heard_gail(dir.path(), 990 + n as u64, true).await;
+        let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+        let (gails, hals) = (garden.gail.public(), garden.hal.public());
+        let from = now();
+        let mut flood = Flood::default();
+        let [zoe, nora, olga] = [0; 3].map(|_| flood.stranger(community, from));
+        let by = match strangers {
+            0 => [&garden.hal, &garden.gail],
+            1 => [&garden.hal, &nora.key],
+            _ => [&olga.key, &nora.key],
+        };
+        let vouchers = garden.vouchers_by(by, &zoe.key.public(), from);
+        let ids = vouchers.each_ref().map(|voucher| voucher.id());
+        flood.declarations.extend(ids.into_iter().zip(vouchers));
+        let basis = Some(IssuerBasis::Vouchers {
+            vouchers: ids.into(),
+        });
+        flood.says(&zoe, community, thread, None, basis, "Mine too", from + 1);
+        let founding = Some(IssuerBasis::Founding);
+        let hers = beside
+            .then(|| flood.says(&gail, community, thread, None, founding, "Hello", from + 10));
+        let (_router, mallory) = garden.mallory(flood).await;
+        let peer = mallory.id();
+        jo.pull_community_from(&community, peer).await.unwrap();
+        let case = format!("{strangers} by no member, Gail's words beside them: {beside}");
+        let before = told(jo, peer);
+        for id in ids {
+            assert_eq!(before.came[&id].1, CameAs::Stored { woke: 0 }, "{case}");
+        }
+        assert_eq!(before.came[&ids[0]].0, before.came[&ids[1]].0, "{case}");
+        if let Some(hers) = hers {
+            assert_ne!(before.came[&hers].0, before.came[&ids[0]].0, "{case}");
+        }
+        let hers = if beside { vec![gails] } else { vec![] };
+        assert_eq!(before.noted, hers, "{case}, before the walk");
+        assert_eq!(worked_with(jo, &community, peer), beside, "{case}");
+
+        jo.pull_communities().await.unwrap();
+        let mut after = told(jo, peer);
+        let held = ids.map(|id| jo.community_stored(&id).unwrap());
+        assert_eq!(held, [strangers < 2, strangers < 1], "{case}");
+        let mut work = if strangers == 0 {
+            vec![gails, hals]
+        } else {
+            vec![]
+        };
+        after.noted.sort();
+        work.sort();
+        assert_eq!(after.noted, work, "{case}");
+        let partner = worked_with(jo, &community, peer);
+        assert_eq!(partner, beside || strangers == 0, "{case}");
+
+        // Once: another round finds nothing more to note.
+        jo.pull_communities().await.unwrap();
+        assert_eq!(told(jo, peer).noted, [], "{case}");
     }
 }
 
