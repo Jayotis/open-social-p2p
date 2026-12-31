@@ -1,9 +1,10 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). It starts again from the first world once the correction is reviewed and merged.
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). The correction is reviewed and merged, and **the round began again from the first world the same day, on build a09eaca** ([below](#the-round-on-build-a09eaca-begun-again-2026-12-31)).
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Not authorized yet:** the formal runs on the corrected build, world D among them, the measurement on a single-board computer, and stage 6.6.
+- **Running:** the formal round on build a09eaca. The maintainer authorized all eleven worlds, on the conditions that were frozen.
+- **Not authorized yet:** the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -23,7 +24,7 @@ This file becomes the run's report, as `p12-standing.md` did: the marks are writ
 | A′ | **Three short copies of A:** the author's and every founder's node off; a fifth of the nodes gone for good; little room | 50 nodes, 2 to 5 days each | Talk without its author, what's still available after a loss, the horizon under pressure |
 | C | **Hostile talk,** with its control | 20 honest nodes and Mallory's 3; the control is the 20 alone. 8 days each | Aim 4: floods, a thousand free identities, deep and wide trees |
 | D | **At size:** stage 4.6's world with talk, at 100 beside a control without talk, and at 250 | 100 and 250 subscribers, 5 days | Aim 7; whether a node's cost grows with the community; and whether ordinary subscribers' replies get round, those few nodes list among them |
-| E | **One node on a single-board computer** taking in a generated month of a busy community's talk | 1 node, minutes | What talk costs the node most owners will have. After the device checks, when that machine is free |
+| E | **One node on a single-board computer** taking in a generated month of a busy community's talk | 1 node, minutes | What talk costs the node most owners will have, and what it keeps in memory of a great many newcomers ([concern 5](p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha), added 2026-12-31). After the device checks, when that machine is free |
 
 - **Every node stays online from the time it joins,** in every world. Two of A's short copies are otherwise and say so: one is the interruption aim 1 itself names, the other a fault scenario.
 - **Rules are shown below the worlds.** That every node derives the same thread in any order of arrival, that nothing deleted is shown again, and that a flood stays inside its bounds are claims about any node. Tests that build thousands of cases carry those marks, as [the tiers adopted on 2026-12-19](README.md#which-tier-carries-a-mark) say, and the worlds confirm them in ordinary traffic. The worlds carry what only a community shows: how long things take, what's available, what it costs.
@@ -1172,7 +1173,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 
 ## The formal round (frozen 2026-12-31)
 
-The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **What has run of it** is [below](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31).
+The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **What has run of it** is below: [the round on build 2c2770d](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31), which stopped, and [the one on a09eaca](#the-round-on-build-a09eaca-begun-again-2026-12-31).
 
 ### What acceptance takes
 
@@ -1386,6 +1387,16 @@ The correction keeps what each newcomer holds as the rows change, and changes no
 
 **The one case:** Kim, a member, takes back an answer, and a full node then stores it together with a reply under it. Build 2c2770d followed what newcomers hold by hand from one reply of such a path to the next, and after Kim's it was wrong. Somebody who held less could give before whoever held the most. Now whoever holds the most gives. What went was a newcomer's reply past their tenth either way. A test of its own holds it (`a_line_with_an_answer_taken_back_takes_from_whoever_holds_the_most`).
 
+### The round on build a09eaca: begun again (2026-12-31)
+
+The maintainer approved the correction on 2026-12-31 ([#660](https://github.com/Jayotis/open-social-p2p/pull/660)), the one decision it changes included: that restores the rule ADR 0049 has. The round began again that day from the first world, with seed 2027.
+
+- **The build** is main at a09eaca. Its node is 2c2770d's with that correction, and nothing else of the node or the harness differs.
+- **Everything else is as [frozen](#the-formal-round-frozen-2026-12-31):** the criteria, the order of the worlds, the seeds, the guards, the stop conditions and the archives that are checked before anything leaves the disk.
+- **Nothing is carried over.** The world that ran on 2c2770d stays that build's result, and its files are kept apart.
+
+The results are written here when the round has ended, or stopped.
+
 ## Order of work
 
 1. The five tests, each its own small PR, merged once green. **Authorized.**
@@ -1396,7 +1407,7 @@ Not authorized yet, each waiting for the maintainer's word:
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
    Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
-5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build.
+5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, begun the same day ([above](#the-round-on-build-a09eaca-begun-again-2026-12-31)).
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.
 
