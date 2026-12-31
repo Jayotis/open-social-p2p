@@ -1,9 +1,9 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. The [sizing trial](#the-sizing-trial-2026-12-31) of the corrected build has run. No formal world has.
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). It starts again from the first world once the correction is reviewed and merged.
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Not authorized yet:** the formal runs, world D among them, the measurement on a single-board computer, and stage 6.6.
+- **Not authorized yet:** the formal runs on the corrected build, world D among them, the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -762,7 +762,7 @@ A node asks its store about each entry of a list before it fetches it. The desig
 
 - **An entry costs the same at every size:** 104 steps of SQLite's engine in six statements. It looks at what its own author holds, and SQLite is told which index to use. Left to choose, it read the community's replies by date for each entry, which the measurement found.
 - **Who holds the most** is one pass over the newcomers' replies. With nothing new it isn't worked out again. The last column is what it would cost to work it out for each entry.
-- **At 100,000 replies the pass is what costs,** and only while replies come and go. Totals kept for each identity would end it ([ADR 0052](../decisions/0052-rounds-dont-read-history.md)). That is the follow-up the design names, and it wasn't built first.
+- **At 100,000 replies the pass is what costs,** and only while replies come and go. Totals kept for each identity would end it ([ADR 0052](../decisions/0052-rounds-dont-read-history.md)). That is the follow-up the design names, and it wasn't built first. *(Built on 2026-12-31, after the formal round's first world [met the case](#the-cause-measured-and-corrected) in which every reply takes another's place. The table is as it was measured then.)*
 
 A member's answer with a path of newcomers' replies above it is stored in one transaction with all of them, which holds the node's database. The longest path a pull may read is 1,000 replies. With 23,000 newcomers' replies on the node that takes 1.4 seconds in the same build, 0.2 for a path of 100 and 0.05 for one of 10 (`what_a_long_line_costs`).
 
@@ -1172,7 +1172,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 
 ## The formal round (frozen 2026-12-31)
 
-The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **No formal world has run.** The round waits for the maintainer's word on the trial's figures.
+The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **What has run of it** is [below](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31).
 
 ### What acceptance takes
 
@@ -1319,6 +1319,73 @@ The round stops, keeps everything and waits for the maintainer when:
 
 A missed delivery mark doesn't stop it. **A correction to the node ends the round:** what has run stays the verdict on that build, and a new build starts from the first world.
 
+### The round on build 2c2770d: stopped on its first world (2026-12-31)
+
+**World C with less room, seed 2027, missed an integrity mark: a node's round ran past its 3 minutes, 3 of 150.** The round stopped there, as its conditions say. The verdict stands for build 2c2770d. No other world has run on it, and none will.
+
+**What happened.** At 00:15 on the sixth day (day 5) Mallory's nodes began to offer 5,000 reactions under one reply. 18 of the 20 subscribers' nodes had no room left, so nearly each reaction they stored took another newcomer's place.
+
+| Nodes | Their longest round that day |
+| --- | --- |
+| Jan's, Kai's and Quin's, full | 205, 186 and 186 s: **missed** |
+| 15 others, full | 101 to 179 s |
+| Alice's and Jimmy's, with room | 21 and 31 s |
+
+- **It followed what gave way.** Over the 20 nodes a round took about 40 seconds, and 31 ms more for each reply that gave way: 1,700 to 4,100 of them on the full ones.
+- **What it cost.** Five slow rounds, a quarter of an hour of the world's time. Nothing was lost or wrong, and every member's reply of that day was on 95% of the subscribers within the hour.
+- **Whom it takes.** 500 identities, which cost nothing, and 5,000 signed reactions, each day anew, against nodes whose room is full.
+
+**Everything else that had something to judge was met but one.** The run's register is whole, and all 2,564 credited days are verified. Of 68,632 newcomers' replies that went for room, none was stored again without any. Nothing of a member's and no copy of a file went for a newcomer's reply past their tenth. Of 2,048 members' replies 9 missed their hour, all signed while no other node listed their author's: the miss [expected](#misses-to-expect) of a first day.
+
+The run's files are kept whole, on two disks.
+
+#### The cause, measured, and corrected
+
+**Each time a newcomer's reply gave way, the node added up again what every newcomer held,** to find who holds the most. One pass over all the community's replies here, for each one that went or came. ADR 0049 [had named it](../decisions/0049-community-threads-and-replies.md#what-it-costs-a-node) as a follow-up when the rule was built. The measurement then had one reply stored in every hundred asked about, and not every reply taking another's place.
+
+The correction keeps what each newcomer holds as the rows change, and changes nothing about who gives ([ADR 0052](../decisions/0052-rounds-dont-read-history.md#what-each-newcomer-holds-kept-as-it-changes-2026-12-31)).
+
+**The same flood on one real node, with nothing beside it** (`what_a_flood_costs_a_full_node`): a thousand identities' reactions fill its room, then 500 others' 5,000 come.
+
+| Its room | The round took, before | With the correction | Replies that gave way |
+| --- | ---: | ---: | ---: |
+| For all of it | 27.6 s | 27.8 s | 0 |
+| Full | **91.5 s** | **30.6 s** | 5,314 |
+
+**At the store, as what's held grows** (`what_a_reply_costs_that_others_go_for`). One more newcomer's reply comes to a node whose room is gone, and somebody gives for it. Steps are SQLite's engine's, all of them, for each reply that comes:
+
+| Newcomers' replies held | By how many | Of whom hold the most and have nothing that may go | Members' replies beside them | Steps, before | Now | ms, before | Now |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 100 | 0 | 0 | 19,456 | 2,860 | 2.4 | 1.9 |
+| 3,500 | 350 | 0 | 0 | 60,464 | 2,868 | 4.0 | 1.9 |
+| 14,000 | 1,400 | 0 | 0 | 232,664 | 2,867 | 20 | 1.8 |
+| 50,000 | 5,000 | 0 | 0 | 822,655 | 2,880 | 100 | 1.9 |
+| 100,000 | 10,000 | 0 | 0 | 1,642,654 | 2,879 | 236 | 2.0 |
+| 100,000 | 100 | 0 | 0 | 1,504,089 | 2,914 | 229 | 3.2 |
+| 100,000 | 50,000 | 0 | 0 | 2,202,331 | 2,556 | 261 | 2.0 |
+| 14,000 | 1,400 | 400 | 0 | 332,848 | 2,882 | 32 | 1.8 |
+| 100,000 | 10,000 | 3,000 | 0 | 2,392,186 | 2,896 | 391 | 3.2 |
+| 14,000 | 1,400 | 0 | 50,000 | 532,253 | 2,878 | 164 | 1.9 |
+| 14,000 | 1,400 | 0 | 200,000 | 1,432,253 | 2,878 | 695 | 2.0 |
+
+- **The cause is shown.** Before, 87 to 99.9 of every 100 steps were the one pass, and it grew with all the community's replies here, members' too. Where many of those who hold the most have nothing that may go it was 69: most of the rest went on asking them one after the other. Without both the cost is the same at every size, by few people or many, and beside any number of members' replies.
+- **By itself the full node stayed inside its 3 minutes.** What carried the world's nodes past them was 20 nodes on one machine at once: a reply that gave way took 31 ms there and 12 here. The growth was the node's own. By the table, 5,000 reactions that come to a node holding 100,000 newcomers' replies would have taken 20 minutes by themselves, and an hour on one with 200,000 of members'.
+- **What it costs instead** (`what_a_start_costs`, `what_a_long_line_costs`):
+  - *Next to nothing on an ordinary node.* What newcomers hold is added up the first time somebody is asked for room in a community, and kept from then on. Where newcomers never fill what they're sure of, that's never. A node opens its database in the time it took before.
+  - *One pass over the community's replies, once after a start,* on a node where they do. Each reply that gave way took that before. It takes 22 ms with this world's 14,000 newcomers' replies, and 0.7 s with 200,000 of members' beside them. Read from the test machine's disk, as when it has just started, it takes 0.2 and 1.1 s, and more on a slower one.
+  - *Memory from then on:* some 360 bytes for each newcomer who has something there, half a megabyte for 1,400 of them and 18 for 50,000. Nothing of it is on disk, and a node writes as much there as before.
+  - *A few steps more for each reply that finds room:* 987 on an ordinary node and 1,080 on one where somebody was asked, where it took 940. In time nothing that can be measured: 0.9 to 1.3 ms, before and now. A path of 1,000 stored at once takes 1.28 s where it took 1.20.
+- **What else grows with what's held** was there before, and isn't changed. ADR 0052 lists it: a member's reply that takes an older one's place on a full node, and the entries for what went once a node has as many as it keeps.
+- **What's left of the round** is storing 5,500 records, about 5 ms each. A node with room pays the same, and it doesn't grow with what's held. It isn't changed here.
+
+**Who gives is the same, but in one case that was wrong before.** The way it was worked out is kept beside the new one, for the tests alone.
+
+- **In the store's tests,** wherever a reply gives way, both ways decide on the same rows. They must let the same records go, in the same order, for the same room. Histories drawn at random do it too, with what's undone in between, and with waiting records, members and equal holdings among them.
+- **On what the failed world left.** On copies of its 20 databases, written by build 2c2770d, room was asked for 33,807 times until 40,003 records had gone: the same both ways.
+- **The two builds beside each other.** 2,480 histories drawn at random, of 160 steps each, went through both builds' stores by the ways a node uses: replies offered, paths, deletes, vouchers, restarts, more room and less. 23 differ, each first at the one case below, where build 2c2770d's own test check says that what it carried no longer matches the rows. With nothing carried, so that it adds up afresh for each reply, it does the same as the corrected build at every step of 3,488: what's held, what's refused, what goes, and what's answered before a fetch.
+
+**The one case:** Kim, a member, takes back an answer, and a full node then stores it together with a reply under it. Build 2c2770d followed what newcomers hold by hand from one reply of such a path to the next, and after Kim's it was wrong. Somebody who held less could give before whoever held the most. Now whoever holds the most gives. What went was a newcomer's reply past their tenth either way. A test of its own holds it (`a_line_with_an_answer_taken_back_takes_from_whoever_holds_the_most`).
+
 ## Order of work
 
 1. The five tests, each its own small PR, merged once green. **Authorized.**
@@ -1329,7 +1396,7 @@ Not authorized yet, each waiting for the maintainer's word:
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
    Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
-5. The formal round, one world at a time, each started when ready.
+5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build.
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.
 

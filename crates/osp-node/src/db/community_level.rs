@@ -27,11 +27,7 @@
 //! what the node holds each time the reply is offered, so the answer
 //! follows the room.
 
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet},
-    rc::Rc,
-};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use osp_proto::{
@@ -39,12 +35,16 @@ use osp_proto::{
     community::CommunityId,
     standing::{DAY_MS, Status},
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, functions::FunctionFlags, params};
+
+#[cfg(test)]
+#[path = "community_level_before.rs"]
+pub(in crate::db) mod before;
 
 use super::{
     Db,
     community_discussion::{
-        DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused,
+        DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused, tenth,
     },
     community_reading::GONE_BYTES,
     community_replies, community_standing,
@@ -86,7 +86,7 @@ pub(crate) const SMALLEST_DECLARATION: u64 = 505;
 /// A member's reply that was taken back (it has no `salt`) moves it on
 /// too: a newcomer's reply above it isn't kept with the members' by it
 /// (6.0d), and may go once it has gone.
-pub(super) const LEVEL: &str = "
+const LEVEL: &str = "
     CREATE TEMP TABLE newcomers_level (salt BLOB NOT NULL, changes INTEGER NOT NULL);
     INSERT INTO newcomers_level (salt, changes) VALUES (zeroblob(32), 0);
     CREATE TEMP TABLE newcomers_short (community TEXT PRIMARY KEY, times INTEGER NOT NULL)
@@ -114,6 +114,259 @@ pub(super) const LEVEL: &str = "
     BEGIN UPDATE newcomers_level SET changes = changes + 1; END;
     CREATE TEMP TRIGGER newcomers_level_standing_out AFTER DELETE ON community_standing
     BEGIN UPDATE newcomers_level SET changes = changes + 1; END;";
+
+/// What each newcomer holds here (`newcomers_hold`), kept as the rows
+/// change (2026-12-31). It was added up from every newcomer's reply each
+/// time one gave way or came: 5,000 reactions of a flood on nodes whose
+/// room was gone took a round past its three minutes.
+///
+/// `bytes`: their stored replies in the newcomers' part, and their records
+/// that wait. `waiting`: how many wait. `tips`: how many of the stored ones
+/// have no reply under them, which are those that may go, so that whoever
+/// has nothing to give isn't looked at. `turn`: this node's own order among
+/// those with equal bytes ([`turn`]). Two indexes, as two questions are
+/// asked: who gives ([`Level`]), and who could ([`KnownLevel`]), which goes
+/// by the key where bytes are equal.
+///
+/// **Only where it's asked for.** A community's newcomers are added up from
+/// its rows the first time somebody is asked for room there ([`add_up`]),
+/// and kept from then on until the database closes. `newcomers_added_up`
+/// has which communities those are. One whose newcomers never fill what
+/// they're sure of costs nothing: the pass reads all its replies, members'
+/// too, and each newcomer takes some 360 bytes.
+///
+/// **In memory, and never on disk.** A database of the connection's own.
+/// Not a `TEMP` table: SQLite moves those to files once they grow, and then
+/// a node with no room for such files can't go on, every reply that goes is
+/// a write to its disk, and `turn`, which rests on the node's secret, is
+/// there to be read. Keys are kept as bytes.
+///
+/// The triggers run in the transaction of whatever changed the rows, and
+/// this database is part of it: what's undone, all of it or back to a
+/// savepoint, is undone here too.
+///
+/// A reply that's the only one under another takes that one from the tips,
+/// whichever part it's in itself, and gives it back as it goes.
+const HOLDINGS: &str = "
+    ATTACH ':memory:' AS memory;
+    CREATE TABLE memory.newcomers_added_up (community BLOB PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE memory.newcomers_hold (
+        community BLOB NOT NULL,
+        author    BLOB NOT NULL,
+        bytes     INTEGER NOT NULL,
+        waiting   INTEGER NOT NULL,
+        tips      INTEGER NOT NULL,
+        turn      BLOB NOT NULL,
+        PRIMARY KEY (community, author)
+    ) WITHOUT ROWID;
+    CREATE INDEX memory.newcomers_hold_gives ON newcomers_hold (community, bytes DESC, turn)
+        WHERE tips > 0 OR waiting > 0;
+    CREATE INDEX memory.newcomers_hold_could ON newcomers_hold (community, bytes DESC, author DESC)
+        WHERE tips > 0 OR waiting > 0;
+
+    CREATE TEMP TRIGGER newcomers_hold_reply_in AFTER INSERT ON community_replies
+        WHEN NEW.part = 'newcomers'
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
+    BEGIN
+        INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+        VALUES (unhex(NEW.community), unhex(NEW.author), NEW.bytes + NEW.text_bytes, 0,
+                NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = NEW.id),
+                newcomers_turn((SELECT salt FROM newcomers_level), NEW.author))
+        ON CONFLICT (community, author)
+        DO UPDATE SET bytes = bytes + excluded.bytes, tips = tips + excluded.tips;
+    END;
+    CREATE TEMP TRIGGER newcomers_hold_reply_out AFTER DELETE ON community_replies
+        WHEN OLD.part = 'newcomers'
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
+    BEGIN
+        UPDATE newcomers_hold
+           SET bytes = bytes - OLD.bytes - OLD.text_bytes,
+               tips = tips - NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = OLD.id)
+         WHERE community = unhex(OLD.community) AND author = unhex(OLD.author);
+        DELETE FROM newcomers_hold
+         WHERE community = unhex(OLD.community) AND author = unhex(OLD.author)
+           AND bytes = 0 AND waiting = 0;
+    END;
+    CREATE TEMP TRIGGER newcomers_hold_reply_changed
+        AFTER UPDATE OF part, text_bytes ON community_replies
+        WHEN (OLD.part = 'newcomers' OR NEW.part = 'newcomers')
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
+    BEGIN
+        INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+        SELECT unhex(NEW.community), unhex(NEW.author), NEW.bytes + NEW.text_bytes, 0,
+               NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = NEW.id),
+               newcomers_turn((SELECT salt FROM newcomers_level), NEW.author)
+         WHERE NEW.part = 'newcomers'
+        ON CONFLICT (community, author)
+        DO UPDATE SET bytes = bytes + excluded.bytes, tips = tips + excluded.tips;
+        UPDATE newcomers_hold
+           SET bytes = bytes - OLD.bytes - OLD.text_bytes,
+               tips = tips - NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = OLD.id)
+         WHERE OLD.part = 'newcomers'
+           AND community = unhex(OLD.community) AND author = unhex(OLD.author);
+        DELETE FROM newcomers_hold
+         WHERE community = unhex(OLD.community) AND author = unhex(OLD.author)
+           AND bytes = 0 AND waiting = 0;
+    END;
+    CREATE TEMP TRIGGER newcomers_hold_under_in AFTER INSERT ON community_replies
+        WHEN NEW.parent IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
+         AND NOT EXISTS (SELECT 1 FROM community_replies u
+                         WHERE u.parent = NEW.parent AND u.id <> NEW.id)
+    BEGIN
+        UPDATE newcomers_hold SET tips = tips - 1
+         WHERE community = unhex(NEW.community)
+           AND author = (SELECT unhex(p.author) FROM community_replies p
+                         WHERE p.id = NEW.parent AND p.part = 'newcomers');
+    END;
+    CREATE TEMP TRIGGER newcomers_hold_under_out AFTER DELETE ON community_replies
+        WHEN OLD.parent IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
+         AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = OLD.parent)
+    BEGIN
+        UPDATE newcomers_hold SET tips = tips + 1
+         WHERE community = unhex(OLD.community)
+           AND author = (SELECT unhex(p.author) FROM community_replies p
+                         WHERE p.id = OLD.parent AND p.part = 'newcomers');
+    END;
+
+    CREATE TEMP TRIGGER newcomers_hold_waiting_in AFTER INSERT ON community_pending
+        WHEN NEW.room IS NOT NULL AND NEW.actor IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
+    BEGIN
+        INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+        VALUES (unhex(NEW.community), unhex(NEW.actor), NEW.bytes, 1, 0,
+                newcomers_turn((SELECT salt FROM newcomers_level), NEW.actor))
+        ON CONFLICT (community, author)
+        DO UPDATE SET bytes = bytes + excluded.bytes, waiting = waiting + 1;
+    END;
+    CREATE TEMP TRIGGER newcomers_hold_waiting_out AFTER DELETE ON community_pending
+        WHEN OLD.room IS NOT NULL AND OLD.actor IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
+    BEGIN
+        UPDATE newcomers_hold SET bytes = bytes - OLD.bytes, waiting = waiting - 1
+         WHERE community = unhex(OLD.community) AND author = unhex(OLD.actor);
+        DELETE FROM newcomers_hold
+         WHERE community = unhex(OLD.community) AND author = unhex(OLD.actor)
+           AND bytes = 0 AND waiting = 0;
+    END;";
+
+/// Fills [`HOLDINGS`]' tables for the community `?1` from the rows there are:
+/// one pass over its replies, by the index on their authors, in whose order
+/// they are. So nothing is sorted: SQLite sorts much in a file.
+const ADD_UP: [&str; 3] = [
+    "INSERT INTO newcomers_added_up (community) VALUES (unhex(?1))",
+    "INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+     SELECT unhex(?1), unhex(r.author), SUM(r.bytes + r.text_bytes), 0,
+            SUM(NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)),
+            newcomers_turn((SELECT salt FROM newcomers_level), r.author)
+     FROM community_replies r INDEXED BY community_replies_by_day
+     WHERE r.community = ?1 AND r.part = 'newcomers' GROUP BY r.author",
+    "INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+     SELECT unhex(?1), unhex(p.actor), p.bytes, 1, 0,
+            newcomers_turn((SELECT salt FROM newcomers_level), p.actor)
+     FROM community_pending p
+     WHERE p.community = ?1 AND p.room IS NOT NULL AND p.actor IS NOT NULL
+     ON CONFLICT (community, author)
+     DO UPDATE SET bytes = bytes + excluded.bytes, waiting = waiting + 1",
+];
+
+/// The rows of [`HOLDINGS`]' table as the replies and what waits add up to
+/// them where they've been added up, by another way than [`ADD_UP`]'s and
+/// the triggers'.
+#[cfg(any(test, debug_assertions))]
+const SUMMED: &str = "SELECT unhex(community), unhex(author), SUM(bytes), SUM(waiting), SUM(tips),
+           newcomers_turn((SELECT salt FROM newcomers_level), author)
+    FROM (SELECT r.community, r.author, r.bytes + r.text_bytes AS bytes, 0 AS waiting,
+                 NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id) AS tips
+          FROM community_replies r WHERE r.part = 'newcomers'
+          UNION ALL
+          SELECT p.community, p.actor, p.bytes, 1, 0
+          FROM community_pending p WHERE p.room IS NOT NULL AND p.actor IS NOT NULL)
+    WHERE unhex(community) IN (SELECT community FROM newcomers_added_up)
+    GROUP BY community, author";
+
+/// The order this node keeps among newcomers who hold as much as each
+/// other: whoever's key comes first under a hash keyed with its secret. Its
+/// first half, which nobody shares with another.
+fn turn(salt: &[u8; 32], author: &str) -> [u8; 16] {
+    let mut first = [0; 16];
+    blake3::Hasher::new_keyed(salt)
+        .update(author.as_bytes())
+        .finalize_xof()
+        .fill(&mut first);
+    first
+}
+
+/// Sets up what `conn` keeps of newcomers' talk. Nothing is added up yet
+/// ([`add_up`]).
+pub(super) fn keep(conn: &Connection) -> Result<()> {
+    // The triggers put an author's turn beside what they hold.
+    conn.create_scalar_function(
+        "newcomers_turn",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |of| Ok(turn(&of.get(0)?, &of.get::<String>(1)?).to_vec()),
+    )?;
+    conn.execute_batch(LEVEL)?;
+    conn.execute_batch(HOLDINGS)?;
+    Ok(())
+}
+
+/// Adds up what newcomers hold of `community`'s talk, if nobody was asked
+/// for room there since the database was opened. From here on the triggers
+/// keep it. In a transaction that's undone, this is too, and it's added up
+/// again when it's asked for next ([`add_up_ahead`]).
+pub(super) fn add_up(conn: &Connection, community: &str) -> Result<()> {
+    let is: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(?1))",
+        )?
+        .query_row(params![community], |r| r.get(0))?;
+    if is {
+        return Ok(());
+    }
+    // All of it or nothing, in whatever transaction this is, or in none.
+    conn.execute_batch("SAVEPOINT adding_up")?;
+    let added = ADD_UP
+        .iter()
+        .try_for_each(|sql| conn.execute(sql, params![community]).map(drop));
+    if added.is_err() {
+        conn.execute_batch("ROLLBACK TO adding_up")?;
+    }
+    conn.execute_batch("RELEASE adding_up")?;
+    added.context("adding up what newcomers hold")
+}
+
+/// [`add_up`], ahead of the transaction of a record that may have somebody
+/// asked for room in `room`. One that finds none is undone, and what was
+/// added up inside with it: each of a flood's would add it all up again.
+/// It's once newcomers hold over half of what they're sure of. Below that
+/// only a reply as large as the other half has anybody asked.
+pub(super) fn add_up_ahead(
+    conn: &Connection,
+    community: &CommunityId,
+    room: &DiscussionRoom,
+) -> Result<()> {
+    let c = community.to_string();
+    if 2 * held(conn, &c)?.newcomers_hold() > tenth(room.half) {
+        add_up(conn, &c)?;
+    }
+    Ok(())
+}
+
+/// How many rows of `newcomers_hold` aren't what the rows of the replies
+/// and of what waits add up to, or are missing: what a debug build checks
+/// as a database closes.
+#[cfg(any(test, debug_assertions))]
+pub(super) fn holdings_astray(conn: &Connection) -> Result<i64> {
+    let kept = "SELECT community, author, bytes, waiting, tips, turn FROM newcomers_hold";
+    let sql = format!(
+        "/* check */ SELECT (SELECT COUNT(*) FROM ({kept} EXCEPT {SUMMED}))
+             + (SELECT COUNT(*) FROM ({SUMMED} EXCEPT {kept}))"
+    );
+    Ok(conn.query_row(&sql, [], |r| r.get(0))?)
+}
 
 /// `community` was short of room for newcomers' talk: some of it went, or
 /// found none, or was passed by in a peer's list. Nothing says which: a
@@ -144,94 +397,19 @@ pub(super) struct Arriving<'a> {
     pub dated: Option<(i64, &'a str)>,
 }
 
-/// What one newcomer holds: the bytes of their stored replies in the
-/// newcomers' part and of their records that wait, and how many wait.
-#[derive(Debug, Clone, Copy, Default)]
-struct Holds {
-    bytes: u64,
-    waiting: u64,
+/// What `author` holds of the newcomers' talk here, what waits counted with
+/// what's stored. Asked once it's added up ([`add_up`]).
+fn held_by(conn: &Connection, community: &str, author: &str) -> Result<u64> {
+    let held: Option<i64> = conn
+        .prepare_cached(
+            "SELECT bytes FROM newcomers_hold WHERE community = unhex(?1) AND author = unhex(?2)",
+        )?
+        .query_row(params![community, author], |r| r.get(0))
+        .optional()?;
+    Ok(held.unwrap_or(0).max(0) as u64)
 }
 
-/// What every newcomer of a community holds here, what waits counted with
-/// what's stored. Read in one pass over the replies in their part, and the
-/// community's waiting records, which the pending table bounds.
-///
-/// That pass is the dear part of asking who gives. So a line of replies
-/// that's stored in one transaction reads it once, and it follows what
-/// goes and what comes from there on (`community_line`). Whatever else
-/// changes what newcomers hold makes it be read again.
-pub(super) struct Holdings {
-    salt: [u8; 32],
-    by: HashMap<Rc<str>, Holds>,
-    /// The most bytes first, and at equal bytes this node's own order. An
-    /// entry whose bytes aren't what `by` has is out of date. Whoever has
-    /// nothing that may go isn't here, until that changes.
-    most: BinaryHeap<Held>,
-}
-
-/// Who holds how much, and this node's own order among equals.
-type Held = (u64, Reverse<[u8; 32]>, Rc<str>);
-
-impl Holdings {
-    fn read(tx: &Transaction, community: &str) -> Result<Holdings> {
-        let mut holdings = Holdings {
-            salt: salt(tx)?,
-            by: HashMap::new(),
-            most: BinaryHeap::new(),
-        };
-        for (author, bytes) in stored_by_newcomers(tx, community)? {
-            holdings.by.entry(author.into()).or_default().bytes += bytes;
-        }
-        for (author, bytes, records) in waiting_by_signer(tx, community)? {
-            let theirs = holdings.by.entry(author.into()).or_default();
-            theirs.bytes += bytes;
-            theirs.waiting += records;
-        }
-        let who: Vec<Rc<str>> = holdings.by.keys().cloned().collect();
-        for author in who {
-            holdings.may_give(&author);
-        }
-        Ok(holdings)
-    }
-
-    fn of(&self, author: &str) -> u64 {
-        self.by.get(author).map_or(0, |theirs| theirs.bytes)
-    }
-
-    /// `author` holds something else than before, or has a reply that may
-    /// go again: they're asked by what they hold now.
-    fn may_give(&mut self, author: &Rc<str>) {
-        let bytes = self.of(author);
-        if bytes > 0 {
-            let order = blake3::keyed_hash(&self.salt, author.as_bytes());
-            self.most
-                .push((bytes, Reverse(*order.as_bytes()), author.clone()));
-        }
-    }
-
-    /// A reply of `author`'s was stored in the newcomers' part, `bytes` of
-    /// it.
-    pub fn came(&mut self, author: &str, bytes: u64) {
-        let author: Rc<str> = author.into();
-        self.by.entry(author.clone()).or_default().bytes += bytes;
-        self.may_give(&author);
-    }
-
-    /// What each holds, to be held against the rows.
-    #[cfg(test)]
-    pub fn sums(&self) -> HashMap<String, u64> {
-        let held = self.by.iter().filter(|(_, theirs)| theirs.bytes > 0);
-        held.map(|(author, theirs)| (author.to_string(), theirs.bytes))
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub fn read_again(tx: &Transaction, community: &str) -> Result<HashMap<String, u64>> {
-        Ok(Holdings::read(tx, community)?.sums())
-    }
-}
-
-/// The newcomers of a community by what each holds here ([`Holdings`]):
+/// The newcomers of a community by what each holds here ([`HOLDINGS`]):
 /// whoever holds the most gives first, one record at a time (the module's
 /// "Who gives").
 ///
@@ -259,13 +437,12 @@ pub(super) struct Level<'a> {
     /// what goes are bounded by.
     tips: Tips<'a>,
     arriving: Option<Arriving<'a>>,
-    holdings: &'a mut Holdings,
-    /// Who wrote the reply that what comes is under, if they're a
-    /// newcomer.
-    under_by: Option<String>,
-    /// Those who aren't asked for what comes and may be for the next: the
-    /// owner, its author, and whoever has nothing but the reply it's under.
-    aside: Vec<Held>,
+    /// Those who had nothing that may go for this one, but the reply it's
+    /// under, or one in the thread that's spared.
+    passed: HashSet<String>,
+    /// What went, in its order.
+    #[cfg(test)]
+    went: Vec<String>,
 }
 
 /// Who wrote the held reply `id`, if it's in the newcomers' part.
@@ -295,32 +472,25 @@ enum Gives {
 impl<'a> Level<'a> {
     /// Lets go of what newcomers have to give of `community`'s talk, by the
     /// level, until `need` bytes went or nobody who may give is left.
-    /// Returns the bytes. `kept`: what they hold, if it's known already,
-    /// and as it is afterwards.
+    /// Returns the bytes.
     pub fn give(
         tx: &'a Transaction<'a>,
         community: &'a str,
         tips: Tips<'a>,
         arriving: Option<Arriving<'a>>,
         need: u64,
-        kept: &'a mut Option<Holdings>,
     ) -> Result<u64> {
-        let holdings = match kept {
-            Some(holdings) => holdings,
-            None => kept.insert(Holdings::read(tx, community)?),
-        };
-        let under_by = match tips.under {
-            Some(under) => newcomers_reply_by(tx, under)?,
-            None => None,
-        };
+        add_up(tx, community)?;
+        #[cfg(test)]
+        let before = before::gives(tx, community, tips, arriving, need)?;
         let mut level = Level {
             tx,
             community,
             tips,
             arriving,
-            holdings,
-            under_by,
-            aside: Vec::new(),
+            passed: HashSet::new(),
+            #[cfg(test)]
+            went: Vec::new(),
         };
         let mut gave = 0u64;
         while gave < need {
@@ -329,7 +499,11 @@ impl<'a> Level<'a> {
             };
             gave += level.goes(&author, gives)?;
         }
-        level.holdings.most.extend(level.aside);
+        #[cfg(test)]
+        if let Some(before) = before {
+            assert_eq!((gave, level.went), before, "as when it was added up");
+            assert_eq!(holdings_astray(tx)?, 0);
+        }
         Ok(gave)
     }
 
@@ -338,27 +512,24 @@ impl<'a> Level<'a> {
     }
 
     /// Who gives next, and what.
-    fn next(&mut self) -> Result<Option<(Rc<str>, Gives)>> {
-        let with_it = self
-            .arriving
-            .map_or(0, |a| self.holdings.of(a.author) + a.size);
-        while let Some((bytes, ..)) = self.holdings.most.peek() {
-            if *bytes <= with_it {
-                break;
-            }
-            let Some(held) = self.holdings.most.pop() else {
-                break;
-            };
-            let author = held.2.clone();
-            let theirs = self.holdings.by.get(&author).copied().unwrap_or_default();
-            if theirs.bytes != held.0 {
+    fn next(&mut self) -> Result<Option<(String, Gives)>> {
+        let with_it = match self.arriving {
+            Some(a) => held_by(self.tx, self.community, a.author)? + a.size,
+            None => 0,
+        };
+        let mut most = self.tx.prepare_cached(
+            "SELECT lower(hex(author)), waiting
+             FROM newcomers_hold INDEXED BY newcomers_hold_gives
+             WHERE community = unhex(?1) AND (tips > 0 OR waiting > 0) AND bytes > ?2
+             ORDER BY bytes DESC, turn",
+        )?;
+        let mut most = most.query(params![self.community, with_it as i64])?;
+        while let Some(row) = most.next()? {
+            let (author, waiting): (String, i64) = (row.get(0)?, row.get(1)?);
+            if !self.may_be_asked(&author) || self.passed.contains(&author) {
                 continue;
             }
-            if !self.may_be_asked(&author) {
-                self.aside.push(held);
-                continue;
-            }
-            if theirs.waiting > 0
+            if waiting > 0
                 && !community_standing::recognized(self.tx, self.community, &author)?
                 && let Some((_, id, bytes)) = newest_waiting(self.tx, self.community, &author)?
             {
@@ -367,12 +538,11 @@ impl<'a> Level<'a> {
             if let Some(tip) = self.oldest_tip(&author)? {
                 return Ok(Some((author, Gives::Held(tip))));
             }
-            // Nothing of theirs may go: passed, until one is a tip again.
-            // Or it may, and isn't to for this one.
-            if self.under_by.as_deref() == Some(&*author) || self.tips.spared.is_some() {
-                self.aside.push(held);
-            }
+            // Nothing of theirs may go for this one: passed, until one of
+            // theirs is a tip again.
+            self.passed.insert(author);
         }
+        drop(most);
         // Nobody else holds more than the author of what comes: theirs
         // goes for it, the oldest, if it's older.
         let Some(arriving) = self.arriving else {
@@ -416,29 +586,30 @@ impl<'a> Level<'a> {
             .optional()?)
     }
 
-    /// Lets go of what `author` gives. Returns the room it makes.
-    fn goes(&mut self, author: &Rc<str>, gives: Gives) -> Result<u64> {
-        let theirs = self.holdings.by.entry(author.clone()).or_default();
+    /// Lets go of what `author` gives. Returns the room it makes. What they
+    /// hold follows by the triggers ([`HOLDINGS`]).
+    fn goes(&mut self, author: &str, gives: Gives) -> Result<u64> {
+        debug_assert!(!self.passed.contains(author));
         match gives {
             Gives::Waiting(id, bytes) => {
-                theirs.bytes = theirs.bytes.saturating_sub(bytes);
-                theirs.waiting = theirs.waiting.saturating_sub(1);
                 drop_waiting(self.tx, &id)?;
-                self.holdings.may_give(author);
+                #[cfg(test)]
+                self.went.push(id);
                 Ok(bytes)
             }
             Gives::Held(tip) => {
-                theirs.bytes = theirs.bytes.saturating_sub(tip.bytes);
                 let Tips { half, now, .. } = self.tips;
                 let gone = let_go_for_room(self.tx, self.community, &tip.id, half, now)?;
-                self.holdings.may_give(author);
                 // The reply above it may be a tip now, and its author one
                 // who was passed.
-                if let Some(parent) = gone.parent
+                if !self.passed.is_empty()
+                    && let Some(parent) = gone.parent
                     && let Some(above) = newcomers_reply_by(self.tx, &parent)?
                 {
-                    self.holdings.may_give(&above.into());
+                    self.passed.remove(&above);
                 }
+                #[cfg(test)]
+                self.went.push(tip.id);
                 // No more than its own: the entries of a thread that falls
                 // back with it are room for what comes next, and not what
                 // decides whether this one does ([`KnownLevel`]).
@@ -461,8 +632,6 @@ pub(super) struct KnownLevel {
     /// Those who hold the most, of those with a record that may go, as
     /// many as could be asked for one reply ([`Holder`]).
     most: Vec<Holder>,
-    /// What each newcomer holds, what waits with it.
-    holds: HashMap<String, u64>,
     /// Whose declarations are here with no reply held that names them:
     /// their last one went. Read when it's first asked for.
     unnamed: Option<HashSet<String>>,
@@ -470,7 +639,7 @@ pub(super) struct KnownLevel {
 
 /// One who holds much of a community's newcomers' talk here, and what of
 /// it would go for another's.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Holder {
     author: String,
     bytes: u64,
@@ -539,32 +708,36 @@ impl KnownLevel {
         owner: Option<&str>,
         changes: i64,
     ) -> Result<KnownLevel> {
-        let waiting: HashMap<String, u64> = waiting_by_signer(conn, community)?
-            .into_iter()
-            .map(|(author, bytes, _)| (author, bytes))
-            .collect();
-        let mut holds: HashMap<String, u64> =
-            stored_by_newcomers(conn, community)?.into_iter().collect();
-        for (author, bytes) in &waiting {
-            *holds.entry(author.clone()).or_default() += bytes;
-        }
-        let mut by_bytes: BinaryHeap<(u64, &str)> = holds
-            .iter()
-            .map(|(author, bytes)| (*bytes, author.as_str()))
-            .filter(|(_, author)| owner != Some(author))
-            .collect();
+        let mut by_bytes = conn.prepare_cached(
+            "SELECT lower(hex(author)), bytes, waiting
+             FROM newcomers_hold INDEXED BY newcomers_hold_could
+             WHERE community = unhex(?1) AND (tips > 0 OR waiting > 0)
+             ORDER BY bytes DESC, author DESC",
+        )?;
+        let mut by_bytes = by_bytes.query(params![community])?;
         let mut most = Vec::new();
         while most.len() < ASKED
-            && let Some((bytes, author)) = by_bytes.pop()
+            && let Some(row) = by_bytes.next()?
         {
-            let waits = waiting.contains_key(author)
-                && !community_standing::recognized(conn, community, author)?;
-            most.extend(Holder::read(conn, community, author, bytes, waits)?);
+            let author: String = row.get(0)?;
+            if owner == Some(author.as_str()) {
+                continue;
+            }
+            let (bytes, waiting): (i64, i64) = (row.get(1)?, row.get(2)?);
+            let waits = waiting > 0 && !community_standing::recognized(conn, community, &author)?;
+            most.extend(Holder::read(
+                conn,
+                community,
+                &author,
+                bytes.max(0) as u64,
+                waits,
+            )?);
         }
+        #[cfg(test)]
+        before::could(conn, community, owner, &most)?;
         Ok(KnownLevel {
             changes,
             most,
-            holds,
             unnamed: None,
         })
     }
@@ -685,39 +858,6 @@ pub(super) fn may_be_a_members(
     )
 }
 
-/// What each newcomer holds of `community`'s talk here, in bytes: one
-/// pass over the replies in their part.
-fn stored_by_newcomers(conn: &Connection, community: &str) -> Result<Vec<(String, u64)>> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT author, SUM(bytes + text_bytes) FROM community_replies
-             WHERE community = ?1 AND part = 'newcomers' GROUP BY author",
-        )?
-        .query_map(params![community], |r| {
-            Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
-/// The records of `community`'s discussion that wait, by who signed them:
-/// their bytes, and how many. The pending table's limit for a community
-/// bounds them.
-fn waiting_by_signer(conn: &Connection, community: &str) -> Result<Vec<(String, u64, u64)>> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT actor, SUM(bytes), COUNT(*) FROM community_pending
-             WHERE community = ?1 AND room IS NOT NULL AND actor IS NOT NULL GROUP BY actor",
-        )?
-        .query_map(params![community], |r| {
-            Ok((
-                r.get(0)?,
-                r.get::<_, i64>(1)?.max(0) as u64,
-                r.get::<_, i64>(2)?.max(0) as u64,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
 /// A record that waits: its date, its ID and its bytes.
 type Waits = (i64, String, u64);
 
@@ -784,8 +924,15 @@ impl Db {
     /// much as each other ([`Level`]): the node's own, the same at every
     /// start, and never on disk with its records.
     pub(crate) fn set_level_salt(&self, salt: &[u8; 32]) -> Result<()> {
-        self.conn()
-            .execute("UPDATE newcomers_level SET salt = ?1", params![salt])?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("UPDATE newcomers_level SET salt = ?1", params![salt])?;
+        // Whose turn it is among equals is another's now.
+        tx.execute(
+            "UPDATE newcomers_hold SET turn = newcomers_turn(?1, lower(hex(author)))",
+            params![salt],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -924,6 +1071,7 @@ impl Db {
         owner: Option<&str>,
     ) -> Result<bool> {
         let (c, by) = (asked.community.to_string(), asked.author.to_string());
+        add_up(conn, &c)?;
         let changes: i64 = conn
             .prepare_cached("SELECT changes FROM newcomers_level")?
             .query_row([], |r| r.get(0))?;
@@ -938,7 +1086,7 @@ impl Db {
         let Some(level) = levels.get_mut(asked.community) else {
             return Ok(false);
         };
-        let holds = level.holds.get(&by).copied().unwrap_or(0);
+        let holds = held_by(conn, &c, &by)?;
         let fits = |level: &KnownLevel, bytes: u64| {
             let need = bytes.saturating_sub(room.free);
             level.could_give(&by, holds + bytes, need, asked.entry)
@@ -959,7 +1107,7 @@ impl Db {
 
 #[cfg(test)]
 pub(in crate::db) mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
 
     use iroh::{PublicKey, SecretKey};
     use osp_proto::{

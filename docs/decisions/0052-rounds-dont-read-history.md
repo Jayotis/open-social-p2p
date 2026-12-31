@@ -100,6 +100,40 @@ The first two are what a reopening asks for. The others are a newcomer's first p
 
 **Held by tests:** the list has the same records in the same order as one read whole, on rows made at random. It takes the same steps behind 200 older replies and behind 20,000, and for a first page with 2,000 to list and with 20,000.
 
+### What each newcomer holds, kept as it changes (2026-12-31)
+
+**What was against the rule.** Among newcomers, whoever holds the most of a community's talk on a node gives first when another's reply wants room there (ADR 0049, 6.0d). To find them the node added up all newcomers' replies, and read all the community's to do it, members' too: once for each reply that came and took somebody's place, and once more for a list each time something had changed. That grows with what's held, and it's paid for each record and not each round. The formal round of stage 6.5 [stopped on it](../testing/p12-threads.md#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31): 5,000 reactions took full nodes up to 205 seconds in one round.
+
+**Corrected:** a row for each newcomer in each community says how many bytes they hold, stored and waiting, how many of their records wait, and how many of their replies may go, which are those with no reply under them. Triggers keep it, on the tables it's a sum of (rule 3). An index has those with something to give in the order they give. So the first row says who gives, and somebody who holds a great deal and has nothing that may go isn't looked at.
+
+- **It's added up where it's asked for, once.** The first time somebody is asked for room in a community after a node has started, the rows are made in one pass over that community's replies. That's what each such reply cost before. From then on the triggers keep them. On a node where newcomers never fill what they're sure of, nothing is added up and nothing is kept.
+- **A reply that's refused doesn't undo it.** What's done for a reply that finds no room is undone with it, and the pass would be too, to be made again for the next. So it's made ahead of a reply's own transaction, once newcomers hold over half of what they're sure of.
+- **It's in memory, and never on disk.** The rows are in a database of the connection's own. So there is no migration, nothing goes stale in a file, and an older database is used as it is. They aren't in a temporary table: SQLite moves those to files once they grow. A node with no space for such files couldn't go on, each reply that goes would be a write to its disk, and the order among equals, which rests on the node's secret (ADR 0049), could be read there.
+- **It's undone with what changed it.** The triggers run in the same transaction, so a reply that finds no room after all leaves the row as it was.
+- **It's written for each newcomer's reply that's stored or goes,** and for a reply under a newcomer's.
+
+| A newcomer's reply comes to a node whose room is gone, and somebody gives for it | Steps, before | Now |
+| --- | ---: | ---: |
+| 1,000 newcomers' replies held, by 100 people | 19,456 | 2,860 |
+| 14,000, by 1,400 | 232,664 | 2,867 |
+| The same, beside 200,000 of members' | 1,432,253 | 2,878 |
+| 100,000, by 10,000 | 1,642,654 | 2,879 |
+| 100,000, by 10,000, of whom the 3,000 who hold the most have nothing that may go | 2,392,186 | 2,896 |
+| The same reply where there's room, at every size | 940 | 1,080 |
+| And on an ordinary node, where nothing is kept | 940 | 987 |
+
+**One decision is another now, and was wrong before.** Replies that are stored together, as the path above an answer is (ADR 0049, 6.0d), read what newcomers hold once, and followed it by hand from one reply to the next. After an answer that a member had taken back, what was followed no longer matched the rows: her answer was counted with what she holds as a newcomer, or what came back from the members' part was missed. For the rest of that path somebody could give who held less than another. Nothing is followed by hand any more, and whoever holds the most gives, as the rule says.
+
+**What it costs instead, and what still grows:**
+
+- **The first question in a community after a start** reads all its replies once, members' too (rule 5). With 14,000 newcomers' replies it takes 22 ms, and 0.7 s with 200,000 of members' beside them. Read from the test machine's disk, as when a machine has just started, it's 0.2 and 1.1 s, and more on a slower one. Before, each newcomer's reply that gave way read the same.
+- **Memory,** from that question on: some 360 bytes for each newcomer who has something in that community here. That's half a megabyte for 1,400 of them and 18 for 50,000. What newcomers' talk may take of the node's room bounds it: a reply with its author's declaration counts for 1,342 bytes at least, so this is at most a little over a quarter of that. Before, each pass made a list of them all in memory and let it go again.
+- **One author's own replies.** Which of them is the oldest that may go is read from the oldest day on. A node takes ten newcomer's replies a day of one identity, so the days a node keeps bound it.
+- **Declarations, once for a batch of replies.** Before a node fetches the first reply of somebody of whom it holds none, it looks for a declaration of theirs that was left here without a reply, among all of the community's. That is read once each time something changed, and so once for up to a hundred replies: 14 steps for each newcomer, 2 ms with 1,400 of them and 77 ms with 50,000. It was so before.
+- **Entries for what went, once a node keeps as many as it may** (ADR 0049, 6.0h). Each reply that goes is one more, and then a thread's go. Which thread's is looked for among all that have some: beside 6,000 replies in 100 threads a reply that comes takes 8,846 steps, and 62,383 where they're in 1,000. It was so before, on top of the pass: 106,803 and 160,348.
+
+**Held by tests:** the way it was worked out before is kept for the tests alone, adding up afresh each time. Both decide on the same rows in every store test in which a reply gives way, and on histories drawn at random: the same records, in the same order, for the same room. A reply that others go for takes the same steps beside 300 replies and 3,000, held by 30 people or by 1,000, and beside 3,000 of members'. What newcomers hold is added up once after a start, and not for each reply that finds no room. And a test build checks the rows against the plain sums each time a database closes.
+
 Still against the rule, each to be fixed with its own test and measurement:
 
 | What | Grows with | Why it is left for now |
@@ -109,6 +143,8 @@ Still against the rule, each to be fixed with its own test and measurement:
 | The bytes of files held are added up four times a round | Files held, so the owner's budget, not the community's age | Over a third of the steps left. The same kept total as for records would do it |
 | A peer's list of IDs goes again over records it can't serve after the asker's place in the list | Records held and not servable | Seen only at a newcomer that was stuck (#572). Not measured since |
 | A newcomer's fill queries read all the community's files | Files in the community | Only during its first 48 online hours, which rule 5 allows; they should still be in batches |
+| For a member's reply that takes an older one's place, the one that goes is looked for by date among all replies, the newcomers' too | Newcomers' replies held: 35 steps for each, so 2.1 million beside 60,000 | Seen while what newcomers hold was measured (2026-12-31), and the same before it was kept. A member's reply on a full node pays it, and a flood's don't. It needs an index by part and date |
+| When a peer's list of a thread the owner opened was read to its end on a full node, room to remember that is looked for outside the thread, one person after the other | The same: 35 steps for each reply in the thread | As above. It's once for each such list, and only of a thread she opened |
 | 35 commits a round with nothing new, 15 of them each pull recording its place in a peer's list | Rounds, not history | Not this rule's subject, but the same waste: writes to flash for no change ([scaling concerns](../testing/p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha)) |
 
 ## What this doesn't decide
