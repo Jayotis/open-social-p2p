@@ -2589,6 +2589,12 @@ impl Drop for Db {
                 "live rows differed from their records as the database closed"
             );
         }
+        if let Ok(astray) = community_level::holdings_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "what newcomers hold differed from their rows as the database closed"
+            );
+        }
         if let Ok(astray) = community::files_astray(conn) {
             assert_eq!(
                 astray, 0,
@@ -2634,7 +2640,8 @@ impl Db {
         let differing = community_budget::audit_record_totals(&conn)
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
-        conn.execute_batch(community_level::LEVEL)?;
+        community_level::keep(&conn)
+            .with_context(|| format!("adding up what newcomers hold in {}", path.display()))?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),

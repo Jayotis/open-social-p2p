@@ -88,7 +88,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
-    community_level::{self, Arriving, Holdings, Level, SMALLEST_REPLY, may_be_a_members},
+    community_level::{self, Arriving, Level, SMALLEST_REPLY, may_be_a_members},
     community_reading, community_replies, community_standing,
 };
 
@@ -689,31 +689,15 @@ pub(super) fn make_room(
     owner: Option<&str>,
     now: i64,
 ) -> Result<Option<Freed>> {
-    make_room_by(tx, community, wants, room, owner, now, &mut None)
-}
-
-/// [`make_room`], for one of several replies that are stored in one
-/// transaction: `kept` is what newcomers hold, for as long as that's known
-/// from one to the next. Its caller adds what it stores.
-pub(super) fn make_room_by(
-    tx: &Transaction,
-    community: &CommunityId,
-    wants: &Wants,
-    room: &DiscussionRoom,
-    owner: Option<&str>,
-    now: i64,
-    kept: &mut Option<Holdings>,
-) -> Result<Option<Freed>> {
     if wants.size <= room.free {
         return Ok(Some(Freed::default()));
     }
     let c = community.to_string();
     let d = held(tx, &c)?;
     tx.execute_batch("SAVEPOINT room")?;
-    let made = let_go_for(tx, community, wants, room, &d, owner, now, kept)?;
+    let made = let_go_for(tx, community, wants, room, &d, owner, now)?;
     if made.is_none() {
         tx.execute_batch("ROLLBACK TO room")?;
-        *kept = None;
     }
     tx.execute_batch("RELEASE room")?;
     if made.as_ref().is_some_and(|went| went.past_tenth) {
@@ -766,10 +750,6 @@ struct Went {
 
 /// Lets go of what gives way to what `wants` asks, where `d` is what the
 /// community holds. None if that isn't enough: the caller undoes it.
-/// `kept`, as [`make_room_by`] has it, is of no use any more once
-/// something else went than by the level: a member's reply that goes may
-/// leave a newcomer's above it to the newcomers.
-#[allow(clippy::too_many_arguments)]
 fn let_go_for(
     tx: &Transaction,
     community: &CommunityId,
@@ -778,7 +758,6 @@ fn let_go_for(
     d: &DiscussionBytes,
     owner: Option<&str>,
     now: i64,
-    kept: &mut Option<Holdings>,
 ) -> Result<Option<Went>> {
     let Wants {
         part,
@@ -815,7 +794,6 @@ fn let_go_for(
     if let Some(thread) = older.filter(|_| !own)
         && d.opened + size - beside > theirs
     {
-        *kept = None;
         let gave = give_opened(tx, &c, owner, Some(thread), under, need, room.half, now)?;
         if gave < need {
             return Ok(None);
@@ -835,7 +813,6 @@ fn let_go_for(
     let _past =
         level.then(|| super::discussion_gone::because(super::discussion_gone::Why::NewcomersPast));
     if !level && d.opened > theirs {
-        *kept = None;
         gave += give_opened(
             tx,
             &c,
@@ -879,22 +856,20 @@ fn let_go_for(
     if own {
         // The owner's own comes before copies and before others' talk:
         // what waits past the newcomers' tenth first, as for anything.
-        *kept = None;
         past += give_waiting(tx, &c, past_tenth(d, sure, need.saturating_sub(gave)))?;
         gave += past;
         let mut left = need.saturating_sub(gave);
         copies(&mut left, &mut freed)?;
         need = left + gave;
         // Then what else newcomers hold past it, and the oldest of all.
-        let more = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
+        let more = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips)?;
         past += more;
         gave += more;
         let all = Tips { only: None, ..tips };
-        *kept = None;
         gave += all.give(tx, &c, need.saturating_sub(gave))?;
     } else if !level {
         if part == Part::Members {
-            past = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips, kept)?;
+            past = give_past_tenth(tx, &c, sure, need.saturating_sub(gave), tips)?;
             gave += past;
         }
         if d.all().saturating_sub(gave) + size <= room.half {
@@ -903,7 +878,6 @@ fn let_go_for(
             need = left + gave;
         }
         if gave < need {
-            *kept = None;
             gave += tips.give(tx, &c, need - gave)?;
         }
     } else {
@@ -912,7 +886,7 @@ fn let_go_for(
             size,
             dated,
         };
-        past = Level::give(tx, &c, tips, Some(arriving), need, kept)?;
+        past = Level::give(tx, &c, tips, Some(arriving), need)?;
         gave += past;
     }
     if gave < need {
@@ -943,18 +917,14 @@ fn give_past_tenth(
     sure: u64,
     need: u64,
     tips: Tips,
-    kept: &mut Option<Holdings>,
 ) -> Result<u64> {
     if need == 0 {
         return Ok(0);
     }
     let over = past_tenth(&held(tx, community)?, sure, need);
     let mut gave = give_waiting(tx, community, over)?;
-    if gave > 0 {
-        *kept = None;
-    }
     if gave < over {
-        gave += Level::give(tx, community, tips, None, over - gave, kept)?;
+        gave += Level::give(tx, community, tips, None, over - gave)?;
     }
     Ok(gave)
 }
@@ -1483,7 +1453,7 @@ impl GivesRoom for Discussion<'_> {
             )?;
         }
         let need_past = need.saturating_sub(removed);
-        let past = give_past_tenth(tx, community, sure, need_past, tips, &mut None)?;
+        let past = give_past_tenth(tx, community, sure, need_past, tips)?;
         if past > 0 {
             community_level::note_newcomers_short(tx, community)?;
         }

@@ -53,7 +53,9 @@
 //! corrected (ADR 0049, "Room, clarified"), and are the last two marks
 //! above now, asserted as written.
 //!
-//! The clock is moved here, so this file holds one test.
+//! The clock is moved here, so this file holds one test. Beside it there is
+//! a measurement, run on request and by itself: what a flood costs a node
+//! whose room is gone.
 
 #[path = "support/discussion.rs"]
 mod discussion;
@@ -146,6 +148,23 @@ impl Flood {
         assert!(at < now() + 8 * MINUTE);
         flood
     }
+}
+
+/// `people` identities' reactions from now on, ten each and 20 milliseconds
+/// apart, all under `under`.
+fn crowd(community: CommunityId, post: ObjectId, under: ObjectId, people: usize) -> Flood {
+    let thread = thread_id(&community, &post);
+    let mut flood = Flood::default();
+    let mut at = now();
+    let declared = at - 1000;
+    for _ in 0..people {
+        let who = flood.stranger(community, declared);
+        for _ in 0..10 {
+            at += 20;
+            flood.reacts(&who, community, thread, Some(under), at);
+        }
+    }
+    flood
 }
 
 /// Whether `node` shows `post`'s placement in `community` as confirmed.
@@ -483,4 +502,91 @@ async fn a_flood_at_full_size_is_bounded_and_costs_a_round_nothing_more() {
         small.after,
         full.after
     );
+}
+
+/// The formal round's first world missed its mark on rounds (2026-12-31):
+/// nodes whose room was gone took up to 205 seconds over a flood that a
+/// node with room took in 21. This is that flood on one node with nothing
+/// beside it: a thousand identities' 10,000 reactions fill its room, and
+/// then five hundred others' 5,000 come, and nearly each lets one of those
+/// go. With `OSP_STATEMENTS`, which takes time of its own, it says what
+/// the database spent its steps on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement: prints a table"]
+async fn what_a_flood_costs_a_full_node() {
+    /// Room for the crowd's reactions and little more.
+    const FULL: u64 = 10_000 * KB;
+    println!(
+        "| Jo's room | Replies held before | The round took | Records it stored | Replies that \
+         gave way |"
+    );
+    println!("|---|---:|---:|---:|---:|");
+    for (name, quota) in [("room for all of it", 100_000 * KB), ("full", FULL)] {
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(20261231);
+        let alice = start(dir.path(), &net, "Alice").await;
+        let kim = start(dir.path(), &net, "Kim").await;
+        let jimmy = start(dir.path(), &net, "Jimmy").await;
+        let jo = start(dir.path(), &net, "Jo").await;
+        let (community, tomatoes) = open_thread(&alice, &kim, &jimmy).await;
+        let alices = media(&alice).await;
+        jo.set_community_quota(quota).await.unwrap();
+        jo.subscribe_community(&community, Some(alices))
+            .await
+            .unwrap();
+        let kims = reply(&kim, community, tomatoes, None, "Mine are red").await;
+        hears(&alice, community, &[&kim]).await;
+        hears(&jo, community, &[&alice, &alice]).await;
+        let comes = async |people: usize| -> (f64, usize, u64) {
+            let flood = crowd(community, tomatoes, kims, people);
+            pass(people as i64 * 10 * 20 + MINUTE);
+            let (_router, mallory) = Mallory::spawn(&net, alices, flood).await;
+            mallory.opens();
+            let contact = ClientRequest::CommunityContact {
+                community,
+                endpoint: mallory.id(),
+            };
+            ok(&jo, contact).await;
+            // The round that brings most of it, and those that bring the
+            // rest.
+            let began = std::time::Instant::now();
+            let first = jo.pull_communities().await.unwrap();
+            let took = began.elapsed().as_secs_f64();
+            let holds = discussion::rows(&jo, "community_replies");
+            for _ in 0..FLOOD_ROUNDS {
+                pass(5 * MINUTE);
+                if jo.pull_communities().await.unwrap().stored == 0 {
+                    break;
+                }
+            }
+            (took, first.stored, holds)
+        };
+        comes(1_000).await;
+        let had = discussion::rows(&jo, "community_replies");
+        let counted = std::env::var_os("OSP_STATEMENTS").is_some();
+        jo.count_statements(counted).unwrap();
+        let (took, stored, holds) = comes(500).await;
+        if counted {
+            let all = jo.take_statements();
+            let mut dear: Vec<_> = all.iter().filter(|(s, _)| !s.starts_with(CHECK)).collect();
+            dear.sort_by_key(|(_, cost)| std::cmp::Reverse(cost.steps));
+            for (sql, cost) in dear.into_iter().take(12) {
+                let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short: String = sql.chars().take(110).collect();
+                eprintln!(
+                    "  {:>11} steps in {:>6} runs: {short}",
+                    cost.steps, cost.runs
+                );
+            }
+        }
+        // Its declarations come with them, one for each ten.
+        let came = stored as u64 * 10 / 11;
+        println!(
+            "| {name} | {had} | {took:.1} s | {stored} | {} |",
+            had + came - holds
+        );
+        for node in [alice, kim, jimmy, jo] {
+            node.shutdown().await.unwrap();
+        }
+    }
 }

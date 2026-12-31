@@ -1837,7 +1837,7 @@ The design was followed as approved. Its own tests, and measuring it, found plac
 | The question is asked while newcomers hold their tenth and nothing is free for the smallest reply | With 970 bytes free, and only first replies on offer that need 1,357, nothing was asked and everything was fetched | It's asked of each entry, by what's free and what that author's reply takes |
 | The smallest reply is a reaction of one character | The first version took a reply without its text for the smallest, 803 bytes. That one comes with its delete, and takes more | 837 bytes, as the design has it, held by a test |
 | Discussion's lists are read again when a flag set by a pass says so | In the design's own case, room given while everything had gone before anything was passed by, nothing set it | What went and what was refused set it too, unless there's room by the same measure already: then the lists would bring back what's refused again, each round |
-| A path's replies are each stored by themselves | *(4, above)* | A path of 1,000 is stored in one transaction. Who holds the most is worked out once for it and followed from there. Worked out for each reply it held the database for 68 seconds on a node with 23,000 newcomers' replies; it takes 1.4 |
+| A path's replies are each stored by themselves | *(4, above)* | A path of 1,000 is stored in one transaction. Who holds the most is worked out once for it and followed from there. Worked out for each reply it held the database for 68 seconds on a node with 23,000 newcomers' replies; it takes 1.4. *(Since 2026-12-31 it isn't worked out at all: [below](#what-it-costs-a-node))* |
 
 A flood of 16,300 replies listed to one node cost it 17,443 fetches as first built and 2,446 with these changes, and it held as many at the end.
 
@@ -1865,6 +1865,8 @@ So a list's reply is asked about as if it took **1,100 bytes,** a little more th
 #### What it costs a node
 
 Asked before a fetch, an entry costs 104 steps of SQLite's engine, whether the node holds 3,500 newcomers' replies or 100,000, by ten identities or a hundred thousand: it reads what its own author holds. Who holds the most is one pass over the newcomers' replies, once for each time what they hold changes. The plan has [the table](../testing/p12-threads.md#what-asking-before-a-fetch-costs-2026-12-30). At 100,000 replies that pass takes a fifth to a third of a second in a build that isn't optimized. Totals kept for each identity, as ADR 0052 has them, would end it, and weren't built first.
+
+**Kept since 2026-12-31.** The formal round's first world showed where this was wrong: "once for each time what they hold changes" is once for each reply, where each takes another's place. A flood of 5,000 reactions took nodes whose room was gone up to 205 seconds in one round, past its 3 minutes. What each newcomer holds is kept now, as the rows change ([ADR 0052](0052-rounds-dont-read-history.md#what-each-newcomer-holds-kept-as-it-changes-2026-12-31)). Who gives, in what order, who gives among equals, and what a reply that goes makes room for are as this amendment has them. In one case they weren't before, which that record names: on a path with an answer that a member had taken back.
 
 #### Readings, where the design left the how to the code
 
