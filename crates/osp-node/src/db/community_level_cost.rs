@@ -312,7 +312,8 @@ impl Filled {
                 "INSERT INTO community_replies
                  (id, community, thread, author, day, published_ms, standing, salt, text, part,
                   bytes, text_bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'member', 'salt', ?7, 'members', 900, 200)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'member', hex(zeroblob(16)), ?7, 'members', 900,
+                         232)",
             )
             .unwrap();
         let by: Vec<String> = (0..1_000)
@@ -918,8 +919,13 @@ fn what_newcomers_hold_is_added_up_once_and_only_where_somebody_is_asked() {
         .map(|n| f.reacts(&mallory, n, at(3) + n as i64))
         .collect();
     f.db.refresh_standing(&f.t.w.c, at(NOW)).unwrap();
-    let again = Db::open(std::path::Path::new(&f.path())).unwrap();
-    let f = Filled { db: again, ..f };
+    // Closed first, as a node does: what a connection keeps follows its own
+    // changes alone.
+    let path = f.path();
+    let Filled { t, _dir, db, who } = f;
+    drop(db);
+    let db = Db::open(std::path::Path::new(&path)).unwrap();
+    let f = Filled { t, _dir, db, who };
     f.db.refresh_standing(&f.t.w.c, at(NOW)).unwrap();
     let kept = || -> i64 {
         let conn = f.db.conn();
