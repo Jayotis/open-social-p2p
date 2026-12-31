@@ -402,6 +402,14 @@ pub enum Did {
         records: usize,
         at_ms: i64,
     },
+    /// World D: a file the world under the talk (stage 4.6's) had an
+    /// author's node post in a note. The talk places no post with a file,
+    /// so these are all the files its nodes fetch.
+    Filed {
+        node: String,
+        blob: String,
+        at_ms: i64,
+    },
     /// A post written, outside any community.
     Wrote {
         node: String,

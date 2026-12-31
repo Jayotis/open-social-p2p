@@ -16,7 +16,10 @@ use std::path::Path;
 
 use osp_sim::{
     hosting::{NETWORK_WAIT, growth},
-    threads::marks::{self, Judged, Options, Sort, Verdict},
+    threads::{
+        compare,
+        marks::{self, Judged, Options, Sort, Verdict},
+    },
 };
 
 const SUBSCRIBERS: usize = 12;
@@ -70,6 +73,34 @@ fn posts_written(dir: &Path) -> Vec<(i64, u64)> {
         .collect()
 }
 
+/// How many of the other world's files have the time they took to reach
+/// 95% of the subscribers, of those some subscriber had joined before.
+fn times_kept(dir: &Path) -> (usize, usize) {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("saved.json")).unwrap()).unwrap();
+    let lives: Vec<&serde_json::Value> = saved["post_life"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|life| life["had_subscribers"] == true)
+        .collect();
+    let timed = lives.iter().filter(|life| life["most_min"].is_u64());
+    (timed.count(), lives.len())
+}
+
+/// What a formal acceptance asks of every world, held here as met: the
+/// register is whole, and every credited day is verified, those that rest
+/// on the other world's files too. "Not missed" would pass a mark that
+/// nothing could be judged by.
+fn register_and_credit_met(judged: &Judged) {
+    for key in ["register_whole", "credited_work_verified"] {
+        let mark = judged.mark(key).unwrap();
+        assert_eq!(mark.verdict, Verdict::Met, "{key}: {mark:?}");
+    }
+    assert!(n(judged, "credited_days_verified") > 0);
+    assert_eq!(n(judged, "did_filed"), n(judged, "file_announcements"));
+}
+
 fn no_integrity_miss(judged: &Judged) {
     for m in &judged.marks {
         if m.sort == Sort::Integrity {
@@ -121,6 +152,29 @@ async fn talk_laid_over_the_growth_world_is_written_and_judged() {
         "every node's table of credited days"
     );
     assert_eq!(n(&judged, "credit_table_unlogged"), 0);
+    register_and_credit_met(&judged);
+    let (timed, joined_before) = times_kept(&with);
+    assert!(
+        joined_before >= 10 && timed * 10 >= joined_before * 9,
+        "{timed} of {joined_before}"
+    );
+    // Without what the harness wrote down of those files, some days rest
+    // on nothing it knows: inconclusive, as this world was until
+    // 2026-12-31.
+    let harness = with.join("threads").join("harness.jsonl");
+    let whole = std::fs::read_to_string(&harness).unwrap();
+    let without: String = whole
+        .lines()
+        .filter(|line| !line.starts_with("{\"filed\""))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&harness, without).unwrap();
+    let unknown = marks::judge(&with.join("threads"), Options::default()).unwrap();
+    assert_eq!(
+        unknown.mark("credited_work_verified").unwrap().verdict,
+        Verdict::Inconclusive
+    );
+    std::fs::write(&harness, whole).unwrap();
     let (talk_signed, talk_posts) = (
         n(&judged, "did_signed"),
         posts_written(&with.join("threads")),
@@ -194,5 +248,14 @@ async fn talk_laid_over_the_growth_world_is_written_and_judged() {
                 .report
                 .contains("**The control's comparison notes, by the same**"),
         "the notes' delivery is reported, apart from the announcements'"
+    );
+    register_and_credit_met(&judged);
+
+    // The pair side by side has the files' times. The mark reads posts
+    // from day 3 on, which two days don't have.
+    let beside = compare::compare(&with.join("threads"), &without.join("threads")).unwrap();
+    assert!(
+        beside.contains("## New posts' files (world D)") && beside.contains("**inconclusive**"),
+        "{beside}"
     );
 }

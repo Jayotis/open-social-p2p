@@ -128,7 +128,7 @@ pub const FAILED_ASKS_A_DAY: f64 = 1100.0;
 /// by `REACH_SHARE` of the subscribers online throughout, from this day.
 const REACH_HOURS: i64 = 6;
 const REACH_SHARE: f64 = 0.95;
-const REACH_FROM_DAY: i64 = 3;
+pub(super) const REACH_FROM_DAY: i64 = 3;
 
 pub struct Settings {
     pub dir: PathBuf,
@@ -1164,7 +1164,8 @@ pub struct PostLife {
     pub author_known_other: u32,
     /// Minutes from the post to the first round's end at which half, and
     /// 95%, of the subscribers online that had joined before it held it
-    /// (its author apart), if one did: part 8's worlds only.
+    /// (its author apart), if one did: part 8's worlds, part 3's and stage
+    /// 6.5's world D.
     pub half_min: Option<u32>,
     pub most_min: Option<u32>,
     /// Whether any subscriber online at a round's end had joined before it:
@@ -1625,6 +1626,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                     };
                     over.add(peers[n].lend(), role)?;
                 }
+                over.files(&saved.files)?;
                 over.round(day, hh * ROUNDS_AN_HOUR + r).await?;
             }
             // After seeding, Alice's node goes once her minutes are up.
@@ -1901,9 +1903,10 @@ pub async fn run(s: &Settings) -> Result<String> {
             if let Some(w) = world.as_mut() {
                 w.round_end(hour, &peers, &last_reachable, &saved.files, &community)?;
             }
-            // Part 8 and part 3's world: which of the authors' files each
-            // subscriber online holds at the round's end.
-            if saved.fails.is_some() || s.founders.is_some() {
+            // Part 8, part 3's world and stage 6.5's world D: which of the
+            // authors' files each subscriber online holds at the round's
+            // end.
+            if saved.fails.is_some() || s.founders.is_some() || s.threads.is_some() {
                 let mut held_now: HashMap<usize, HashSet<usize>> = HashMap::new();
                 for (n, p) in peers.iter().enumerate().skip(1) {
                     if p.online() && !founders::left_out_of_reach(s.founders, n) {
@@ -2311,7 +2314,8 @@ pub async fn run(s: &Settings) -> Result<String> {
     // World D's talk gives its handles on the nodes back first, and is
     // handed what each node logged as it stopped.
     match over.take() {
-        Some(over) => {
+        Some(mut over) => {
+            over.files(&saved.files)?;
             let mut ending = over.end()?;
             for p in peers {
                 let name = p.name.clone();
