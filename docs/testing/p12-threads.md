@@ -1,9 +1,9 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions proposed for the maintainer's approval. No world of it has run.
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. The [sizing trial](#the-sizing-trial-2026-12-31) of the corrected build has run. No formal world has.
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Not authorized yet:** the sizing trial of the corrected build, the formal runs, world D among them, the measurement on a single-board computer, and stage 6.6.
+- **Not authorized yet:** the formal runs, world D among them, the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -1172,7 +1172,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 
 ## The formal round (frozen 2026-12-31)
 
-The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **Nothing here has run.** The trial, and then the round, each wait for the maintainer's word.
+The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **No formal world has run.** The round waits for the maintainer's word on the trial's figures.
 
 ### What acceptance takes
 
@@ -1255,38 +1255,55 @@ World D has never run, and CI asked of its small world only that no integrity ma
 
 The small world D asserts both marks *met* in CI, with talk and in the control, and that the first is inconclusive again when the list of files is taken away.
 
-### The sizing trial
+### The sizing trial (2026-12-31)
 
-Prepared, not run. About an hour and a quarter at the most, seed 1, so that it can be laid beside the exploratory round. It measures cost. Its marks aren't the plan's, and an integrity mark missed is reported.
+Run at 2c2770d, whose tree is main's at 87e8b04, on seed 1, one step at a time. It measures cost and is no result.
 
-| Step | What | Before | Disk |
-| --- | --- | --- | --- |
-| 1 | World A's two days at full population | 3 m 23 s | 1 GB |
-| 2 | One late day: world A's saved nodes of day 30 on the new build, five of each community gone | 25 minutes a day | 12 GB |
-| 3 | World D's first day at 100 subscribers, all there from the first hour | never run | 20 GB |
+| Step | Wall time | Processor time | Most memory | Disk at the most | Before |
+| --- | --- | --- | --- | --- | --- |
+| 1. World A's two days at full population | 3 m 21 s | 13 m 13 s | 1.1 GiB | 1.1 GB | 3 m 23 s, 13 m 8 s, 1.0 GiB, 0.95 GB |
+| 2. World A's saved nodes on day 30, five of each community gone | 28 m 37 s, 23 m 25 s of it the day | 21 m 52 s, 16 m 51 s of it the day | 0.7 GiB | 11.5 GB | the day, with eight gone: 24 m 35 s, and 32 m 5 s of processor |
+| 3. World D's nodes and files at 100, one day, everyone there from the first hour | 32 m 56 s | 30 m 42 s | 1.7 GiB | 26.8 GB | never run |
 
-Step 2 is there because two early days underestimated world A five times over: a day costs more as the talk grows. It only reads the saved world.
+- **No integrity mark was missed or inconclusive in any step.** No record is missing from a register, and all 4,209 credited days are verified. No pull timed out but those of the ten nodes that were gone.
+- **Delivery, missed in step 1:** a member's reply within the hour (153 of 553) and a newcomer's reaction (15 of 92). With every node joining in the same minutes, most are on nobody's list for the first hours, as in the first trial (190 of 590, and 52 of 92). It is the miss [expected](#misses-to-expect) on a first day.
+
+**What the late day showed.** The work fell by nearly half: a day's processor time went from 1,925 to 1,011 seconds, with 40 nodes on where it was 42. The wall time hardly moved, for two reasons. In this scenario every round waits a second for the nodes that are gone. And of world A's own day 30, 989 seconds long, the nodes' rounds were 162: the rest is the harness, which acts for the owners and reads every node between rounds. That part fell by a tenth. Put onto the days of the first world A, this gives **8 hours where it took 9½.**
+
+**What world D's day showed, its preloaded files taken apart.** A trial begins with 60 files posted, three days' worth, and all 100 nodes join in the first hour. The round's nodes join over three days, with the files as they come.
+
+| World D's trial day | Wall time an hour | |
+| --- | --- | --- |
+| Hours 0 to 3: every node fills from the 60 files, 27 GB sent | 260 s | Not an ordinary hour. In the round newcomers do this a few at a time |
+| Hours 4 to 19: one new file an hour | 54 s | The ordinary hour |
+| Hours 20 to 23: no new file | 17 s | |
+
+- **The disk's peak was the filling too:** 26.8 GB in the fourth hour, then 19 to 21. A node's home is 169 MB at the median, 162 of it files.
+- **It didn't measure talk.** The owners wrote 3 replies. A day's replies are drawn for the subscribers there as it begins, and on a trial's only day that is one node. In the round it's 303 a day at 100, and 753 at 250, once all have joined. What talk adds is therefore calculated below, from what a reply cost in worlds A and C.
 
 ### The schedule
 
 **Seed 2027 for every world,** so that each world and its control share one, and 2028 for a second seed if one is called for. Neither has been used in any world here. One world at a time, one build, no build or test beside it.
 
+**World D's test clock starts at the same time in all three runs,** 2026-12-07 13:46:20 UTC (the maintainer asked for the pair's to be the same, 2026-12-31). A day's limits then turn over at the same test hour in each. The time is stage 4.6's hour of day, moved by a minute and a half: from its own start midnight came 8 to 10 seconds into a round, which a long round in one world of a pair could cross and in the other not. Worlds A and C begin at a midnight by themselves.
+
 The cheapest worlds that nobody has run come first, so that a failure costs an hour and not a day.
 
-| # | World | Wall time | Most memory | Disk at the most |
-| --- | --- | --- | --- | --- |
-| 1, 2 | **C with less room** (64 MiB a node), and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1 GiB | 5 and 4 GB |
-| 3, 4 | **C** and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1 GiB | 5 and 3 GB |
-| 5 | **A,** 45 days | 7 to 9½ h | 2 to 3 GiB | 33 GB |
-| 6 | A′, the author's and the founders' nodes off for 48 hours | ½ h | 1 GiB | 8 GB |
-| 7 | A′, five nodes of each community gone for good | 1 to 1⅓ h | 1 GiB | 12 GB |
-| 8 | A′, little room | ¾ to 1¼ h | 1½ GiB | 12 GB |
-| 9, 10 | **D at 100** with talk, and its control | 2¾ to 3½ h each | 2 to 4 GiB | 17 to 20 GB each |
-| 11 | **D at 250** with talk | 6¼ to 12 h | 6 to 10 GiB | 45 to 55 GB |
+| # | World | Wall time | Likely | Most memory | Disk at the most |
+| --- | --- | --- | --- | --- | --- |
+| 1, 2 | **C with less room** (64 MiB a node), and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1¼ h together | 1 GiB | 5 and 4 GB |
+| 3, 4 | **C** and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1¼ h together | 1 GiB | 5 and 3 GB |
+| 5 | **A,** 45 days | 7½ to 9½ h | 8 h | 2 to 3 GiB | 33 to 35 GB |
+| 6 | A′, the author's and the founders' nodes off for 48 hours | ½ to ⅔ h | ½ h | 1 GiB | 8 GB |
+| 7 | A′, five nodes of each community gone for good | 1¼ h | 1¼ h | 1 GiB | 12 GB |
+| 8 | A′, little room | ¾ to 1¼ h | 1 h | 1½ GiB | 12 GB |
+| 9, 10 | **D at 100** with talk, and its control | 2 to 4 h each | 3 h each | 2 GiB | 20 to 23 GB each |
+| 11 | **D at 250** with talk | 4½ to 10 h | 6½ h | 5 to 10 GiB | 50 to 54 GB |
 
-- **23 to 35 hours in all,** and 45 to 75 of processor time. The high end is just inside the plan's line of 36 hours.
-- **Where the numbers come from.** C, A and the copies: the high end is what each took in the exploratory round. The low end takes off what [the two statements](#the-two-statements-corrected-and-measured-again-2026-12-29) cost on the saved homes, at least a fifth to a third of a late day's processor time in A and nearly half in C. That is a calculation, and the trial replaces it. D: stage 4.6's capped worlds took 2.8 to 3.0 hours at 100, and at 250 took 6.2 alone and 9.4 to 9.9 two at a time. Talk comes on top and has never been measured.
-- **Disk.** Every world's files are kept. After its reports, each goes whole to a second disk, the archive is read back and compared entry by entry, and only then do its nodes' homes leave the fast one. About 160 GB in all.
+- **21 to 34 hours of the worlds' own time, most likely about 26,** and 35 to 50 of processor time. The archives between worlds come on top, about two hours. The plan's line is 36.
+- **D at 100, and at 250.** The low end is the trial's ordinary hours, with the newcomers' filling once over. The high end has somebody filling in every hour of the second and third day. From 100 to 250 an hour with a new file took 2.6 times as long in stage 4.6's worlds. Talk is calculated at 10 minutes in all at 100 and an hour at 250, and is the least certain part. D at 100 runs before D at 250 and sizes it.
+- **C hasn't been sized again.** Its range is the exploratory round's time, less what world A's late day saved.
+- **Disk.** D at 250: the last world of that size held 47 GB after five days, 48.6 at the most, and talk adds its records and logs. Every world's files are kept. After its reports, each goes whole to a second disk, the archive is read back and compared entry by entry, and only then do its nodes' homes leave the fast one. About 180 GB in all.
 
 ### Stop conditions
 
