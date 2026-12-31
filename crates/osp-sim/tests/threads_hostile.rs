@@ -9,10 +9,13 @@
 //! that the control has none of it. What the nodes do under the flood
 //! is the measured world's to say; what this one showed is in the plan.
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+};
 
 use osp_sim::threads::{
-    Settings, Talk, compare,
+    NodeInfo, Settings, Talk, compare,
     hostile::{Hostile, Kind},
     marks::{self, Judged, Options, Sort, Verdict},
     world,
@@ -95,6 +98,10 @@ enum Planted {
     /// but the files say that another newcomer's reply went for it, and
     /// nowhere that there was room.
     WhereRoomWasFree,
+    /// As the run has it already, once room had come free; but the files say
+    /// that a person's reply went for it, who held less than its author did
+    /// with it.
+    OfAPersonWhoHeldLess,
 }
 
 /// One node's files, as lines of JSON.
@@ -190,8 +197,76 @@ impl Files {
         self.rows.sort_by_key(|row| row["at_ms"].as_i64());
     }
 
+    /// The replies that are held at `at`, of those that came.
+    fn held(&self, at: i64) -> HashSet<&str> {
+        let last = |all: &mut dyn Iterator<Item = (&'_ str, i64)>, id: &str| {
+            let before = all.filter(|(other, when)| *other == id && *when < at);
+            before.map(|(_, when)| when).max()
+        };
+        let came = self.stored().filter(|(_, when, _)| *when < at);
+        came.map(|(id, ..)| id)
+            .filter(|id| {
+                let stored = last(&mut self.stored().map(|(id, when, _)| (id, when)), id);
+                stored > last(&mut self.went(), id)
+            })
+            .collect()
+    }
+
+    /// A reply of the flood's that was stored again once there was room, and
+    /// when; and a person's that was held then by one who held less than its
+    /// author did with it. `reactions`: people's, and whose each is, and the
+    /// flood's.
+    fn of_one_who_held_less(
+        &self,
+        flood: &HashSet<String>,
+        reactions: &HashMap<String, (String, bool)>,
+    ) -> Option<(String, String, i64)> {
+        let taken: HashSet<&str> = self
+            .rows
+            .iter()
+            .filter_map(|row| row["made_for"].as_str())
+            .collect();
+        self.stored().find_map(|(id, at, from_list)| {
+            let (_, went) = self.went().find(|(gone, when)| *gone == id && *when < at)?;
+            let fits = from_list && flood.contains(id) && !taken.contains(id);
+            if !fits || !self.room_between(went, at) {
+                return None;
+            }
+            let held = self.held(at);
+            let of = |who: &str| -> Vec<&str> {
+                let theirs = held
+                    .iter()
+                    .filter(|id| reactions.get(**id).is_some_and(|(author, _)| author == who));
+                theirs.copied().collect()
+            };
+            // One of the flood's takes 947 bytes, and a person's at most
+            // 1,500.
+            let with_it = 947 * (of(&reactions[id].0).len() + 1);
+            let mut persons: Vec<&str> = held.iter().copied().collect();
+            persons.sort_unstable();
+            let person = persons.into_iter().find(|id| {
+                let (author, person) = &reactions.get(*id).cloned().unwrap_or_default();
+                *person && 1500 * of(author).len() < with_it
+            })?;
+            Some((id.to_string(), person.to_string(), at))
+        })
+    }
+
     /// Makes the change. False if this node's files have no place for it.
-    fn plant(&mut self, planted: Planted, flood: &HashSet<String>) -> bool {
+    fn plant(
+        &mut self,
+        planted: Planted,
+        flood: &HashSet<String>,
+        reactions: &HashMap<String, (String, bool)>,
+    ) -> bool {
+        if planted == Planted::OfAPersonWhoHeldLess {
+            let found = self.of_one_who_held_less(flood, reactions);
+            let Some((id, other, at)) = found else {
+                return false;
+            };
+            self.goes_for(&other, &id, at);
+            return true;
+        }
         if planted == Planted::WhereRoomWasFree {
             let read_again = |line| said(line).is_some_and(|(kind, ..)| kind == "ListAgain");
             let taken: HashSet<&str> = self
@@ -279,6 +354,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         .filter_map(|line| line["parent"].as_str())
         .chain(under)
         .collect();
+    let under = answered.clone();
     let answered: HashSet<&str> = flood
         .iter()
         .filter(|line| answered.contains(line["id"].as_str().unwrap()))
@@ -289,10 +365,27 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         .filter(|line| !answered.contains(line["author"].as_str().unwrap()))
         .map(|line| line["id"].as_str().unwrap().to_string())
         .collect();
-    for planted in [
-        Planted::InAnothersPlace,
-        Planted::AfterAListReadAgain,
-        Planted::WhereRoomWasFree,
+    // Every reaction's author, and whether it's a person of the run: not
+    // one that somebody answered.
+    let text = |line: &serde_json::Value, key: &str| line[key].as_str().unwrap().to_string();
+    let people: HashSet<String> = people(from);
+    let reactions: HashMap<String, (String, bool)> = records
+        .iter()
+        .filter(|line| line["no_basis"] == true)
+        .map(|line| (text(line, "id"), text(line, "author")))
+        .map(|(id, author)| {
+            let person = people.contains(&author) && !under.contains(id.as_str());
+            (id, (author, person))
+        })
+        .collect();
+    for (planted, says) in [
+        (Planted::InAnothersPlace, "no room had come free since"),
+        (Planted::AfterAListReadAgain, "no room had come free since"),
+        (Planted::WhereRoomWasFree, "no room had come free since"),
+        (
+            Planted::OfAPersonWhoHeldLess,
+            "room had come free since, but it took the place of a reply of one who held",
+        ),
     ] {
         let to = dir.join(format!("{planted:?}"));
         osp_sim::hosting::copy_dir(from, &to).unwrap();
@@ -304,7 +397,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         nodes.sort();
         let changed = nodes.into_iter().any(|node| {
             let mut files = Files::read(node);
-            let changed = files.plant(planted, &flood);
+            let changed = files.plant(planted, &flood, &reactions);
             if changed {
                 files.write();
             }
@@ -315,11 +408,50 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         let mark = judged.mark(key).unwrap();
         assert_eq!(mark.verdict, Verdict::Missed, "{planted:?}");
         assert!(
-            mark.examples[0].contains("no room had come free since"),
+            mark.examples[0].contains(says),
             "{planted:?}: {:?}",
             mark.examples
         );
     }
+}
+
+/// The identities of the run's people.
+fn people(run: &Path) -> HashSet<String> {
+    let nodes = std::fs::read(run.join("nodes.json")).unwrap();
+    let nodes: Vec<NodeInfo> = serde_json::from_slice(&nodes).unwrap();
+    nodes.into_iter().map(|n| n.identity).collect()
+}
+
+/// What the judge adds up each identity to hold among the newcomers' on each
+/// node in the end is what that node's own rows come to. The judge has it
+/// from the logs and the signed records, and only this test reads the rows.
+/// Gives how many of those compared were people's.
+fn the_judge_adds_up_what_the_nodes_hold(run: &Path, judged: &Judged) -> usize {
+    let people = people(run);
+    let mut compared = 0;
+    for (name, by_the_judge) in &judged.newcomers_hold {
+        let home = run.join("homes").join(name.to_lowercase());
+        let db = rusqlite::Connection::open(home.join("osp.db")).unwrap();
+        let mut rows = db
+            .prepare(
+                "SELECT author, SUM(bytes) FROM (
+                     SELECT author, bytes + text_bytes AS bytes FROM community_replies
+                     WHERE part = 'newcomers'
+                     UNION ALL
+                     SELECT actor, bytes FROM community_pending
+                     WHERE room IS NOT NULL AND beside IS NOT NULL)
+                 GROUP BY author",
+            )
+            .unwrap();
+        let rows: BTreeMap<String, u64> = rows
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(*by_the_judge, rows, "{name}'s node");
+        compared += rows.keys().filter(|who| people.contains(*who)).count();
+    }
+    compared
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -550,6 +682,8 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     });
     assert_eq!(paused.mark("never_paused").unwrap().failed, 1);
 
+    let whole = judged;
+
     // The control: the same world without Mallory's nodes.
     let without = dir.join("control");
     world::run(&settings(&without, false)).await.unwrap();
@@ -652,6 +786,24 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
         n("newcomer_arrivals_again_for_nothing"),
         n("newcomers_stored_again"),
     );
+    // Who held how much, which that rests on, is what the nodes themselves
+    // count, for people as for the flood; and it's the same where the
+    // register has no sizes, as in a run from before 2026-12-31, and they're
+    // measured in the homes.
+    for (run, judged) in [(&with, &whole), (&without, &control), (&little, &judged)] {
+        assert!(the_judge_adds_up_what_the_nodes_hold(run, judged) > 0);
+    }
+    let older = changed(&little, &dir.join("older"), "records.jsonl", |text| {
+        let lines = text.lines().map(|line| {
+            let mut rec: serde_json::Value = serde_json::from_str(line).unwrap();
+            rec.as_object_mut().unwrap().remove("room_bytes").unwrap();
+            rec.to_string() + "\n"
+        });
+        lines.collect()
+    });
+    assert_eq!(older.newcomers_hold, judged.newcomers_hold);
+    let before = older.mark(key).unwrap();
+    assert_eq!((before.verdict, before.judged), (mark.verdict, mark.judged));
     the_mark_notices_what_is_stored_again(&little, dir, key);
 }
 

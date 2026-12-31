@@ -6,7 +6,8 @@
 //! Read from a node's event log, its rows of what left (`gone.jsonl`) and
 //! the run's register, a node at a time ([`Follow`]). Who held how much
 //! at an exchange is added up here, from what came, what its owner wrote,
-//! what left and the register's sizes. It isn't taken from the node.
+//! what left, and what each reply counts as by its own signed record
+//! (`marks/counted.rs`). It isn't taken from the node.
 //!
 //! **Stored again without room** is a failure (the mark
 //! `newcomers_not_stored_again_without_room`). A reply that went for room
@@ -62,11 +63,15 @@ pub struct Reply {
     pub at_ms: i64,
     pub thread: Option<String>,
     pub parent: Option<String>,
-    /// It stands on no basis: a newcomer's.
+    /// Its own basis shows no recognized member: a newcomer's, on no basis
+    /// or on one member's voucher.
     pub newcomers: bool,
     /// What a node counts it as: its record, and its text beside it.
     pub record: u64,
     pub text: u64,
+    /// The run's files say both, what it stands on and what it takes. Where
+    /// they don't, nor do they say what its author holds.
+    pub known: bool,
 }
 
 /// Every reply of a run, and every delete of one.
@@ -77,6 +82,8 @@ pub struct Replies {
     /// A delete's ID to the reply it deletes, where its signer is the
     /// reply's author.
     deletes: HashMap<String, u32>,
+    /// The authors of a reply that isn't known ([`Reply::known`]).
+    unsure: HashSet<String>,
 }
 
 impl Replies {
@@ -92,6 +99,9 @@ impl Replies {
                 replies.place.entry(reply.id.clone())
             {
                 new.insert(next);
+                if !reply.known {
+                    replies.unsure.insert(reply.author.clone());
+                }
                 replies.all.push(reply);
             }
         }
@@ -224,7 +234,7 @@ pub enum StoredAgain {
     /// owner's own reply, a reply inside the newcomers' tenth.
     WentOtherwise,
     /// The run's lines don't say what it made room for (written before
-    /// 2026-12-30).
+    /// 2026-12-30), or its files what a reply of either author counts as.
     Unknown,
 }
 
@@ -239,7 +249,7 @@ impl StoredAgain {
             StoredAgain::Context => "one under it was stored with it",
             StoredAgain::WithoutRoom => "none of these: no room had come free",
             StoredAgain::WentOtherwise => "it hadn't gone for want of room",
-            StoredAgain::Unknown => "the run's lines don't say",
+            StoredAgain::Unknown => "the run's files don't say",
         }
     }
 }
@@ -262,8 +272,12 @@ pub struct Followed {
     /// mark judges.
     pub judged: u64,
     pub misses: Vec<Miss>,
-    /// Stored again, in a run whose lines don't say what for.
+    /// Stored again, in a run whose files don't say what for, or in what
+    /// order.
     pub unknown: u64,
+    /// What each identity holds among the newcomers' in the end, by this
+    /// count, with what waits: what a test holds against the node's rows.
+    pub holds: BTreeMap<String, u64>,
 }
 
 /// A reply the node holds, by this count.
@@ -290,6 +304,8 @@ struct Went {
 struct Exchange {
     newcomers: u64,
     out_of_order: Option<String>,
+    /// What one of the two held isn't known, so neither is the order.
+    unsure: bool,
     /// The lines on the newcomers' room, when the first of them went.
     rooms: usize,
 }
@@ -551,6 +567,10 @@ impl<'a> Follow<'a> {
             self.context_unmet(c);
         }
         self.done.traffic.went_most = self.goings.values().copied().max().unwrap_or(0);
+        let holds = self.holds.iter().filter(|(_, bytes)| **bytes > 0);
+        self.done.holds = holds
+            .map(|(who, bytes)| (who.to_string(), *bytes))
+            .collect();
         self.done
     }
 
@@ -637,7 +657,12 @@ impl<'a> Follow<'a> {
                 ..Exchange::default()
             });
             exchange.newcomers += 1;
-            if !in_order && exchange.out_of_order.is_none() {
+            let unsure = author != comes
+                && [author, comes]
+                    .iter()
+                    .any(|who| self.replies.unsure.contains(*who));
+            exchange.unsure |= unsure;
+            if !in_order && !unsure && exchange.out_of_order.is_none() {
                 exchange.out_of_order = Some(match author == comes {
                     true => "it took the place of a newer reply of its own author".into(),
                     false => format!(
@@ -927,7 +952,8 @@ impl<'a> Follow<'a> {
             .lost
             .get(reply.author.as_str())
             .is_some_and(|&at| at > went.order);
-        if (most >= size || fell) && exchange.out_of_order.is_none() {
+        let room_came = most >= size || fell;
+        if room_came && exchange.out_of_order.is_none() && !exchange.unsure {
             return Ok(StoredAgain::RoomSince);
         }
         let looked = |thread: &String| {
@@ -941,7 +967,14 @@ impl<'a> Follow<'a> {
         if matches!(asked_as, Some(AskedAs::Path | AskedAs::Needed)) {
             return Ok(StoredAgain::Context);
         }
-        Err(match (&exchange.out_of_order, most >= size || fell) {
+        // A failure, unless what isn't known could make it right: how much
+        // it takes or its author held, or, with nothing else wrong, the
+        // order.
+        let unsure = self.replies.unsure.contains(&reply.author);
+        if unsure || (room_came && exchange.out_of_order.is_none()) {
+            return Ok(StoredAgain::Unknown);
+        }
+        Err(match (&exchange.out_of_order, room_came) {
             (Some(order), true) => format!("room had come free since, but {order}"),
             (Some(order), false) => format!("no room had come free since, and {order}"),
             (None, _) => format!(
@@ -1143,7 +1176,7 @@ impl<'a> Follow<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use iroh::SecretKey;
     use osp_proto::{ObjectId, community::CommunityId};
 
@@ -1158,7 +1191,7 @@ mod tests {
         CommunityId::of_founding(id(255))
     }
 
-    fn id(n: u8) -> ObjectId {
+    pub fn id(n: u8) -> ObjectId {
         ObjectId::from_bytes([n; 32])
     }
 
@@ -1176,12 +1209,13 @@ mod tests {
             newcomers: author != "Kim",
             record: BYTES - 40,
             text: 40,
+            known: true,
         }
     }
 
     /// A node's lines, one a second.
     #[derive(Default)]
-    struct Lines {
+    pub struct Lines {
         at_ms: i64,
         requests: u64,
         events: Vec<StandingEvent>,
@@ -1190,14 +1224,14 @@ mod tests {
     }
 
     impl Lines {
-        fn tick(&mut self) -> i64 {
+        pub fn tick(&mut self) -> i64 {
             self.at_ms += 1000;
             self.at_ms
         }
 
         /// How the newcomers stand to their room, which is `free`: room
         /// again from 2,000 bytes on.
-        fn room(&mut self, free: u64) -> &mut Self {
+        pub fn room(&mut self, free: u64) -> &mut Self {
             let at_ms = self.tick();
             self.events.push(StandingEvent::NewcomersRoom {
                 community: community(),
@@ -1213,7 +1247,7 @@ mod tests {
 
         /// Reply `n` comes, asked for as `asked_as`, in the place of
         /// each of `of`, `why`.
-        fn comes(
+        pub fn comes(
             &mut self,
             n: u8,
             asked_as: AskedAs,
@@ -1278,11 +1312,17 @@ mod tests {
             self
         }
 
-        fn stored(&mut self, n: u8) -> &mut Self {
+        pub fn stored(&mut self, n: u8) -> &mut Self {
             self.comes(n, AskedAs::List, &[], CameAs::Stored { woke: 0 })
         }
 
-        fn goes(&mut self, n: u8, author: &str, why: GoneWhy, made_for: Option<u8>) -> &mut Self {
+        pub fn goes(
+            &mut self,
+            n: u8,
+            author: &str,
+            why: GoneWhy,
+            made_for: Option<u8>,
+        ) -> &mut Self {
             self.rows.push(DiscussionGone {
                 community: community().to_string(),
                 kind: "reply".into(),
@@ -1299,7 +1339,7 @@ mod tests {
             self
         }
 
-        fn followed(&self, replies: &Replies, looks: &[i64]) -> Followed {
+        pub fn followed(&self, replies: &Replies, looks: &[i64]) -> Followed {
             let looks = looks.iter().map(|at| ("tomatoes".into(), *at)).collect();
             let mut follow = Follow::new(replies, &self.rows, looks, self.own.clone());
             for event in &self.events {
@@ -1309,10 +1349,10 @@ mod tests {
         }
     }
 
-    const STORED: CameAs = CameAs::Stored { woke: 0 };
-    const PAST: GoneWhy = GoneWhy::NewcomersPast;
+    pub const STORED: CameAs = CameAs::Stored { woke: 0 };
+    pub const PAST: GoneWhy = GoneWhy::NewcomersPast;
 
-    fn why(f: &Followed) -> Vec<(StoredAgain, u64)> {
+    pub fn why(f: &Followed) -> Vec<(StoredAgain, u64)> {
         f.traffic
             .stored_again_why
             .iter()

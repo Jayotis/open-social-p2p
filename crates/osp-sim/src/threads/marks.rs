@@ -32,14 +32,13 @@ use osp_node::{
 use osp_proto::{
     community::{CommunityId, thread_id},
     placement::WITNESS_WITHIN_MS,
-    reply::{ReplyText, SALT_BYTES},
     standing::{MIN_ISSUERS, valid_at},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     DAY_MS, Did, HOUR_MS, MINUTE_MS, Meta, NodeInfo, ROUND_MS, Role,
-    again::{Again, Follow, Followed, Replies, Reply, StoredAgain, Traffic},
+    again::{Again, Follow, Followed, Replies, StoredAgain, Traffic},
     credited,
     hostile::{A_DAY, Asked, FloodRec},
     seen::{DELETED, DayLine, HourLine, LIVE, MOVED, PulledSum, Rec, SHOWN, TEXT, ThreadSeen},
@@ -49,6 +48,7 @@ use crate::{
     standing::{RunDay, check_stream, read_lines},
 };
 
+mod counted;
 mod reopened;
 
 /// A reply offered must be held, or its reason logged, within this.
@@ -133,6 +133,11 @@ pub struct Judged {
     /// What each subscriber's node was sent, by its name.
     #[serde(default)]
     pub nodes: BTreeMap<String, NodeCost>,
+    /// What each identity holds among the newcomers' on each node in the
+    /// end, as the judge adds it up ([`Followed::holds`]). In no file: a
+    /// test holds it against the nodes' own rows.
+    #[serde(skip)]
+    pub newcomers_hold: BTreeMap<String, BTreeMap<String, u64>>,
     #[serde(skip)]
     pub report: String,
 }
@@ -760,63 +765,17 @@ fn passed_why(why: &str) -> String {
     }
 }
 
-/// The run's replies, for the count of what came to a node again: those
-/// in the register, and the flood's that no node stored.
-fn replies(run: &Run) -> Replies {
-    // A reply's text beside its record: its salt and its words, as a
-    // node counts them.
-    let text = |bytes: usize| (ReplyText::new([0; SALT_BYTES], "").bytes() + bytes) as u64;
-    let texts: HashMap<&str, u64> = run
-        .before
-        .iter()
-        .chain(&run.did)
-        .filter_map(|did| match did {
-            Did::Replied {
-                reply, text_bytes, ..
-            } => Some((reply.as_str(), text(*text_bytes))),
-            _ => None,
-        })
-        .collect();
-    let registered = run
-        .recs
-        .iter()
-        .filter(|r| r.kind == "reply")
-        .map(|r| Reply {
-            id: r.id.clone(),
-            author: r.author.clone(),
-            at_ms: r.published_ms,
-            thread: r.thread.clone(),
-            parent: r.parent.clone(),
-            newcomers: r.no_basis,
-            record: u64::from(r.bytes),
-            text: match run.flood.get(&r.id) {
-                Some(f) => f.bytes.saturating_sub(u64::from(r.bytes)),
-                None => texts.get(r.id.as_str()).copied().unwrap_or(0),
-            },
-        });
-    let flood = run.flood.values().map(|f| Reply {
-        id: f.id.clone(),
-        author: f.author.clone(),
-        at_ms: f.at_ms,
-        thread: None,
-        parent: f.parent.clone(),
-        newcomers: true,
-        record: f.bytes,
-        text: 0,
-    });
-    let deletes = run.recs.iter().filter(|r| r.kind == "delete");
-    Replies::new(
-        registered.chain(flood),
-        deletes.filter_map(|r| Some((r.id.clone(), r.names.clone()?, r.author.clone()))),
-    )
-}
-
-fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> Result<Events> {
+fn read_events(
+    run: &Run,
+    replies: &Replies,
+    gone: &Gone,
+    taken: &mut Tally,
+    whole: &mut Tally,
+) -> Result<Events> {
     let mut ev = Events {
         from_mallory: vec![(0, 0); run.nodes.len()],
         ..Events::default()
     };
-    let replies = replies(run);
     let thread_of: HashMap<&str, &str> = run
         .post_of_thread
         .iter()
@@ -855,7 +814,7 @@ fn read_events(run: &Run, gone: &Gone, taken: &mut Tally, whole: &mut Tally) -> 
             r.author == run.nodes[x].identity && matches!(r.kind.as_str(), "reply" | "delete")
         });
         let mut follow = Follow::new(
-            &replies,
+            replies,
             gone.rows
                 .iter()
                 .filter(|(of, _)| *of == x)
@@ -3274,13 +3233,59 @@ pub struct Options {
     pub copy_of: Option<PathBuf>,
 }
 
+/// What the harness of the world at `from` did before a copy of it began at
+/// `start_ms`, of what the copy's judges read: the files and the replies it
+/// had written, and which nodes were away or left.
+fn did_before(from: &Path, start_ms: i64) -> Result<Vec<Did>> {
+    let path = from.join("harness.jsonl");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let mut did: Vec<Did> = read_lines(&path)?;
+    did.retain(|did| match did {
+        Did::Wrote { at_ms, .. }
+        | Did::Replied { at_ms, .. }
+        | Did::Away { at_ms, .. }
+        | Did::Left { at_ms, .. } => *at_ms < start_ms,
+        _ => false,
+    });
+    Ok(did)
+}
+
 /// Judges the run under `dir`.
 pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     let run = Run::load(dir)?;
+    // A copy is judged from its world's first line where that world's
+    // folder is there: what its harness did before the copy began is
+    // read from it too.
+    let before: Option<PathBuf> = run
+        .meta
+        .copy
+        .and(options.copy_of.clone().or(run.meta.copy_from.clone()))
+        .filter(|from| from.join("nodes").is_dir());
+    let mut did: Vec<Did> = match &before {
+        Some(from) => did_before(from, run.start_ms)?,
+        None => Vec::new(),
+    };
+    did.extend(run.did.iter().cloned());
+    // And what its nodes credited records by.
+    let rule_before = match &before {
+        Some(from) => Meta::rule_at(from)?,
+        None => None,
+    };
+    // What stands behind each record: read once, for what a reply counts
+    // as on a node and for credited work.
+    let read = credited::read_register(
+        &run.recs,
+        &credited::founding_members(&run.nodes, &run.community),
+        run.flood.keys().cloned(),
+        credited::files_written(&did),
+    );
+    let replies = counted::replies(&run, &did, &read)?;
     let mut taken = Tally::default();
     let mut whole = Tally::default();
     let gone = read_gone(&run)?;
-    let mut ev = read_events(&run, &gone, &mut taken, &mut whole)?;
+    let mut ev = read_events(&run, &replies, &gone, &mut taken, &mut whole)?;
     let hours = read_hours(&run)?;
     let days = read_days(&run, &gone)?;
     let bad_days: BTreeSet<i64> = days
@@ -3512,6 +3517,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
     }
     // What each node was sent, and what of it was again.
     let mut again = Tally::default();
+    let mut newcomers_hold = BTreeMap::new();
     for (x, followed) in std::mem::take(&mut ev.followed).into_iter().enumerate() {
         again.judged += followed.judged;
         again.inconclusive += followed.unknown;
@@ -3530,6 +3536,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             }
         }
         node_costs[x].newcomers = followed.traffic;
+        newcomers_hold.insert(run.name(x).to_string(), followed.holds);
     }
     for (cost, sent) in node_costs.iter_mut().zip(&ev.from_mallory) {
         cost.from_mallory = *sent;
@@ -3545,41 +3552,6 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         traffic.add(&cost.newcomers);
     }
     // Credited work, followed to its evidence apart from the nodes' word.
-    // A copy is judged from its world's first line where that world's
-    // folder is there: what its harness did before the copy began is
-    // read from it too.
-    let before: Option<PathBuf> = run
-        .meta
-        .copy
-        .and(options.copy_of.clone().or(run.meta.copy_from.clone()))
-        .filter(|from| from.join("nodes").is_dir());
-    let mut did: Vec<Did> = Vec::new();
-    if let Some(from) = &before
-        && from.join("harness.jsonl").exists()
-    {
-        did.extend(
-            read_lines::<Did>(&from.join("harness.jsonl"))?
-                .into_iter()
-                .filter(|did| match did {
-                    Did::Wrote { at_ms, .. }
-                    | Did::Away { at_ms, .. }
-                    | Did::Left { at_ms, .. } => *at_ms < run.start_ms,
-                    _ => false,
-                }),
-        );
-    }
-    did.extend(run.did.iter().cloned());
-    // And what its nodes credited records by.
-    let rule_before = match &before {
-        Some(from) => Meta::rule_at(from)?,
-        None => None,
-    };
-    let read = credited::read_register(
-        &run.recs,
-        &credited::founding_members(&run.nodes, &run.community),
-        run.flood.keys().cloned(),
-        credited::files_written(&did),
-    );
     let credited = credited::verify(&credited::Described {
         dir,
         nodes: &run.nodes,
@@ -3740,7 +3712,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             4,
             Sort::Integrity,
             "No newcomer's reply that a node let go for room is stored on that node again while the room there is as it was.",
-            "As amended on 2026-12-30. Judged: each time a newcomer's reply went from a subscriber's node for another newcomer's past their tenth, for a member's, or because the community was over its room. It fails if the node stores that reply again and none of these holds: no newcomer's reply went for it, so it took free room; or room for a reply of its size had come free since it went (or its author's holdings among the newcomers' had fallen otherwise than for room: a delete of theirs, a closure, a member's answer under one of theirs), and what it took the place of was of an identity holding more than its author does with it, or was an older reply of its own author; or the node's owner opened its thread and it came by a page of it; or it came as the reply above one that waited, and one under it was stored with it. A list read again for room is no reason by itself. Who held how much is added up from what came and what left and the register's sizes, not taken from the node. Inconclusive: stored again in a run whose lines don't say what it made room for, which are those from before 2026-12-30.",
+            "As amended on 2026-12-30. Judged: each time a newcomer's reply went from a subscriber's node for another newcomer's past their tenth, for a member's, or because the community was over its room. It fails if the node stores that reply again and none of these holds: no newcomer's reply went for it, so it took free room; or room for a reply of its size had come free since it went (or its author's holdings among the newcomers' had fallen otherwise than for room: a delete of theirs, a closure, a member's answer under one of theirs), and what it took the place of was of an identity holding more than its author does with it, or was an older reply of its own author; or the node's owner opened its thread and it came by a page of it; or it came as the reply above one that waited, and one under it was stored with it. A list read again for room is no reason by itself. Who held how much is added up from what came and what left, not taken from the node. Each reply counts in it as its own signed record says: with the newcomers' unless its basis shows a recognized member, which one member's voucher alone doesn't, and at the bytes a node keeps of it. Inconclusive: stored again in a run whose lines don't say what it made room for, which are those from before 2026-12-30, or where the run's files don't say what a reply of either author counts as.",
         )
         .met_only_if_whole(),
         behind.mark(
@@ -4251,6 +4223,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         marks,
         counts,
         nodes,
+        newcomers_hold,
         report,
     })
 }
@@ -5324,6 +5297,50 @@ mod tests {
             timed_out,
             ..PulledSum::default()
         }
+    }
+
+    /// A copy's judges take from its world's earlier days what they need of
+    /// them. The length of what Pam wrote before the copy began is one: what
+    /// her reply takes on a node rests on it (`counted`).
+    #[test]
+    fn a_copy_takes_over_what_its_judges_need() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(did_before(dir.path(), DAY_MS).unwrap(), []);
+        let replied = |at_ms: i64| Did::Replied {
+            node: "Pam".into(),
+            community: "Gardeners".into(),
+            post: "tomatoes".into(),
+            parent: None,
+            reply: format!("at {at_ms}"),
+            words: true,
+            text_bytes: 300,
+            at_ms,
+        };
+        let away = |at_ms: i64| Did::Away {
+            node: "Oto".into(),
+            back: false,
+            at_ms,
+        };
+        let took_back = Did::TookBack {
+            node: "Pam".into(),
+            community: "Gardeners".into(),
+            post: "tomatoes".into(),
+            reply: "at 0".into(),
+            at_ms: 1,
+        };
+        let did = [
+            replied(0),
+            took_back,
+            away(5),
+            replied(DAY_MS),
+            away(DAY_MS),
+        ];
+        let lines = did
+            .iter()
+            .map(|did| serde_json::to_string(did).unwrap() + "\n");
+        std::fs::write(dir.path().join("harness.jsonl"), lines.collect::<String>()).unwrap();
+        let before = did_before(dir.path(), DAY_MS).unwrap();
+        assert_eq!(before, [replied(0), away(5)]);
     }
 
     /// The plan's check: a day's time marks are inconclusive when more
