@@ -44,7 +44,7 @@ pub(in crate::db) mod before;
 use super::{
     Db,
     community_discussion::{
-        DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused,
+        DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused, tenth,
     },
     community_reading::GONE_BYTES,
     community_replies, community_standing,
@@ -128,12 +128,18 @@ const LEVEL: &str = "
 /// asked: who gives ([`Level`]), and who could ([`KnownLevel`]), which goes
 /// by the key where bytes are equal.
 ///
-/// **In memory, and never on disk.** A database of the connection's own,
-/// made from the rows as it opens. Not a `TEMP` table: SQLite moves those
-/// to files once they grow, and then a node with no room for such files
-/// doesn't start, every reply that goes is a write to its disk, and `turn`,
-/// which rests on the node's secret, is there to be read. Keys are kept as
-/// bytes. Each newcomer takes some 360 bytes.
+/// **Only where it's asked for.** A community's newcomers are added up from
+/// its rows the first time somebody is asked for room there ([`add_up`]),
+/// and kept from then on until the database closes. `newcomers_added_up`
+/// has which communities those are. One whose newcomers never fill what
+/// they're sure of costs nothing: the pass reads all its replies, members'
+/// too, and each newcomer takes some 360 bytes.
+///
+/// **In memory, and never on disk.** A database of the connection's own.
+/// Not a `TEMP` table: SQLite moves those to files once they grow, and then
+/// a node with no room for such files can't go on, every reply that goes is
+/// a write to its disk, and `turn`, which rests on the node's secret, is
+/// there to be read. Keys are kept as bytes.
 ///
 /// The triggers run in the transaction of whatever changed the rows, and
 /// this database is part of it: what's undone, all of it or back to a
@@ -143,6 +149,7 @@ const LEVEL: &str = "
 /// whichever part it's in itself, and gives it back as it goes.
 const HOLDINGS: &str = "
     ATTACH ':memory:' AS memory;
+    CREATE TABLE memory.newcomers_added_up (community BLOB PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE memory.newcomers_hold (
         community BLOB NOT NULL,
         author    BLOB NOT NULL,
@@ -159,6 +166,7 @@ const HOLDINGS: &str = "
 
     CREATE TEMP TRIGGER newcomers_hold_reply_in AFTER INSERT ON community_replies
         WHEN NEW.part = 'newcomers'
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
     BEGIN
         INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
         VALUES (unhex(NEW.community), unhex(NEW.author), NEW.bytes + NEW.text_bytes, 0,
@@ -169,6 +177,7 @@ const HOLDINGS: &str = "
     END;
     CREATE TEMP TRIGGER newcomers_hold_reply_out AFTER DELETE ON community_replies
         WHEN OLD.part = 'newcomers'
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
     BEGIN
         UPDATE newcomers_hold
            SET bytes = bytes - OLD.bytes - OLD.text_bytes,
@@ -180,7 +189,8 @@ const HOLDINGS: &str = "
     END;
     CREATE TEMP TRIGGER newcomers_hold_reply_changed
         AFTER UPDATE OF part, text_bytes ON community_replies
-        WHEN OLD.part = 'newcomers' OR NEW.part = 'newcomers'
+        WHEN (OLD.part = 'newcomers' OR NEW.part = 'newcomers')
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
     BEGIN
         INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
         SELECT unhex(NEW.community), unhex(NEW.author), NEW.bytes + NEW.text_bytes, 0,
@@ -200,6 +210,7 @@ const HOLDINGS: &str = "
     END;
     CREATE TEMP TRIGGER newcomers_hold_under_in AFTER INSERT ON community_replies
         WHEN NEW.parent IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
          AND NOT EXISTS (SELECT 1 FROM community_replies u
                          WHERE u.parent = NEW.parent AND u.id <> NEW.id)
     BEGIN
@@ -210,6 +221,7 @@ const HOLDINGS: &str = "
     END;
     CREATE TEMP TRIGGER newcomers_hold_under_out AFTER DELETE ON community_replies
         WHEN OLD.parent IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
          AND NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = OLD.parent)
     BEGIN
         UPDATE newcomers_hold SET tips = tips + 1
@@ -220,6 +232,7 @@ const HOLDINGS: &str = "
 
     CREATE TEMP TRIGGER newcomers_hold_waiting_in AFTER INSERT ON community_pending
         WHEN NEW.room IS NOT NULL AND NEW.actor IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(NEW.community))
     BEGIN
         INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
         VALUES (unhex(NEW.community), unhex(NEW.actor), NEW.bytes, 1, 0,
@@ -229,6 +242,7 @@ const HOLDINGS: &str = "
     END;
     CREATE TEMP TRIGGER newcomers_hold_waiting_out AFTER DELETE ON community_pending
         WHEN OLD.room IS NOT NULL AND OLD.actor IS NOT NULL
+         AND EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(OLD.community))
     BEGIN
         UPDATE newcomers_hold SET bytes = bytes - OLD.bytes, waiting = waiting - 1
          WHERE community = unhex(OLD.community) AND author = unhex(OLD.actor);
@@ -237,25 +251,29 @@ const HOLDINGS: &str = "
            AND bytes = 0 AND waiting = 0;
     END;";
 
-/// Fills [`HOLDINGS`]' table from the rows there are, for every community,
-/// in one pass over the replies. By the index on their authors, in whose
-/// order they are, so that nothing is sorted: SQLite sorts much in a file.
-const ADD_UP: &str = "
-    INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
-    SELECT unhex(r.community), unhex(r.author), SUM(r.bytes + r.text_bytes), 0,
-           SUM(NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)),
-           newcomers_turn((SELECT salt FROM newcomers_level), r.author)
-    FROM community_replies r INDEXED BY community_replies_by_day
-    WHERE r.part = 'newcomers' GROUP BY r.community, r.author;
-    INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
-    SELECT unhex(p.community), unhex(p.actor), p.bytes, 1, 0,
-           newcomers_turn((SELECT salt FROM newcomers_level), p.actor)
-    FROM community_pending p WHERE p.room IS NOT NULL AND p.actor IS NOT NULL
-    ON CONFLICT (community, author)
-    DO UPDATE SET bytes = bytes + excluded.bytes, waiting = waiting + 1;";
+/// Fills [`HOLDINGS`]' tables for the community `?1` from the rows there are:
+/// one pass over its replies, by the index on their authors, in whose order
+/// they are. So nothing is sorted: SQLite sorts much in a file.
+const ADD_UP: [&str; 3] = [
+    "INSERT INTO newcomers_added_up (community) VALUES (unhex(?1))",
+    "INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+     SELECT unhex(?1), unhex(r.author), SUM(r.bytes + r.text_bytes), 0,
+            SUM(NOT EXISTS (SELECT 1 FROM community_replies u WHERE u.parent = r.id)),
+            newcomers_turn((SELECT salt FROM newcomers_level), r.author)
+     FROM community_replies r INDEXED BY community_replies_by_day
+     WHERE r.community = ?1 AND r.part = 'newcomers' GROUP BY r.author",
+    "INSERT INTO newcomers_hold (community, author, bytes, waiting, tips, turn)
+     SELECT unhex(?1), unhex(p.actor), p.bytes, 1, 0,
+            newcomers_turn((SELECT salt FROM newcomers_level), p.actor)
+     FROM community_pending p
+     WHERE p.community = ?1 AND p.room IS NOT NULL AND p.actor IS NOT NULL
+     ON CONFLICT (community, author)
+     DO UPDATE SET bytes = bytes + excluded.bytes, waiting = waiting + 1",
+];
 
 /// The rows of [`HOLDINGS`]' table as the replies and what waits add up to
-/// them, added up another way than [`ADD_UP`]'s and the triggers'.
+/// them where they've been added up, by another way than [`ADD_UP`]'s and
+/// the triggers'.
 #[cfg(any(test, debug_assertions))]
 const SUMMED: &str = "SELECT unhex(community), unhex(author), SUM(bytes), SUM(waiting), SUM(tips),
            newcomers_turn((SELECT salt FROM newcomers_level), author)
@@ -265,6 +283,7 @@ const SUMMED: &str = "SELECT unhex(community), unhex(author), SUM(bytes), SUM(wa
           UNION ALL
           SELECT p.community, p.actor, p.bytes, 1, 0
           FROM community_pending p WHERE p.room IS NOT NULL AND p.actor IS NOT NULL)
+    WHERE unhex(community) IN (SELECT community FROM newcomers_added_up)
     GROUP BY community, author";
 
 /// The order this node keeps among newcomers who hold as much as each
@@ -279,7 +298,8 @@ fn turn(salt: &[u8; 32], author: &str) -> [u8; 16] {
     first
 }
 
-/// Begins to keep what newcomers hold on `conn`, by what its rows say now.
+/// Sets up what `conn` keeps of newcomers' talk. Nothing is added up yet
+/// ([`add_up`]).
 pub(super) fn keep(conn: &Connection) -> Result<()> {
     // The triggers put an author's turn beside what they hold.
     conn.create_scalar_function(
@@ -290,7 +310,48 @@ pub(super) fn keep(conn: &Connection) -> Result<()> {
     )?;
     conn.execute_batch(LEVEL)?;
     conn.execute_batch(HOLDINGS)?;
-    conn.execute_batch(ADD_UP)?;
+    Ok(())
+}
+
+/// Adds up what newcomers hold of `community`'s talk, if nobody was asked
+/// for room there since the database was opened. From here on the triggers
+/// keep it. In a transaction that's undone, this is too, and it's added up
+/// again when it's asked for next ([`add_up_ahead`]).
+pub(super) fn add_up(conn: &Connection, community: &str) -> Result<()> {
+    let is: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM newcomers_added_up WHERE community = unhex(?1))",
+        )?
+        .query_row(params![community], |r| r.get(0))?;
+    if is {
+        return Ok(());
+    }
+    // All of it or nothing, in whatever transaction this is, or in none.
+    conn.execute_batch("SAVEPOINT adding_up")?;
+    let added = ADD_UP
+        .iter()
+        .try_for_each(|sql| conn.execute(sql, params![community]).map(drop));
+    if added.is_err() {
+        conn.execute_batch("ROLLBACK TO adding_up")?;
+    }
+    conn.execute_batch("RELEASE adding_up")?;
+    added.context("adding up what newcomers hold")
+}
+
+/// [`add_up`], ahead of the transaction of a record that may have somebody
+/// asked for room in `room`. One that finds none is undone, and what was
+/// added up inside with it: each of a flood's would add it all up again.
+/// It's once newcomers hold over half of what they're sure of. Below that
+/// only a reply as large as the other half has anybody asked.
+pub(super) fn add_up_ahead(
+    conn: &Connection,
+    community: &CommunityId,
+    room: &DiscussionRoom,
+) -> Result<()> {
+    let c = community.to_string();
+    if 2 * held(conn, &c)?.newcomers_hold() > tenth(room.half) {
+        add_up(conn, &c)?;
+    }
     Ok(())
 }
 
@@ -337,7 +398,7 @@ pub(super) struct Arriving<'a> {
 }
 
 /// What `author` holds of the newcomers' talk here, what waits counted with
-/// what's stored.
+/// what's stored. Asked once it's added up ([`add_up`]).
 fn held_by(conn: &Connection, community: &str, author: &str) -> Result<u64> {
     let held: Option<i64> = conn
         .prepare_cached(
@@ -419,6 +480,7 @@ impl<'a> Level<'a> {
         arriving: Option<Arriving<'a>>,
         need: u64,
     ) -> Result<u64> {
+        add_up(tx, community)?;
         #[cfg(test)]
         let before = before::gives(tx, community, tips, arriving, need)?;
         let mut level = Level {
@@ -1009,6 +1071,7 @@ impl Db {
         owner: Option<&str>,
     ) -> Result<bool> {
         let (c, by) = (asked.community.to_string(), asked.author.to_string());
+        add_up(conn, &c)?;
         let changes: i64 = conn
             .prepare_cached("SELECT changes FROM newcomers_level")?
             .query_row([], |r| r.get(0))?;

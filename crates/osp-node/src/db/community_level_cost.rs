@@ -9,8 +9,10 @@
 //! The ordinary tests hold what must not grow: an entry of a list reads
 //! its author's rows and not the community's, who could give is looked up
 //! once for as long as nothing changes, and a reply that comes, by itself
-//! or in a line, adds nothing up and costs the same whatever is held. The
-//! tables in `docs/testing/p12-threads.md` are printed on request.
+//! or in a line, adds nothing up and costs the same whatever is held. What
+//! newcomers hold is added up once after a start, and only where somebody
+//! is asked for room. The tables in `docs/testing/p12-threads.md` are
+//! printed on request.
 
 use std::{collections::HashMap, time::Instant};
 
@@ -29,7 +31,7 @@ use super::{
         DiscussionRoom, Part,
         tests::{founding, room, size},
     },
-    community_level::before::COMPARED,
+    community_level::{add_up, before::COMPARED},
     community_line::{Above, LineCame, LineFor},
     community_placements::tests::at,
     community_reading::{GONE_BYTES, WentForRoom, gone_room, note_let_go},
@@ -43,7 +45,8 @@ const BYTES: i64 = 845;
 /// A node on which `people` newcomers hold `replies` replies between
 /// them, each with a declaration. All of them may go; or, of the first
 /// `answered` people, none: they hold half as much again as the others,
-/// and each reply of theirs has one of the others' under it.
+/// and each reply of theirs has one of the others' under it. Somebody was
+/// asked for room before, so what they hold is added up.
 struct Filled {
     t: Talk,
     _dir: TempDir,
@@ -170,6 +173,7 @@ impl Filled {
             tx.commit().unwrap();
         }
         db.refresh_standing(&t.w.c, at(NOW)).unwrap();
+        add_up(&db.conn(), &c).unwrap();
         Filled {
             t,
             _dir: dir,
@@ -178,6 +182,167 @@ impl Filled {
         }
     }
 
+    /// The `n`th reaction from now on, by `by`, dated `dated`. Their
+    /// declaration is here with the first.
+    fn reacts(&self, by: &SecretKey, n: usize, dated: i64) -> Said {
+        let declared = declare(by, &self.t, at(1));
+        let signed = serde_json::to_string(&declared).unwrap();
+        let conn = self.db.conn();
+        conn.prepare_cached(
+            "INSERT OR IGNORE INTO community_records
+             (id, seq, community, kind, scope, actor, published_ms, received_ms, signed,
+              bytes, evidence)
+             VALUES (?1, ?2, ?3, 'participation', 'membership', ?4, ?5, ?5, ?6, ?7, 1)",
+        )
+        .unwrap()
+        .execute(params![
+            declared.id().to_string(),
+            20_000_000 + n as i64,
+            self.t.w.c.to_string(),
+            by.public().to_string(),
+            at(1),
+            signed,
+            signed.len() as i64
+        ])
+        .unwrap();
+        say(by, &self.t, None, &declared, None, "🌱", dated)
+    }
+
+    /// `said` comes to a node whose room is `room`.
+    fn comes(&self, (obj, text): &Said, room: DiscussionRoom) -> Received {
+        let admission = Admission {
+            discussion: Some(room),
+            ..Admission::default()
+        };
+        let came = Came::Text(text.clone());
+        self.db
+            .receive_admitted_with(
+                obj,
+                Some(&came),
+                Some(key_of_peer()),
+                at(NOW),
+                |o| o.verify(),
+                Some(&admission),
+            )
+            .unwrap()
+            .received
+    }
+
+    /// `line` comes to be stored together, the topmost first in it, with
+    /// the declarations `evidence`.
+    fn line_comes(
+        &self,
+        line_for: LineFor,
+        line: &[Said],
+        evidence: &[SignedObject],
+        room: DiscussionRoom,
+    ) -> LineCame {
+        let declared = |s: &SignedObject| serde_json::to_string(s).unwrap().len() as u64;
+        let bytes = line.iter().map(size).sum::<u64>() + evidence.iter().map(declared).sum::<u64>();
+        let sent: HashMap<ObjectId, Above> = line
+            .iter()
+            .map(|(obj, text)| {
+                let above = Above {
+                    obj: obj.clone(),
+                    beside: Some(Came::Text(text.clone())),
+                    delete: None,
+                };
+                (obj.id(), above)
+            })
+            .collect();
+        let admission = Admission {
+            discussion: Some(room),
+            ..Admission::default()
+        };
+        let lowest = line.last().unwrap().0.id();
+        let came = self.db.receive_line(
+            &self.t.w.c,
+            &lowest,
+            line_for,
+            sent,
+            evidence,
+            bytes,
+            key_of_peer(),
+            at(NOW),
+            |o| o.verify(),
+            &admission,
+        );
+        came.unwrap().0
+    }
+
+    /// The file of its database.
+    fn path(&self) -> String {
+        let conn = self.db.conn();
+        conn.query_row(
+            "SELECT file FROM pragma_database_list WHERE seq = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The database as one that was just opened has it: nobody was asked
+    /// for room yet.
+    fn just_opened(&self) {
+        self.db
+            .conn()
+            .execute_batch("DELETE FROM newcomers_added_up; DELETE FROM newcomers_hold;")
+            .unwrap();
+    }
+}
+
+impl Filled {
+    /// `members` replies of members' beside them, thirty in a thread and
+    /// one a minute, all in the database's file.
+    fn members_said(&self, members: usize) {
+        let conn = self.db.conn();
+        let c = self.t.w.c.to_string();
+        let tx = conn.unchecked_transaction().unwrap();
+        let (signed, text) = ("s".repeat(900), "t".repeat(200));
+        let mut record = tx
+            .prepare(
+                "INSERT INTO community_records
+                 (id, seq, community, kind, scope, actor, published_ms, received_ms, signed,
+                  bytes)
+                 VALUES (?1, ?2, ?3, 'reply', 'discussion', ?4, ?5, ?5, ?6, 900)",
+            )
+            .unwrap();
+        let mut reply = tx
+            .prepare(
+                "INSERT INTO community_replies
+                 (id, community, thread, author, day, published_ms, standing, salt, text, part,
+                  bytes, text_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'member', 'salt', ?7, 'members', 900, 200)",
+            )
+            .unwrap();
+        let by: Vec<String> = (0..1_000)
+            .map(|n| nobody(3_000_000 + n).to_string())
+            .collect();
+        for n in 0..members {
+            let (id_, by) = (id("member's", n), &by[n % by.len()]);
+            let dated = at(2) + n as i64 * 60_000;
+            let seq = 30_000_000 + n as i64;
+            record
+                .execute(params![id_, seq, c, by, dated, signed])
+                .unwrap();
+            let thread = id("thread", n / 30);
+            reply
+                .execute(params![id_, c, thread, by, dated / DAY_MS, dated, text])
+                .unwrap();
+        }
+        drop((record, reply));
+        tx.commit().unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    }
+}
+
+/// Somebody new, whose key can sign.
+fn somebody(n: usize) -> SecretKey {
+    SecretKey::from_bytes(&blake3::hash(&(n as u64).to_le_bytes()).into())
+}
+
+impl Filled {
     /// Their tenth is what they hold, and nothing is free.
     fn full(&self) -> DiscussionRoom {
         let held = self.db.discussion_bytes(&self.t.w.c).unwrap();
@@ -374,46 +539,14 @@ fn a_long_line(replies: usize, people: usize, links: usize, counted: bool) -> (f
     let kim = &f.t.w.kim;
     let hers = declare(kim, &f.t, at(1));
     let answer = say(kim, &f.t, line.last(), &hers, founding(), "Lovely", at(8));
-    let lowest = answer.0.id();
     line.push(answer);
     evidence.push(hers);
-    let declared = |s: &SignedObject| serde_json::to_string(s).unwrap().len() as u64;
-    let bytes = line.iter().map(size).sum::<u64>() + evidence.iter().map(declared).sum::<u64>();
     // Newcomers hold twice their tenth, which a member's talk may have.
     let full = room(f.full().half / 2, 0);
     let mut came = None;
     COMPARED.with(|compared| compared.set(false));
     let began = Instant::now();
-    let mut store = || {
-        let sent: HashMap<ObjectId, Above> = line
-            .iter()
-            .map(|(obj, text)| {
-                let above = Above {
-                    obj: obj.clone(),
-                    beside: Some(Came::Text(text.clone())),
-                    delete: None,
-                };
-                (obj.id(), above)
-            })
-            .collect();
-        let admission = Admission {
-            discussion: Some(full),
-            ..Admission::default()
-        };
-        let line = f.db.receive_line(
-            &f.t.w.c,
-            &lowest,
-            LineFor::Member,
-            sent,
-            &evidence,
-            bytes,
-            key_of_peer(),
-            at(NOW),
-            |o| o.verify(),
-            &admission,
-        );
-        came = Some(line.unwrap().0);
-    };
+    let mut store = || came = Some(f.line_comes(LineFor::Member, &line, &evidence, full));
     let of = match counted {
         true => cost(&f.db, store),
         false => {
@@ -465,6 +598,8 @@ struct Holds {
     people: usize,
     /// How many of them hold the most and have nothing that may go.
     answered: usize,
+    /// Members' replies beside them.
+    members: usize,
     /// In how many threads the replies are, on a node that keeps as many
     /// entries for replies that went as it may (ADR 0049, 6.0h). 0: all are
     /// in one thread, and none went yet.
@@ -484,52 +619,43 @@ struct Displaced {
     ms: f64,
 }
 
-/// `come` replies come one after the other to a node that is full of
-/// newcomers' talk ([`Filled`]), each by somebody of whom nothing is held
-/// but the declaration, and each is stored: one of those who hold more
-/// gives for it. The case the formal round's first world met (2026-12-31):
-/// a flood on a node whose room is gone. Or, with `fits`, all of them come
-/// into room that's free, and nobody gives.
-fn displaced(holds: Holds, come: usize, fits: bool) -> Displaced {
+/// What room a node has for the replies that come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Has {
+    /// None: newcomers hold twice their tenth, in room nobody else wanted,
+    /// and that's all there is.
+    None,
+    /// The same, and more came free: nobody gives.
+    More,
+    /// As much as an ordinary node, where newcomers hold a small part of
+    /// what they're sure of. Nobody was asked for room since it started.
+    Plenty,
+}
+
+/// `come` replies come one after the other to a node with many newcomers'
+/// replies ([`Filled`]), each by somebody of whom nothing is held but the
+/// declaration, and each is stored. Where there's no room, one of those who
+/// hold more gives for it: the case the formal round's first world met
+/// (2026-12-31), a flood on a node whose room is gone.
+fn displaced(holds: Holds, come: usize, has: Has) -> Displaced {
     let f = Filled::with(holds.replies, holds.people, holds.answered);
     let c = f.t.w.c;
     COMPARED.with(|compared| compared.set(false));
-    let new: Vec<SecretKey> = (0..come)
-        .map(|n| SecretKey::from_bytes(&blake3::hash(&(n as u64).to_le_bytes()).into()))
+    let said: Vec<Said> = (0..come)
+        .map(|n| f.reacts(&somebody(n), n, at(8) + n as i64))
         .collect();
-    let said: Vec<Said> = {
-        let conn = f.db.conn();
-        let tx = conn.unchecked_transaction().unwrap();
-        let mut said = Vec::new();
-        for (n, by) in new.iter().enumerate() {
-            let declared = declare(by, &f.t, at(1));
-            let signed = serde_json::to_string(&declared).unwrap();
-            tx.execute(
-                "INSERT INTO community_records
-                 (id, seq, community, kind, scope, actor, published_ms, received_ms, signed,
-                  bytes, evidence)
-                 VALUES (?1, ?2, ?3, 'participation', 'membership', ?4, ?5, ?5, ?6, ?7, 1)",
-                params![
-                    declared.id().to_string(),
-                    20_000_000 + n as i64,
-                    c.to_string(),
-                    by.public().to_string(),
-                    at(1),
-                    signed,
-                    signed.len() as i64
-                ],
-            )
-            .unwrap();
-            said.push(say(by, &f.t, None, &declared, None, "🌱", at(8) + n as i64));
-        }
-        tx.commit().unwrap();
-        said
-    };
+    f.members_said(holds.members);
     f.db.refresh_standing(&c, at(NOW)).unwrap();
-    // They hold twice their tenth, in room nobody else wanted, and that's
-    // all there is.
-    let whole = f.db.discussion_bytes(&c).unwrap().newcomers;
-    let full = room(5 * whole, 0);
+    // Members have what they have besides.
+    let held = f.db.discussion_bytes(&c).unwrap();
+    let whole = held.newcomers;
+    let full = match has {
+        Has::Plenty => room(100 * whole + 2 * held.members, 0),
+        _ => room(5 * whole, 0),
+    };
+    if has == Has::Plenty {
+        f.just_opened();
+    }
     if holds.threads > 0 {
         let conn = f.db.conn();
         let tx = conn.unchecked_transaction().unwrap();
@@ -557,31 +683,16 @@ fn displaced(holds: Holds, come: usize, fits: bool) -> Displaced {
             .unwrap()
     };
     let store = |said: &[Said]| {
-        for (obj, text) in said {
+        for said in said {
             // What's free is what the others left, their entries counted,
             // as a pull reads it.
             let now = f.db.discussion_bytes(&c).unwrap();
             let used = now.newcomers_hold() + now.gone_newcomers * GONE_BYTES;
-            let admission = Admission {
-                discussion: Some(DiscussionRoom {
-                    free: match fits {
-                        true => 1 << 40,
-                        false => whole.saturating_sub(used),
-                    },
-                    ..full
-                }),
-                ..Admission::default()
+            let free = match has {
+                Has::None => whole.saturating_sub(used),
+                _ => 1 << 40,
             };
-            let came = Came::Text(text.clone());
-            let got = f.db.receive_admitted_with(
-                obj,
-                Some(&came),
-                Some(key_of_peer()),
-                at(NOW),
-                |o| o.verify(),
-                Some(&admission),
-            );
-            let got = got.unwrap().received;
+            let got = f.comes(said, DiscussionRoom { free, ..full });
             assert!(matches!(got, Received::Stored { .. }), "{got:?}");
         }
     };
@@ -592,7 +703,7 @@ fn displaced(holds: Holds, come: usize, fits: bool) -> Displaced {
     let all = f.db.take_statements();
     f.db.count_statements(false).unwrap();
     let went = had + counted.len() as i64 - held();
-    assert!(went > 0 || fits);
+    assert_eq!(went > 0, has == Has::None);
     let began = Instant::now();
     store(timed);
     let took = began.elapsed().as_secs_f64() * 1000.0;
@@ -620,38 +731,49 @@ fn displaced(holds: Holds, come: usize, fits: bool) -> Displaced {
 
 /// A newcomer's reply that others go for costs a full node the same beside
 /// ten times the replies, held by as many people or by ten times as many,
-/// and where fifty of those who hold the most have nothing that may go.
+/// where fifty of those who hold the most have nothing that may go, and
+/// beside thousands of members' replies.
 /// Nothing is added up over everyone's replies for it: that was 87 of 100
 /// steps and more, and grew with all of them. And what's kept instead costs
-/// a reply that finds room next to nothing, the same at every size.
+/// a reply that finds room next to nothing, the same at every size, on a
+/// node that was asked for room and on an ordinary one.
 ///
 /// What does grow isn't held here: once a node keeps as many entries for
 /// replies that went as it may, which thread's go is looked for among all of
 /// them (`what_it_costs_once_the_entries_are_full`).
 #[test]
 fn a_reply_that_others_go_for_costs_the_same_whatever_is_held() {
-    let (mut full, mut fits) = (Vec::new(), Vec::new());
-    for (replies, people, answered) in [
-        (300, 30, 0),
-        (3_000, 30, 0),
-        (3_000, 300, 0),
-        (3_000, 1_000, 0),
-        (3_000, 300, 50),
+    let (mut full, mut fits, mut plenty) = (Vec::new(), Vec::new(), Vec::new());
+    for (replies, people, answered, members) in [
+        (300, 30, 0, 0),
+        (3_000, 30, 0, 0),
+        (3_000, 300, 0, 0),
+        (3_000, 1_000, 0, 0),
+        (3_000, 300, 50, 0),
+        (300, 30, 0, 3_000),
     ] {
         let holds = Holds {
             replies,
             people,
             answered,
+            members,
             threads: 0,
         };
-        let of = displaced(holds, 40, false);
-        assert_eq!(of.whole, 0, "nothing is added up");
-        assert!(of.went >= 1.0);
-        full.push(of.steps);
-        fits.push(displaced(holds, 40, true).steps);
+        for (has, steps) in [
+            (Has::None, &mut full),
+            (Has::More, &mut fits),
+            (Has::Plenty, &mut plenty),
+        ] {
+            let of = displaced(holds, 40, has);
+            assert_eq!(of.whole, 0, "nothing is added up");
+            assert!(of.went >= 1.0 || has != Has::None);
+            steps.push(of.steps);
+        }
     }
-    eprintln!("steps on a full node {full:?}, and where there's room {fits:?}");
-    for steps in [full, fits] {
+    eprintln!(
+        "steps on a full node {full:?}, once there's room {fits:?}, and with plenty {plenty:?}"
+    );
+    for steps in [full, fits, plenty] {
         let most = steps[0] + steps[0] / 4;
         assert!(steps.iter().all(|steps| *steps <= most), "{steps:?}");
     }
@@ -665,39 +787,39 @@ fn a_reply_that_others_go_for_costs_the_same_whatever_is_held() {
 fn what_a_reply_costs_that_others_go_for() {
     println!(
         "| Newcomers' replies held | By how many | Of whom hold the most, and nothing may go | \
-         Went for each that came | Steps | of them over everyone's | ms | \
-         Steps where it fits | ms |"
+         Members' beside them | Went for each that came | Steps | of them over everyone's | ms | \
+         Steps once it fits | ms | Steps on an ordinary node | ms |"
     );
-    println!("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let sizes = [
-        (1_000, 100, 0),
-        (3_500, 350, 0),
-        (14_000, 1_400, 0),
-        (50_000, 5_000, 0),
-        (100_000, 10_000, 0),
-        (14_000, 100, 0),
-        (14_000, 5_000, 0),
-        (100_000, 100, 0),
-        (100_000, 50_000, 0),
-        (14_000, 1_400, 100),
-        (14_000, 1_400, 400),
-        (100_000, 10_000, 3_000),
+        (1_000, 100, 0, 0),
+        (3_500, 350, 0, 0),
+        (14_000, 1_400, 0, 0),
+        (50_000, 5_000, 0, 0),
+        (100_000, 10_000, 0, 0),
+        (100_000, 100, 0, 0),
+        (100_000, 50_000, 0, 0),
+        (14_000, 1_400, 400, 0),
+        (100_000, 10_000, 3_000, 0),
+        (14_000, 1_400, 0, 50_000),
+        (14_000, 1_400, 0, 200_000),
     ];
-    for (replies, people, answered) in sizes {
+    for (replies, people, answered, members) in sizes {
         let holds = Holds {
             replies,
             people,
             answered,
+            members,
             threads: 0,
         };
         // At the largest a few tell, where each takes a quarter of a second.
-        let come = if replies > 20_000 { 60 } else { 200 };
-        let d = displaced(holds, come, false);
-        let fits = displaced(holds, come, true);
-        assert_eq!(fits.went, 0.0);
+        let come = if replies + members > 20_000 { 40 } else { 200 };
+        let d = displaced(holds, come, Has::None);
+        let fits = displaced(holds, come, Has::More);
+        let plenty = displaced(holds, come, Has::Plenty);
         println!(
-            "| {replies} | {people} | {answered} | {:.2} | {} | {} | {:.2} | {} | {:.2} |",
-            d.went, d.steps, d.whole, d.ms, fits.steps, fits.ms
+            "| {replies} | {people} | {answered} | {members} | {:.2} | {} | {} | {:.2} | {} | {:.2} | {} | {:.2} |",
+            d.went, d.steps, d.whole, d.ms, fits.steps, fits.ms, plenty.steps, plenty.ms
         );
     }
 }
@@ -725,10 +847,10 @@ fn what_it_costs_once_the_entries_are_full() {
         let holds = Holds {
             replies,
             people,
-            answered: 0,
             threads,
+            ..Holds::default()
         };
-        let d = displaced(holds, 80, false);
+        let d = displaced(holds, 80, Has::None);
         println!(
             "| {replies} | {people} | {threads} | {:.2} | {} | {} | {:.2} |",
             d.went, d.steps, d.whole, d.ms
@@ -777,47 +899,123 @@ fn what_a_strangers_entry_costs() {
     }
 }
 
-/// What opening a database costs, and setting the node's secret, as a node
-/// does as it starts: what newcomers hold is added up there, once. And what
-/// that takes in memory for as long as it's open.
+/// What newcomers hold is added up once after a database is opened, and not
+/// before somebody is asked for room. Not as it's opened, nor for replies
+/// that fit: an ordinary node never adds it up. Then not for each reply
+/// that finds no room either, by itself or in a line, though all that was
+/// done for it is undone.
+#[test]
+fn what_newcomers_hold_is_added_up_once_and_only_where_somebody_is_asked() {
+    let f = Filled::new(300, 30);
+    let whole = f.db.discussion_bytes(&f.t.w.c).unwrap().newcomers;
+    // With one more Mallory would hold more than anyone, and all she holds
+    // is newer than what comes then.
+    let mallory = somebody(0);
+    let hers: Vec<Said> = (0..10)
+        .map(|n| f.reacts(&mallory, n, at(8) + n as i64))
+        .collect();
+    let older: Vec<Said> = (0..10)
+        .map(|n| f.reacts(&mallory, n, at(3) + n as i64))
+        .collect();
+    f.db.refresh_standing(&f.t.w.c, at(NOW)).unwrap();
+    let again = Db::open(std::path::Path::new(&f.path())).unwrap();
+    let f = Filled { db: again, ..f };
+    f.db.refresh_standing(&f.t.w.c, at(NOW)).unwrap();
+    let kept = || -> i64 {
+        let conn = f.db.conn();
+        conn.query_row("SELECT COUNT(*) FROM newcomers_hold", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    let plenty = room(100 * whole, 1 << 40);
+    let fits = cost(&f.db, || {
+        for said in &hers {
+            assert!(matches!(f.comes(said, plenty), Received::Stored { .. }));
+        }
+    });
+    assert_eq!((fits.summed, kept()), (0, 0), "an ordinary node");
+
+    let full = f.full();
+    let refused = |said: &[Said]| {
+        cost(&f.db, || {
+            for said in said {
+                assert_eq!(f.comes(said, full), Received::NoRoom { essential: false });
+            }
+        })
+    };
+    assert_eq!(refused(&older[..1]).summed, 1);
+    assert_eq!(kept(), 31, "undone with the reply, it would be gone");
+    assert_eq!(refused(&older[1..]).summed, 0);
+    let asked = cost(&f.db, || f.asks(200, &full));
+    assert_eq!((asked.level_runs, asked.summed), (1, 0));
+
+    f.just_opened();
+    let lines = cost(&f.db, || {
+        for said in &older {
+            let came = f.line_comes(LineFor::Itself, std::slice::from_ref(said), &[], full);
+            let no_room = Received::NoRoom { essential: false };
+            assert!(
+                matches!(&came, LineCame::Refused(_, Ok(why)) if *why == no_room),
+                "{came:?}"
+            );
+        }
+    });
+    assert_eq!((lines.summed, kept()), (1, 31));
+}
+
+/// What a start costs a node: opening its database, and then the first time
+/// somebody is asked for room, when what newcomers hold is added up. Read
+/// from the disk, as when the machine has just started, and with all of it
+/// in memory. That pass reads members' replies too. And what's kept takes
+/// from then on.
 #[test]
 #[ignore = "a measurement: prints a table"]
-fn what_opening_a_database_costs() {
+fn what_a_start_costs() {
     println!(
-        "| Newcomers' replies held | By how many | Opened, ms | Its secret set, ms | \
-         In memory, KB |"
+        "| Newcomers' replies held | By how many | Members' beside them | Opened from the disk, \
+         ms | from memory | First asked, from the disk, ms | from memory | Kept in memory, KB |"
     );
-    println!("|---:|---:|---:|---:|---:|");
-    for (replies, people) in [
-        (1_000, 100),
-        (14_000, 1_400),
-        (100_000, 10_000),
-        (100_000, 50_000),
+    println!("|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (replies, people, members) in [
+        (1_000, 100, 0),
+        (14_000, 1_400, 0),
+        (14_000, 1_400, 50_000),
+        (14_000, 1_400, 200_000),
+        (100_000, 10_000, 0),
+        (100_000, 50_000, 0),
     ] {
         let f = Filled::new(replies, people);
-        let path: String =
-            f.db.conn()
-                .query_row(
-                    "SELECT file FROM pragma_database_list WHERE seq = 0",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-        // The third time: what it reads is in memory by then, both ways.
-        let (mut opened, mut set, mut takes) = (0.0, 0.0, 0);
-        for _ in 0..3 {
+        let c = f.t.w.c.to_string();
+        f.members_said(members);
+        let path = f.path();
+        let start = |cold: bool| -> (f64, f64, i64) {
+            if cold {
+                let file = std::fs::File::open(&path).unwrap();
+                file.sync_all().unwrap();
+                rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+            }
             let began = Instant::now();
             let again = Db::open(std::path::Path::new(&path)).unwrap();
-            opened = began.elapsed().as_secs_f64() * 1000.0;
-            let began = Instant::now();
             again.set_level_salt(&[3; 32]).unwrap();
-            set = began.elapsed().as_secs_f64() * 1000.0;
-            let of = |pragma: &str| -> i64 {
-                let conn = again.conn();
-                conn.query_row(pragma, [], |r| r.get(0)).unwrap_or(0)
-            };
-            takes = of("PRAGMA memory.page_count") * of("PRAGMA memory.page_size") / 1_000;
-        }
-        println!("| {replies} | {people} | {opened:.0} | {set:.1} | {takes} |");
+            let opened = began.elapsed().as_secs_f64() * 1000.0;
+            let conn = again.conn();
+            let of = |pragma: &str| -> i64 { conn.query_row(pragma, [], |r| r.get(0)).unwrap() };
+            let pages = "PRAGMA memory.page_count";
+            let empty = of(pages);
+            let began = Instant::now();
+            add_up(&conn, &c).unwrap();
+            let asked = began.elapsed().as_secs_f64() * 1000.0;
+            let kept = (of(pages) - empty) * of("PRAGMA memory.page_size") / 1_000;
+            (opened, asked, kept)
+        };
+        let from_disk = start(true);
+        // The third time: what it reads is in memory by then.
+        start(false);
+        start(false);
+        let (opened, asked, kept) = start(false);
+        println!(
+            "| {replies} | {people} | {members} | {:.0} | {opened:.0} | {:.0} | {asked:.0} | {kept} |",
+            from_disk.0, from_disk.1
+        );
     }
 }

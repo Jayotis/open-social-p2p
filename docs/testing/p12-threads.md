@@ -1341,7 +1341,7 @@ The run's files are kept whole, on two disks.
 
 #### The cause, measured, and corrected
 
-**Each time a newcomer's reply gave way, the node added up again what every newcomer held,** to find who holds the most. One pass over all of their replies, for each reply that went or came. ADR 0049 [had named it](../decisions/0049-community-threads-and-replies.md#what-it-costs-a-node) as a follow-up when the rule was built. The measurement then had one reply stored in every hundred asked about, and not every reply taking another's place.
+**Each time a newcomer's reply gave way, the node added up again what every newcomer held,** to find who holds the most. One pass over all the community's replies here, for each one that went or came. ADR 0049 [had named it](../decisions/0049-community-threads-and-replies.md#what-it-costs-a-node) as a follow-up when the rule was built. The measurement then had one reply stored in every hundred asked about, and not every reply taking another's place.
 
 The correction keeps what each newcomer holds as the rows change, and changes nothing about who gives ([ADR 0052](../decisions/0052-rounds-dont-read-history.md#what-each-newcomer-holds-kept-as-it-changes-2026-12-31)).
 
@@ -1349,29 +1349,32 @@ The correction keeps what each newcomer holds as the rows change, and changes no
 
 | Its room | The round took, before | With the correction | Replies that gave way |
 | --- | ---: | ---: | ---: |
-| For all of it | 27.6 s | 26.8 s | 0 |
-| Full | **91.5 s** | **30.4 s** | 5,314 |
+| For all of it | 27.6 s | 27.8 s | 0 |
+| Full | **91.5 s** | **30.6 s** | 5,314 |
 
 **At the store, as what's held grows** (`what_a_reply_costs_that_others_go_for`). One more newcomer's reply comes to a node whose room is gone, and somebody gives for it. Steps are SQLite's engine's, all of them, for each reply that comes:
 
-| Newcomers' replies held | By how many | Of whom hold the most and have nothing that may go | Steps, before | Now | ms, before | Now |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 100 | 0 | 19,456 | 2,770 | 2.1 | 1.7 |
-| 3,500 | 350 | 0 | 60,464 | 2,777 | 3.8 | 1.7 |
-| 14,000 | 1,400 | 0 | 232,664 | 2,777 | 20 | 1.8 |
-| 50,000 | 5,000 | 0 | 822,728 | 2,812 | 98 | 1.8 |
-| 100,000 | 10,000 | 0 | 1,642,727 | 2,812 | 235 | 2.2 |
-| 100,000 | 100 | 0 | 1,504,163 | 2,847 | 223 | 1.8 |
-| 100,000 | 50,000 | 0 | 2,202,400 | 2,485 | 257 | 1.9 |
-| 14,000 | 1,400 | 400 | 332,848 | 2,784 | 32 | 1.9 |
-| 100,000 | 10,000 | 3,000 | 2,373,041 | 2,819 | 398 | 1.8 |
+| Newcomers' replies held | By how many | Of whom hold the most and have nothing that may go | Members' replies beside them | Steps, before | Now | ms, before | Now |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 100 | 0 | 0 | 19,456 | 2,860 | 2.4 | 1.9 |
+| 3,500 | 350 | 0 | 0 | 60,464 | 2,868 | 4.0 | 1.9 |
+| 14,000 | 1,400 | 0 | 0 | 232,664 | 2,867 | 20 | 1.8 |
+| 50,000 | 5,000 | 0 | 0 | 822,655 | 2,880 | 100 | 1.9 |
+| 100,000 | 10,000 | 0 | 0 | 1,642,654 | 2,879 | 236 | 2.0 |
+| 100,000 | 100 | 0 | 0 | 1,504,089 | 2,914 | 229 | 3.2 |
+| 100,000 | 50,000 | 0 | 0 | 2,202,331 | 2,556 | 261 | 2.0 |
+| 14,000 | 1,400 | 400 | 0 | 332,848 | 2,882 | 32 | 1.8 |
+| 100,000 | 10,000 | 3,000 | 0 | 2,392,186 | 2,896 | 391 | 3.2 |
+| 14,000 | 1,400 | 0 | 50,000 | 532,253 | 2,878 | 164 | 1.9 |
+| 14,000 | 1,400 | 0 | 200,000 | 1,432,253 | 2,878 | 695 | 2.0 |
 
-- **The cause is shown.** Before, 87 to 99.9 of every 100 steps were the one pass over everyone's replies, and it grew with them. Where many of those who hold the most have nothing that may go it was 69: most of the rest went on asking them one after the other. Without both the cost is the same at every size, by few people or many.
-- **By itself the full node stayed inside its 3 minutes.** What carried the world's nodes past them was 20 nodes on one machine at once: a reply that gave way took 31 ms there and 12 here. The growth was the node's own. By the table, 5,000 reactions that come to a node holding 100,000 newcomers' replies would have taken close to 20 minutes by themselves.
-- **What it costs instead** (`what_opening_a_database_costs`, `what_a_long_line_costs`):
-  - A reply that finds room takes 1,025 steps where it took 940, and as long as before within what can be measured (0.8 to 1.0 ms). A path of 1,000 stored at once takes 1.25 s where it took 1.19.
-  - Opening a database adds everything up once: 20 ms more with 14,000 newcomers' replies held, and a quarter to under half a second more with 100,000. With nothing of it in memory yet, as when a machine has just started, it's half a second for this world's 15,000 on the test machine's disk, and more on a slower one.
-  - Each newcomer who has something on the node takes some 360 bytes of its memory while it runs: half a megabyte for 1,400 of them, 18 for 50,000. Nothing of it is on disk, and a node writes as much there as before.
+- **The cause is shown.** Before, 87 to 99.9 of every 100 steps were the one pass, and it grew with all the community's replies here, members' too. Where many of those who hold the most have nothing that may go it was 69: most of the rest went on asking them one after the other. Without both the cost is the same at every size, by few people or many, and beside any number of members' replies.
+- **By itself the full node stayed inside its 3 minutes.** What carried the world's nodes past them was 20 nodes on one machine at once: a reply that gave way took 31 ms there and 12 here. The growth was the node's own. By the table, 5,000 reactions that come to a node holding 100,000 newcomers' replies would have taken 20 minutes by themselves, and an hour on one with 200,000 of members'.
+- **What it costs instead** (`what_a_start_costs`, `what_a_long_line_costs`):
+  - *Next to nothing on an ordinary node.* What newcomers hold is added up the first time somebody is asked for room in a community, and kept from then on. Where newcomers never fill what they're sure of, that's never. A node opens its database in the time it took before.
+  - *One pass over the community's replies, once after a start,* on a node where they do. Each reply that gave way took that before. It takes 22 ms with this world's 14,000 newcomers' replies, and 0.7 s with 200,000 of members' beside them. Read from the test machine's disk, as when it has just started, it takes 0.2 and 1.1 s, and more on a slower one.
+  - *Memory from then on:* some 360 bytes for each newcomer who has something there, half a megabyte for 1,400 of them and 18 for 50,000. Nothing of it is on disk, and a node writes as much there as before.
+  - *A few steps more for each reply that finds room:* 987 on an ordinary node and 1,080 on one where somebody was asked, where it took 940. In time nothing that can be measured: 0.9 to 1.3 ms, before and now. A path of 1,000 stored at once takes 1.28 s where it took 1.20.
 - **What else grows with what's held** was there before, and isn't changed. ADR 0052 lists it: a member's reply that takes an older one's place on a full node, and the entries for what went once a node has as many as it keeps.
 - **What's left of the round** is storing 5,500 records, about 5 ms each. A node with room pays the same, and it doesn't grow with what's held. It isn't changed here.
 

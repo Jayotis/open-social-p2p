@@ -102,33 +102,37 @@ The first two are what a reopening asks for. The others are a newcomer's first p
 
 ### What each newcomer holds, kept as it changes (2026-12-31)
 
-**What was against the rule.** Among newcomers, whoever holds the most of a community's talk on a node gives first when another's reply wants room there (ADR 0049, 6.0d). To find them the node added up all newcomers' replies: once for each reply that came and took somebody's place, and once more for a list each time something had changed. That grows with what's held, and it's paid for each record and not each round. The formal round of stage 6.5 [stopped on it](../testing/p12-threads.md#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31): 5,000 reactions took full nodes up to 205 seconds in one round.
+**What was against the rule.** Among newcomers, whoever holds the most of a community's talk on a node gives first when another's reply wants room there (ADR 0049, 6.0d). To find them the node added up all newcomers' replies, and read all the community's to do it, members' too: once for each reply that came and took somebody's place, and once more for a list each time something had changed. That grows with what's held, and it's paid for each record and not each round. The formal round of stage 6.5 [stopped on it](../testing/p12-threads.md#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31): 5,000 reactions took full nodes up to 205 seconds in one round.
 
 **Corrected:** a row for each newcomer in each community says how many bytes they hold, stored and waiting, how many of their records wait, and how many of their replies may go, which are those with no reply under them. Triggers keep it, on the tables it's a sum of (rule 3). An index has those with something to give in the order they give. So the first row says who gives, and somebody who holds a great deal and has nothing that may go isn't looked at.
 
-- **It's in memory, and never on disk.** The rows are in a database of the connection's own, made from the replies in one pass as a node opens its database. So there is no migration, nothing goes stale in a file, and an older database opens as it is. They aren't in a temporary table: SQLite moves those to files once they grow. A node with no space for such files wouldn't start, each reply that goes would be a write to its disk, and the order among equals, which rests on the node's secret (ADR 0049), could be read there.
+- **It's added up where it's asked for, once.** The first time somebody is asked for room in a community after a node has started, the rows are made in one pass over that community's replies. That's what each such reply cost before. From then on the triggers keep them. On a node where newcomers never fill what they're sure of, nothing is added up and nothing is kept.
+- **A reply that's refused doesn't undo it.** What's done for a reply that finds no room is undone with it, and the pass would be too, to be made again for the next. So it's made ahead of a reply's own transaction, once newcomers hold over half of what they're sure of.
+- **It's in memory, and never on disk.** The rows are in a database of the connection's own. So there is no migration, nothing goes stale in a file, and an older database is used as it is. They aren't in a temporary table: SQLite moves those to files once they grow. A node with no space for such files couldn't go on, each reply that goes would be a write to its disk, and the order among equals, which rests on the node's secret (ADR 0049), could be read there.
 - **It's undone with what changed it.** The triggers run in the same transaction, so a reply that finds no room after all leaves the row as it was.
 - **It's written for each newcomer's reply that's stored or goes,** and for a reply under a newcomer's.
 
 | A newcomer's reply comes to a node whose room is gone, and somebody gives for it | Steps, before | Now |
 | --- | ---: | ---: |
-| 1,000 newcomers' replies held, by 100 people | 19,456 | 2,770 |
-| 14,000, by 1,400 | 232,664 | 2,777 |
-| 100,000, by 10,000 | 1,642,727 | 2,812 |
-| 100,000, by 10,000, of whom the 3,000 who hold the most have nothing that may go | 2,373,041 | 2,819 |
-| The same reply where there's room, at every size | 940 | 1,025 |
+| 1,000 newcomers' replies held, by 100 people | 19,456 | 2,860 |
+| 14,000, by 1,400 | 232,664 | 2,867 |
+| The same, beside 200,000 of members' | 1,432,253 | 2,878 |
+| 100,000, by 10,000 | 1,642,654 | 2,879 |
+| 100,000, by 10,000, of whom the 3,000 who hold the most have nothing that may go | 2,392,186 | 2,896 |
+| The same reply where there's room, at every size | 940 | 1,080 |
+| And on an ordinary node, where nothing is kept | 940 | 987 |
 
 **One decision is another now, and was wrong before.** Replies that are stored together, as the path above an answer is (ADR 0049, 6.0d), read what newcomers hold once, and followed it by hand from one reply to the next. After an answer that a member had taken back, what was followed no longer matched the rows: her answer was counted with what she holds as a newcomer, or what came back from the members' part was missed. For the rest of that path somebody could give who held less than another. Nothing is followed by hand any more, and whoever holds the most gives, as the rule says.
 
 **What it costs instead, and what still grows:**
 
-- **Memory:** some 360 bytes for each newcomer who has something here, for as long as the node runs. That's half a megabyte for 1,400 of them and 18 for 50,000. What newcomers' talk may take of the node's room bounds it: a reply with its author's declaration counts for 1,342 bytes at least, so this is at most a little over a quarter of that. Before, each pass made a list of them all in memory and let it go again.
-- **Opening a database** reads all newcomers' replies once. With 14,000 of them it takes 20 ms longer than before, and with 100,000 a quarter to under half a second. That's with the database's pages in memory already. When a machine has just started they come from its disk: half a second for the 15,000 of the failed world's nodes on the test machine's, and more on a slower one. Before, the first reply that gave way read the same.
+- **The first question in a community after a start** reads all its replies once, members' too (rule 5). With 14,000 newcomers' replies it takes 22 ms, and 0.7 s with 200,000 of members' beside them. Read from the test machine's disk, as when a machine has just started, it's 0.2 and 1.1 s, and more on a slower one. Before, each newcomer's reply that gave way read the same.
+- **Memory,** from that question on: some 360 bytes for each newcomer who has something in that community here. That's half a megabyte for 1,400 of them and 18 for 50,000. What newcomers' talk may take of the node's room bounds it: a reply with its author's declaration counts for 1,342 bytes at least, so this is at most a little over a quarter of that. Before, each pass made a list of them all in memory and let it go again.
 - **One author's own replies.** Which of them is the oldest that may go is read from the oldest day on. A node takes ten newcomer's replies a day of one identity, so the days a node keeps bound it.
-- **Declarations, once for a batch of replies.** Before a node fetches the first reply of somebody of whom it holds none, it looks for a declaration of theirs that was left here without a reply, among all of the community's. That is read once each time something changed, and so once for up to a hundred replies: 14 steps for each newcomer, 2 ms with 1,400 of them and 75 ms with 50,000. It was so before.
-- **Entries for what went, once a node keeps as many as it may** (ADR 0049, 6.0h). Each reply that goes is one more, and then a thread's go. Which thread's is looked for among all that have some: beside 6,000 replies in 100 threads a reply that comes takes 8,746 steps, and 62,284 where they're in 1,000. It was so before, on top of the pass: 106,803 and 160,348.
+- **Declarations, once for a batch of replies.** Before a node fetches the first reply of somebody of whom it holds none, it looks for a declaration of theirs that was left here without a reply, among all of the community's. That is read once each time something changed, and so once for up to a hundred replies: 14 steps for each newcomer, 2 ms with 1,400 of them and 77 ms with 50,000. It was so before.
+- **Entries for what went, once a node keeps as many as it may** (ADR 0049, 6.0h). Each reply that goes is one more, and then a thread's go. Which thread's is looked for among all that have some: beside 6,000 replies in 100 threads a reply that comes takes 8,846 steps, and 62,383 where they're in 1,000. It was so before, on top of the pass: 106,803 and 160,348.
 
-**Held by tests:** the way it was worked out before is kept for the tests alone, adding up afresh each time. Both decide on the same rows in every store test in which a reply gives way, and on histories drawn at random: the same records, in the same order, for the same room. A reply that others go for takes the same steps beside 300 replies and 3,000, held by 30 people or by 1,000. And a test build checks the rows against the plain sums each time a database closes.
+**Held by tests:** the way it was worked out before is kept for the tests alone, adding up afresh each time. Both decide on the same rows in every store test in which a reply gives way, and on histories drawn at random: the same records, in the same order, for the same room. A reply that others go for takes the same steps beside 300 replies and 3,000, held by 30 people or by 1,000, and beside 3,000 of members'. What newcomers hold is added up once after a start, and not for each reply that finds no room. And a test build checks the rows against the plain sums each time a database closes.
 
 Still against the rule, each to be fixed with its own test and measurement:
 

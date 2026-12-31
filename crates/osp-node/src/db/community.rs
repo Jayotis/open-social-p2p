@@ -583,6 +583,12 @@ impl Db {
         admission: Option<&Admission>,
     ) -> Result<(Received, Freed)> {
         let conn = self.conn();
+        if let Payload::Community(record) = &payload
+            && let Some(community) = &record.community
+            && let Some(room) = admission.and_then(|a| a.discussion.as_ref())
+        {
+            community_level::add_up_ahead(&conn, community, room)?;
+        }
         let tx = conn.unchecked_transaction()?;
         match self.check_and_store_in(&tx, obj, payload, beside, from, arrived, now, admission)? {
             Outcome::Kept(received, freed) => {

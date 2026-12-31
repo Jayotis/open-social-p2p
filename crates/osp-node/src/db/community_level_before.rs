@@ -391,6 +391,8 @@ mod tests {
         /// Times two of those with something to give held as much.
         equal: usize,
         undone: usize,
+        /// Times it was asked before anything was added up.
+        added_up: usize,
     }
 
     impl Rows {
@@ -613,6 +615,9 @@ mod tests {
                     .unwrap()
             };
             let had = (count("community_replies"), count("community_pending"));
+            // As the first thing that asking does.
+            met.added_up += usize::from(count("newcomers_added_up") == 0);
+            add_up(tx, &c).unwrap();
             let equal = count(
                 "(SELECT 1 FROM newcomers_hold WHERE tips > 0 OR waiting > 0
                   GROUP BY community, bytes HAVING COUNT(*) > 1)",
@@ -655,7 +660,9 @@ mod tests {
     /// all of it or back to a savepoint, is undone in what's kept; and
     /// whoever is asked for room gives the same records in the same order
     /// as when it was added up, for a reply that comes and for one that's
-    /// asked about before it's fetched.
+    /// asked about before it's fetched. The same whenever it's added up:
+    /// before anything is asked, or in the middle of what's then undone, as
+    /// on a node that was just started.
     #[test]
     fn who_gives_is_who_gave_when_what_they_hold_was_added_up() {
         let mut met = Met::default();
@@ -666,6 +673,13 @@ mod tests {
             // Written on the node's own connection, whose triggers these are.
             let conn = db.conn();
             for _ in 0..60 {
+                if draw.one_in(4) {
+                    // As a database that was just opened has it.
+                    conn.execute_batch(
+                        "DELETE FROM newcomers_added_up; DELETE FROM newcomers_hold;",
+                    )
+                    .unwrap();
+                }
                 let tx = conn.unchecked_transaction().unwrap();
                 let before = kept(&tx);
                 for _ in 0..=draw.below(4) {
@@ -693,6 +707,7 @@ mod tests {
                 assert_eq!(holdings_astray(&conn).unwrap(), 0);
                 let owner = rows.is(draw.below(PEOPLE as u64) as usize);
                 let owner = draw.one_in(2).then_some(owner.as_str());
+                add_up(&conn, &c).unwrap();
                 KnownLevel::read(&conn, &c, owner, 0).unwrap();
             }
         }
@@ -705,6 +720,7 @@ mod tests {
             met.passed,
             met.equal,
             met.undone,
+            met.added_up,
         ];
         assert!(least.iter().all(|n| *n >= 50), "{met:?}");
     }
@@ -774,6 +790,7 @@ mod tests {
             say(&mallory, &t, under, &mallory_s, None, "🔥", at(2) + n)
         };
         let now = at(9);
+        add_up(&db.conn(), &t.w.c.to_string()).unwrap();
         let (first, under) = (says(None, 0), says(None, 1));
         let bytes = |said: &[&Said]| said.iter().map(|s| size(s)).sum::<u64>() as i64;
         assert_eq!(of(&db, &mallory), None);
@@ -833,11 +850,11 @@ mod tests {
         assert_eq!(holdings_astray(&db.conn()).unwrap(), 0);
     }
 
-    /// A database that's opened again: what's kept is made from its rows,
-    /// and once the node has set its secret, who gives among equals is who
-    /// gave before it closed. One written by a build that kept nothing of
-    /// the kind is opened in the same way: nothing of it is in a file, the
-    /// database's or one of SQLite's own.
+    /// A database that's opened again: nothing is added up until somebody is
+    /// asked. Then it's what it was, and once the node has set its secret,
+    /// who gives among equals is who gave before it closed. One written by a
+    /// build that kept nothing of the kind is opened in the same way:
+    /// nothing of it is in a file, the database's or one of SQLite's own.
     #[test]
     fn a_database_opened_again_has_what_newcomers_hold() {
         let mut draw = Draw(31);
@@ -860,8 +877,9 @@ mod tests {
             let left = all_rows(&tx, all, []);
             had.into_iter().filter(|id| !left.contains(id)).collect()
         };
-        let had = kept(&db.conn());
         let gave = gives(&db);
+        add_up(&db.conn(), &c).unwrap();
+        let had = kept(&db.conn());
         assert!(had.len() > 5 && gave.len() > 5, "{had:?} {gave:?}");
         let path: String = db
             .conn()
@@ -888,13 +906,15 @@ mod tests {
             .unwrap();
         assert_eq!(journal, "memory");
         // Nor is anything sorted as it's added up, which may take one.
-        for sql in ADD_UP.split_inclusive(';') {
-            let plan = all_rows(&db.conn(), &format!("EXPLAIN QUERY PLAN {sql}"), []);
+        for sql in ADD_UP {
+            let plan = all_rows(&db.conn(), &format!("EXPLAIN QUERY PLAN {sql}"), [&c]);
             assert!(!format!("{plan:?}").contains("TEMP B-TREE"), "{plan:?}");
         }
         drop(db);
 
         let db = Db::open(std::path::Path::new(&path)).unwrap();
+        assert!(kept(&db.conn()).is_empty(), "nobody was asked yet");
+        add_up(&db.conn(), &c).unwrap();
         assert_eq!(holdings_astray(&db.conn()).unwrap(), 0);
         assert_ne!(kept(&db.conn()), had, "its secret isn't set yet");
         db.set_level_salt(&SALT).unwrap();
@@ -928,7 +948,8 @@ mod tests {
             let conn = db.conn();
             let communities: Vec<(String, i64)> = conn
                 .prepare(
-                    "SELECT lower(hex(community)), COUNT(*) FROM newcomers_hold GROUP BY community",
+                    "SELECT community, COUNT(DISTINCT author) FROM community_replies
+                     WHERE part = 'newcomers' GROUP BY community",
                 )
                 .unwrap()
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

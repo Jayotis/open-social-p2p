@@ -2640,8 +2640,7 @@ impl Db {
         let differing = community_budget::audit_record_totals(&conn)
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
-        community_level::keep(&conn)
-            .with_context(|| format!("adding up what newcomers hold in {}", path.display()))?;
+        community_level::keep(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),

@@ -57,7 +57,7 @@ use super::{
     community::{Came, Outcome, Ready, TakenUp, has_record, take_pending},
     community_budget::{Admission, Admitted, Freed, LetGo, Needed, TOMBSTONE_BYTES},
     community_discussion::{self, DiscussionRoom, Part, Wants, held},
-    community_reading, community_replies, community_walk,
+    community_level, community_reading, community_replies, community_walk,
 };
 use crate::community::Received;
 
@@ -661,6 +661,7 @@ impl Db {
         let c = community.to_string();
         let (line, copies, stored, grew) = {
             let conn = self.conn();
+            community_level::add_up_ahead(&conn, community, &room)?;
             // Dropped before it's committed, it undoes all of it, and what
             // waited waits as before.
             let tx = conn.unchecked_transaction()?;
