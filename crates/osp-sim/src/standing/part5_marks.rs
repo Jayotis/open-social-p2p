@@ -617,8 +617,8 @@ pub enum Fate {
     /// The rules allow the day and it was never credited, with the judge's
     /// reason.
     Lost(String),
-    /// None was due: a correct refusal, with its reason, or no item of the
-    /// endpoint-day that the rules allow.
+    /// None was due: a correct refusal or want of evidence, with its reason,
+    /// or no item of the endpoint-day that the rules allow.
     NoneDue(String),
     /// The judge can't say, and why.
     Unknown(String),
@@ -900,7 +900,7 @@ fn drops(out: &mut String, x: &Inputs) {
     }
     let _ = writeln!(
         out,
-        "\n**Each drop, as the node logged its table then, and what became of its day by the judge.** \"Credited\": the worker's day was credited at that receiver and the judge allows it, through this item or another. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the bound. \"None due\": a correct refusal, or no item of the endpoint-day that the rules allow. \"Unknown\": the judge can't follow it, with why below.\n"
+        "\n**Each drop, as the node logged its table then, and what became of its day by the judge.** \"Credited\": the worker's day was credited at that receiver and the judge allows it, through this item or another. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the bound. \"None due\": a correct refusal, want of evidence (no voucher found valid in time), or no item of the endpoint-day that the rules allow. \"Unknown\": the judge can't follow it, with why below.\n"
     );
     let _ = writeln!(
         out,
@@ -1480,7 +1480,7 @@ fn mark_b(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped], judge
     let day0 = osp_proto::work::day_of(x.meta.t0_ms);
     let _ = writeln!(
         out,
-        "\n**Mark B: no allowed credit is lost to a limit** (participation). Each drop a table's bound made, but those logged below it (mark A's), is followed to its day. \"Credited\": the worker's day was credited at that receiver after all, and the judge allows it. \"None due\": a correct refusal, or no item of the endpoint-day the rules allow. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the 1,000-subject bound. \"Unknown\": the judge can't follow it.\n"
+        "\n**Mark B: no allowed credit is lost to a limit** (participation). Each drop a table's bound made, but those logged below it (mark A's), is followed to its day. \"Credited\": the worker's day was credited at that receiver after all, and the judge allows it. \"None due\": a correct refusal, want of evidence (no voucher found valid in time), or no item of the endpoint-day the rules allow. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the 1,000-subject bound. \"Unknown\": the judge can't follow it.\n"
     );
     let mut by: Vec<MarkB> = vec![MarkB::default(); cs.len()];
     let mut total = MarkB::default();

@@ -23,7 +23,7 @@ use std::{
 };
 
 use osp_sim::threads::{
-    Change, Settings, Talk,
+    Change, DAY_MS, FILES, Settings, Talk,
     marks::{self, Judged, Options, Verdict},
     world,
 };
@@ -487,7 +487,7 @@ async fn a_small_world() {
         serde_json::from_slice(&std::fs::read(files.join("meta.json")).unwrap()).unwrap();
     assert_eq!(
         meta.as_object_mut().unwrap().remove("files"),
-        Some(json!(1))
+        Some(json!(FILES))
     );
     std::fs::write(files.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
     let older = marks::judge(&files, Options::default()).unwrap();
@@ -496,6 +496,10 @@ async fn a_small_world() {
         older.mark("register_whole").unwrap().verdict,
         Verdict::NotJudged
     );
+    // Nor does it say that its nodes waited for a voucher's walk before they
+    // credited it, and it's judged as one whose nodes didn't.
+    let as_stored = "nodes credited a voucher when it was stored";
+    assert!(older.report.contains(as_stored) && !missing.report.contains(as_stored));
 
     // The same files judged twice give the same report, down to what a
     // mark names as examples. By Kim's log every reply that came waited,
@@ -1066,6 +1070,48 @@ fn plant_credit(dir: &Path, field: &str, with: &str) {
         return;
     }
     panic!("no subscriber's node credited a day from an endpoint");
+}
+
+/// A day that a subscriber's node credited from an endpoint, on records and
+/// no file: in its log each of those is a voucher now, and no walk of them
+/// is in it.
+fn plant_unwalked(dir: &Path) {
+    for node in nodes(dir).iter().filter(|n| n["role"] != "visitor") {
+        let file = format!(
+            "nodes/{}/events.jsonl",
+            node["name"].as_str().unwrap().to_lowercase()
+        );
+        if !dir.join(&file).exists() {
+            continue;
+        }
+        let mut events = lines(&dir.join(&file));
+        let credited = events.iter().enumerate().find_map(|(line, e)| {
+            let credit = &e["event"]["Credited"];
+            let endpoint = credit["endpoint"].as_str().filter(|e| !e.is_empty())?;
+            let by_a_file = |e: &Value| {
+                let done = &e["event"]["FileDone"];
+                let sources = done["sources"].as_array();
+                sources.is_some_and(|all| all.iter().any(|from| from[0] == endpoint))
+                    && done["at_ms"].as_i64().unwrap() / DAY_MS == credit["day"]
+            };
+            let rests_on_none = !events[..line].iter().any(by_a_file);
+            rests_on_none.then(|| (line, endpoint.to_string(), credit["day"].clone()))
+        });
+        let Some((line, endpoint, day)) = credited else {
+            continue;
+        };
+        for e in &mut events[..line] {
+            if let Some(came) = e["event"].get_mut("Came")
+                && came["peer"] == endpoint.as_str()
+                && came["at_ms"].as_i64().unwrap() / DAY_MS == day
+            {
+                came["kind"] = json!("membership_voucher");
+            }
+        }
+        write_lines(&dir.join(&file), &events);
+        return;
+    }
+    panic!("no subscriber's node credited a day on records alone");
 }
 
 /// The posts with a file, by what the harness wrote: each one's author
@@ -1759,6 +1805,11 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
             "a day credited to an identity no assignment named",
             &["credited_work_verified"],
             Box::new(|dir| plant_credit(dir, "subject", "identity")),
+        ),
+        (
+            "a day credited on vouchers that no walk had found valid",
+            &["credited_work_verified"],
+            Box::new(plant_unwalked),
         ),
         (
             "a visitor's node with rows in community tables",

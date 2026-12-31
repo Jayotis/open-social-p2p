@@ -84,7 +84,7 @@ use rusqlite::{Connection, OpenFlags};
 use super::{Did, NodeInfo, Role, seen::Rec};
 use crate::standing::{
     self,
-    judge::{self, Cause, Judged},
+    judge::{self, Cause, Judged, Reason},
     read_events,
 };
 
@@ -107,6 +107,9 @@ pub struct Described<'a> {
     /// hasn't a node's log: that node is judged from the copy's log
     /// alone.
     pub before: Option<&'a Path>,
+    /// The run's nodes credited a voucher when it was stored
+    /// ([`judge::World::with_vouchers_as_stored`]).
+    pub vouchers_as_stored: bool,
 }
 
 /// A day credited that the judge doesn't allow.
@@ -149,6 +152,10 @@ pub struct Verified {
     /// Correct refusals among them: answers with a refused record, the
     /// worker's own content, a blocked endpoint.
     pub refusals: u64,
+    /// Days no credit was due for, for want of evidence: a voucher that no
+    /// walk found valid in time, or what came in one answer with one (ADR
+    /// 0048, 5.1b). Nothing says that anything of it was bad.
+    pub unshown: u64,
     /// Days of records that came from an endpoint of no node of the run,
     /// and were rightly credited to nobody: Mallory's nodes pass members'
     /// records on, and name no worker.
@@ -652,11 +659,15 @@ pub fn verify(w: &Described) -> Result<Verified> {
     let first_day = day_of(w.start_ms);
     let known: HashSet<&str> = w.recs.iter().map(|r| r.id.as_str()).collect();
     let described = || {
-        judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
+        let world = judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
             .without_work(w.read.not_work.clone())
             .with_established(w.read.work.clone())
             .with_beside(beside.clone())
-            .with_tables()
+            .with_tables();
+        match w.vouchers_as_stored {
+            true => world.with_vouchers_as_stored(),
+            false => world,
+        }
     };
     // A node of a copy whose log begins with the copy: its table held
     // rows before its log did.
@@ -804,7 +815,9 @@ pub fn verify(w: &Described) -> Result<Verified> {
         });
     }
     for missed in &j.missed {
-        if missed.reason.refusal() {
+        if missed.reason == Reason::NotFoundValid {
+            out.unshown += 1;
+        } else if missed.reason.refusal() {
             out.refusals += 1;
         } else if missed.server.is_none() {
             out.from_no_node += 1;
@@ -1438,6 +1451,7 @@ mod tests {
             end_ms: START + 2 * DAY_MS,
             copy,
             before,
+            vouchers_as_stored: false,
         })
         .unwrap()
     }
@@ -1529,6 +1543,57 @@ mod tests {
         let v = verified(dir.path(), false, None);
         assert_eq!(days(&v), (0, 1, 0, 0));
         assert_eq!(v.wrong[0].cause, Cause::FailedCheck);
+        // And in one with a voucher that a walk finds valid: before the
+        // credit, and the day is verified, or after it or never, and it's
+        // wrong, not for anything that was bad.
+        let voucher: ObjectId = id("a voucher").parse().unwrap();
+        let voucher_came = StandingEvent::Came {
+            request: Some(0),
+            peer: bob_media(),
+            id: voucher,
+            community: Some(c),
+            kind: Some("membership_voucher".into()),
+            author: secret(1).public(),
+            came_as: CameAs::Stored { woke: 0 },
+            at_ms: START + 1_000,
+        };
+        let walked = |at_ms| StandingEvent::Walked {
+            community: c,
+            verdicts: vec![(voucher, "valid".into(), None)],
+            more: false,
+            took_ms: 0,
+            at_ms,
+        };
+        // Started, asked, the reply, the voucher, the assignment in two
+        // lines, the credit, stopped.
+        let mut day = a_day("alice's reply", 2);
+        if let StandingEvent::Asked { ids, .. } = &mut day[1] {
+            ids.push(voucher);
+        }
+        day.insert(3, voucher_came);
+        for (at, cause) in [
+            (Some(6), None),
+            (Some(7), Some(Cause::NotFoundValid)),
+            (None, Some(Cause::NotFoundValid)),
+        ] {
+            let mut e = day.clone();
+            if let Some(at) = at {
+                e.insert(at, walked(START + 3_000));
+            }
+            write_log(dir.path(), "kim", e);
+            let v = verified(dir.path(), false, None);
+            let right = u64::from(cause.is_none());
+            assert_eq!(days(&v), (right, 1 - right, 0, right), "{at:?}");
+            let causes: Vec<Cause> = v.wrong.iter().map(|w| w.cause).collect();
+            assert_eq!(causes, Vec::from_iter(cause), "{at:?}");
+        }
+        // Never credited, and nothing came but the voucher: no credit was
+        // due, for want of evidence.
+        day.remove(6);
+        day.remove(2);
+        write_log(dir.path(), "kim", day);
+        let v = verified(dir.path(), false, None);
+        assert_eq!((v.unshown, v.refusals, v.missed.len()), (1, 0, 0));
         // Credited to Alice, whom Bob's endpoint didn't name.
         write_log(dir.path(), "kim", a_day("alice's reply", 1));
         let v = verified(dir.path(), false, None);

@@ -180,6 +180,12 @@ async fn a_small_part_1_keeps_complete_logs() {
     let mut meta: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(meta["displaced_marks"], "two", "a run writes its criteria");
+    // And the rule its nodes credit a voucher by. One that doesn't is from
+    // before that rule, and its report says so.
+    assert_eq!(meta["vouchers_once_valid"], true);
+    let before = "nodes credited a voucher when it was stored";
+    assert!(!report.contains(before));
+    meta["vouchers_once_valid"] = false.into();
     meta["displaced_marks"] = "one".into();
     std::fs::write(&path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
     let one = part1::table(dir.path()).unwrap();
@@ -191,6 +197,7 @@ async fn a_small_part_1_keeps_complete_logs() {
         "{displaced}"
     );
     assert!(!one.contains("(part 5's two marks)"), "{one}");
+    assert!(one.contains(before), "{one}");
 }
 
 /// The section of `report` under `heading`, to the next heading of its

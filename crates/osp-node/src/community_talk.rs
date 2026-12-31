@@ -887,7 +887,7 @@ impl Pull<'_> {
                 self.core.author_heard(obj)?;
             }
         }
-        self.core.credit_answers()
+        self.core.db.credit_answers(now_ms())
     }
 
     /// The reply `id`, of a line that isn't stored, was refused for the
@@ -952,7 +952,7 @@ impl Pull<'_> {
         let Some(held) = left.hand.replies.remove(id) else {
             return Ok(());
         };
-        let received = self.core.db.look_for(&held.sent.answer, *id, || {
+        let received = self.core.db.look_for(&held.sent.answer, *id, false, || {
             self.core.receive_community_unlogged(
                 &held.sent.obj,
                 held.sent.beside.as_ref(),

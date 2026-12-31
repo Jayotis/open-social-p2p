@@ -1156,15 +1156,15 @@ pub(in crate::db) mod tests {
                 take(&db, voucher, now).unwrap();
             }
             hear_with(&db, &first, &zoe_s, now).unwrap();
-            let [rounds, owners] = [(); 2].map(|()| GetAnswer::new(t.w.c, key_of_peer()));
+            let [rounds, owners] = [(); 2].map(|()| GetAnswer::new(t.w.c, key_of_peer(), now));
             let id = reply.0.id();
             let both_hear = || {
                 let came = hear_with(&db, reply, &ned_s, now)?;
-                let owners = db.look_for(&owners, id, || hear(&db, reply, now))?;
+                let owners = db.look_for(&owners, id, false, || hear(&db, reply, now))?;
                 assert_eq!(owners, Received::Had);
                 Ok(came)
             };
-            let came = db.look_for(&rounds, id, both_hear).unwrap();
+            let came = db.look_for(&rounds, id, false, both_hear).unwrap();
             assert!(matches!(came, Received::Waiting { .. }), "{came:?}");
             for answer in [rounds, owners] {
                 let carried = Carried {
@@ -1172,13 +1172,13 @@ pub(in crate::db) mod tests {
                     author: key(1).public(),
                     at_ms: now,
                 };
-                db.answers().carried(&answer, carried);
+                db.answers().carried(&answer, &first.0.id(), carried);
             }
 
             let round_ends = || {
                 let waits = |id: &ObjectId| db.community_pending(id);
                 db.answers().look_again(waits).unwrap();
-                db.answers().settled()
+                db.answers().settled(now)
             };
             let looked = std::cell::Cell::new(false);
             let verify = |o: &SignedObject| {

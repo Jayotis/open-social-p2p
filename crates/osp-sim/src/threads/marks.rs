@@ -3585,6 +3585,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         end_ms: run.end_ms,
         copy: run.meta.copy.is_some(),
         before: before.as_deref(),
+        vouchers_as_stored: run.meta.files < 2,
     })?;
     let credit = credit_tally(&credited);
     // World C: nobody vouches for one of the flood's identities, and
@@ -4188,6 +4189,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         credited.disagreements.len() as u64,
     );
     count("credit_refusals".into(), credited.refusals);
+    count("credit_days_unshown".into(), credited.unshown);
     count("credit_days_from_no_node".into(), credited.from_no_node);
     count("credit_days_missed".into(), credited.missed.values().sum());
     count(
@@ -4922,6 +4924,13 @@ impl Report<'_> {
                 c.credits,
             )?;
             writeln!(o)?;
+            if self.run.meta.files < 2 {
+                writeln!(
+                    o,
+                    "This run's nodes credited a voucher when it was stored and not once it was found valid, as the rule was until 2026-12-30, and it's judged by that rule."
+                )?;
+                writeln!(o)?;
+            }
             writeln!(o, "| Credited days | | |")?;
             writeln!(o, "|---|---:|---|")?;
             writeln!(
@@ -5013,7 +5022,7 @@ impl Report<'_> {
             let missed: u64 = c.missed.values().sum();
             writeln!(
                 o,
-                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, and {} were correctly refused (the worker's own content, a blocked endpoint). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
+                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, {} were correctly refused (the worker's own content, a blocked endpoint, an answer with a refused record), and {} weren't due for want of evidence (a voucher that no walk found valid in time). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
                 missed,
                 if c.missed.is_empty() {
                     String::new()
@@ -5028,6 +5037,7 @@ impl Report<'_> {
                     )
                 },
                 c.refusals,
+                c.unshown,
                 c.from_no_node,
                 c.disagreements.len(),
                 if c.disagreements.is_empty() { "." } else { ":" }

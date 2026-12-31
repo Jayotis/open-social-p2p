@@ -1,0 +1,139 @@
+//! A voucher is work for the peer that served it once it's found valid
+//! (ADR 0048, 5.1b), on the simulated network with real nodes and nothing
+//! credited by hand.
+//!
+//! Gail's voucher for Zoe comes to Jo's node from Alice's ten minutes
+//! before midnight (UTC). It names the two that made Gail a member. Those
+//! are past their 60 days, and Jo's node had no use for them until a
+//! voucher here named them (5.2b), so the walk can't decide Gail's yet, and
+//! it's nobody's work. After midnight the next round fetches the two by
+//! their IDs, and the walk finds all three valid. Now Gail's is work of the
+//! node that served it, of the day it came on, and is credited once.
+//!
+//! This file moves the test clock, so it holds one test.
+
+#[path = "support/discussion.rs"]
+mod discussion;
+
+use discussion::*;
+use osp_node::{Node, community::StandingEvent, simnet::SimNet};
+use osp_proto::{
+    CommunityBody, CommunityId, PublicKey, SecretKey, SignedObject,
+    community::FixtureFounding,
+    standing::{IssuerBasis, MembershipVoucher, POLICY},
+    work::day_of,
+};
+
+/// Gardeners, founded by `alice` 90 days ago with `bob`, on `node`.
+async fn founded(node: &Node, alice: &SecretKey, bob: &SecretKey) -> CommunityId {
+    let body = CommunityBody::FixtureFounding(FixtureFounding {
+        name: "Gardeners".into(),
+        members: vec![alice.public(), bob.public()],
+        rules: String::new(),
+        founders: Vec::new(),
+        writers: Vec::new(),
+        restricted: Vec::new(),
+    });
+    let founded = sign(alice, None, body, now() - 90 * DAY);
+    let id = CommunityId::of_founding(founded.id());
+    write(node, &founded);
+    node.subscribe_community(&id, None).await.unwrap();
+    id
+}
+
+/// `by`'s voucher for `subject`, `days` days old, on founding standing or
+/// on the vouchers `named`.
+fn voucher(
+    by: &SecretKey,
+    community: CommunityId,
+    subject: &SecretKey,
+    named: &[&SignedObject],
+    days: i64,
+) -> SignedObject {
+    let issuer_basis = match named {
+        [] => IssuerBasis::Founding,
+        named => IssuerBasis::Vouchers {
+            vouchers: named.iter().map(|v| v.id()).collect(),
+        },
+    };
+    let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+        subject: subject.public(),
+        renews: None,
+        issuer_basis,
+        policy: POLICY,
+    });
+    sign(by, Some(community), body, now() - days * DAY)
+}
+
+/// The work noted on `node` since its log was last read: the day of each,
+/// and whose record it was.
+fn noted(node: &Node) -> Vec<(i64, PublicKey)> {
+    let mut noted = Vec::new();
+    for line in node.take_standing_events() {
+        if let StandingEvent::WorkNoted { day, authors, .. } = line.event {
+            noted.extend(authors.into_iter().map(|author| (day, author)));
+        }
+    }
+    noted
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voucher_found_valid_after_midnight_is_work_of_the_day_it_came_on() {
+    osp_proto::clock::to_next_midday();
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(995);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let [alice, bob, gail, zoe] = [0; 4].map(|_| SecretKey::generate());
+    let gardeners = founded(&alices_node, &alice, &bob).await;
+    let jo = start(dir.path(), &net, "Jo").await;
+    jo.subscribe_community(&gardeners, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    pull(&jo).await;
+    // The days Jo's node credits the owner of Alice's node with.
+    let credited = || {
+        let rows = jo.community_work_rows(&gardeners, &alices_node.identity());
+        let days = rows.unwrap().into_iter().map(|(day, _)| day);
+        days.collect::<Vec<_>>()
+    };
+    let first = credited();
+    noted(&jo);
+
+    // Ten minutes before the next midnight Alice's node has heard of all
+    // three, and walked them.
+    pass(36 * 60 * MINUTE - 10 * MINUTE);
+    let alices = voucher(&alice, gardeners, &gail, &[], 65);
+    let bobs = voucher(&bob, gardeners, &gail, &[], 65);
+    let gails = voucher(&gail, gardeners, &zoe, &[&alices, &bobs], 40);
+    for voucher in [&gails, &alices, &bobs] {
+        write(&alices_node, voucher);
+    }
+    alices_node.walk_community_vouchers(&gardeners).unwrap();
+    pull(&jo).await;
+    let came_on = day_of(now());
+    let held = || [&gails, &alices, &bobs].map(|voucher| stored(&jo, voucher));
+    assert_eq!(held(), [true, false, false], "Gail's, not walked back yet");
+    assert_eq!(noted(&jo), [], "it isn't known to be valid");
+    assert_eq!(credited(), first);
+
+    // Midnight passes, and the two it names come.
+    pass(20 * MINUTE);
+    pull(&jo).await;
+    assert_eq!(day_of(now()), came_on + 1);
+    assert_eq!(held(), [true; 3]);
+    let mut work = noted(&jo);
+    let mut due = vec![
+        (came_on, gail.public()),
+        (came_on + 1, alice.public()),
+        (came_on + 1, bob.public()),
+    ];
+    work.sort();
+    due.sort();
+    assert_eq!(work, due, "each of the day it came on");
+    let days = [&first[..], &[came_on, came_on + 1]].concat();
+    assert_eq!(credited(), days);
+
+    // Once.
+    pull(&jo).await;
+    assert_eq!((noted(&jo), credited()), (vec![], days));
+}
