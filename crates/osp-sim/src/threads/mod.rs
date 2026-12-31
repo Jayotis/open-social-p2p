@@ -578,14 +578,18 @@ pub enum Did {
 
 /// What a run's files hold has grown since the first run was made. Each
 /// run says which of these it was made with (`Meta::files`), and the judge
-/// doesn't hold an older one to what its files couldn't say.
+/// doesn't hold an older one to what its files couldn't say, or its nodes
+/// didn't do yet.
 ///
 /// - 0: before 2026-12-30, or a run that doesn't say.
 /// - 1: every record is registered as a node stores it
 ///   (`SimSettings::stored_records`), so the register is to be whole; and
 ///   a node's log tells a reply declined because its thread was closed
 ///   from the others it doesn't hold (`CameAs::Closed`).
-pub const FILES: u32 = 1;
+/// - 2: its nodes credit a voucher once a walk has found it valid, and what
+///   came with one once that's decided (ADR 0048, 5.1b). Before, a voucher
+///   was credited when it was stored.
+pub const FILES: u32 = 2;
 
 /// A run, as `meta.json` holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

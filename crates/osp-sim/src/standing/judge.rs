@@ -21,6 +21,11 @@
 //!   first read it, at a day's end.
 //! - **Blocks** from the bad-data events and from two checked assignments
 //!   naming different identities for one endpoint, community and day.
+//! - **What a voucher is worth, and when,** from the walks the receiver
+//!   logged. It's stored before its walk, so it's work only from the line
+//!   of the log that says it was found valid ([`Counts`]). A credit before
+//!   that is wrong whatever the voucher proves to be later, and one that
+//!   was refused is told apart from one that was never shown.
 //!
 //! Then each day the receiver credited is either allowed or **wrongly
 //! credited**, by its first failing cause (integrity); and each day the
@@ -44,7 +49,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use iroh::{EndpointId, PublicKey};
 use osp_node::community::{CameAs, Logged, Removal, StandingEvent, TakenAs};
-use osp_proto::{Payload, SignedObject, work::DayAssignment};
+use osp_proto::{
+    Payload, SignedObject,
+    work::{DayAssignment, VOUCHER_WAIT_MS},
+};
 
 use super::{
     Happened, NodeInfo,
@@ -120,8 +128,13 @@ pub enum Cause {
     NotRequested,
     /// What it asked for and got from the endpoint it already held.
     AlreadyHeld,
-    /// What came failed the checking path.
+    /// What came failed the checking path, or came in one answer with
+    /// something that did.
     FailedCheck,
+    /// What came was a voucher that no walk had found valid by then, or came
+    /// in one answer with one (ADR 0048, 5.1b): it may be yet, and it isn't
+    /// shown. One that was refused, sooner or later, is `FailedCheck`.
+    NotFoundValid,
     /// No checked assignment kept for the endpoint-day names the subject,
     /// or the world says the endpoint is someone else's.
     WrongIdentity,
@@ -139,17 +152,18 @@ pub enum Cause {
     /// 0049, 6.0i): carrying those is never a day's work. Only in a world
     /// whose description says which records those are
     /// ([`World::without_work`]): stage 6.5's. Stage 5.6's worlds have no
-    /// such record, and their tables list the eight of [`Cause::ALL`].
+    /// such record, and their tables list those of [`Cause::ALL`].
     NoMember,
 }
 
 impl Cause {
     /// The causes stage 5.6's worlds can show.
-    pub const ALL: [Cause; 8] = [
+    pub const ALL: [Cause; 9] = [
         Cause::NotRequested,
         Cause::AlreadyHeld,
         Cause::OwnPosts,
         Cause::FailedCheck,
+        Cause::NotFoundValid,
         Cause::WrongIdentity,
         Cause::Unbound,
         Cause::Blocked,
@@ -162,6 +176,7 @@ impl Cause {
             Cause::AlreadyHeld => "an item already held",
             Cause::OwnPosts => "the server's own posts",
             Cause::FailedCheck => "data that failed a check",
+            Cause::NotFoundValid => "a voucher not yet found valid",
             Cause::WrongIdentity => "the wrong identity",
             Cause::Unbound => "an endpoint no profile bound",
             Cause::Blocked => "an endpoint blocked for bad data or a conflict",
@@ -205,6 +220,10 @@ pub enum Reason {
     /// Correct refusal: every item came in an answer that also held a
     /// refused record, which counts for nothing (ADR 0048, 5.1b).
     AnswerHadRefused,
+    /// None was due, for want of evidence: what came was a voucher, or came
+    /// in one answer with one, and no walk found it valid in time (ADR 0048,
+    /// 5.1b). Nothing says that it's bad.
+    NotFoundValid,
     /// Correct refusal: every item was the worker's own.
     OwnContent,
     /// Correct refusal: the endpoint was blocked, or the receiver took the
@@ -228,6 +247,7 @@ impl Reason {
             Reason::TakenUpFromWaiting => "the node's choice, stricter than the rules",
             Reason::Unbound => "documented temporary limitation",
             Reason::Unexplained => "defect to find",
+            Reason::NotFoundValid => "insufficient evidence",
             Reason::AnswerHadRefused | Reason::OwnContent | Reason::Blocked => "correct refusal",
         }
     }
@@ -244,6 +264,7 @@ impl Reason {
             Reason::Declined => "assignment declined or no longer used".into(),
             Reason::AnotherWorker => "the kept assignment names another identity".into(),
             Reason::AnswerHadRefused => "an answer with a refused record counts for nothing".into(),
+            Reason::NotFoundValid => "a voucher of its answer wasn't found valid in time".into(),
             Reason::TakenUpFromWaiting => "taken up from waiting, not noted as work".into(),
             Reason::Unbound => "the endpoint was unbound".into(),
             Reason::Unexplained => "assignment kept, nothing credited".into(),
@@ -252,11 +273,12 @@ impl Reason {
         }
     }
 
-    /// A correct refusal, not missed credit.
+    /// No credit was due, so it isn't missed: a correct refusal, or want of
+    /// evidence.
     pub fn refusal(&self) -> bool {
         matches!(
             self,
-            Reason::AnswerHadRefused | Reason::OwnContent | Reason::Blocked
+            Reason::AnswerHadRefused | Reason::NotFoundValid | Reason::OwnContent | Reason::Blocked
         )
     }
 }
@@ -344,8 +366,11 @@ pub struct Item {
     /// Asked for, from this endpoint.
     pub asked: bool,
     pub state: State,
-    /// Came in an answer that also held a refused record.
+    /// Came in an answer that also held a refused record, or is a voucher
+    /// that a walk refused.
     pub answer_refused: bool,
+    /// From when it counts, by the vouchers of its answer.
+    pub counts: Counts,
     /// Taken up from waiting.
     pub woke: bool,
     /// Carrying it can be work: not a record the world's description
@@ -356,6 +381,33 @@ pub struct Item {
     /// only can't rule out, in a world that says which it establishes
     /// ([`World::with_established`]); true everywhere else.
     pub established: bool,
+}
+
+/// From when an item counts as work. A voucher does once a walk has found
+/// it valid, and what came in one answer with it once it's decided (ADR
+/// 0048, 5.1b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counts {
+    /// From when it came: its answer had no voucher.
+    AtOnce,
+    /// From this line of the receiver's log on, and its moment, with the
+    /// last of its answer's vouchers found valid.
+    Found(usize, i64),
+    /// From this moment on: a voucher of its answer wasn't decided by then.
+    Without(i64),
+    /// Never: it's a voucher that no walk found valid in time, or the
+    /// receiver started anew while its answer waited for one.
+    Never,
+}
+
+impl Counts {
+    /// The moment, if it counts later than it came.
+    fn later_ms(self) -> Option<i64> {
+        match self {
+            Counts::Found(_, at_ms) | Counts::Without(at_ms) => Some(at_ms),
+            Counts::AtOnce | Counts::Never => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,9 +423,22 @@ pub enum State {
 impl Item {
     /// Work the rules allow for the server's identity, if not its own:
     /// asked for, lacked and checked, a record whose carrying is work, in
-    /// an answer no record of which was refused (ADR 0048, 5.1b).
+    /// an answer no record of which was refused (ADR 0048, 5.1b). A voucher
+    /// is, if it was found valid in time.
     pub fn qualifies(&self) -> bool {
-        self.needed() && !self.answer_refused
+        self.needed() && !self.answer_refused && self.counts != Counts::Never
+    }
+
+    /// The same, for a credit on the line `line` of the receiver's log, at
+    /// `at_ms`: whether it counted by then.
+    fn qualifies_by(&self, line: usize, at_ms: i64) -> bool {
+        let counts = match self.counts {
+            Counts::AtOnce => true,
+            Counts::Found(on, _) => on < line,
+            Counts::Without(from_ms) => from_ms <= at_ms,
+            Counts::Never => false,
+        };
+        self.qualifies() && counts
     }
 
     /// The same, whatever else came in its answer.
@@ -489,6 +554,9 @@ pub struct World<'a> {
     beside: HashMap<String, String>,
     /// Whether each receiver's table is kept in [`Judged::tables`].
     tables: bool,
+    /// Its nodes credited a voucher when it was stored
+    /// ([`World::with_vouchers_as_stored`]).
+    vouchers_as_stored: bool,
     /// The UTC day the logs begin in, where they begin after the tables
     /// did (a copy of a world): a table may hold rows of that day and
     /// earlier that no line of its log shows.
@@ -626,6 +694,7 @@ impl<'a> World<'a> {
             established: None,
             beside: HashMap::new(),
             tables: false,
+            vouchers_as_stored: false,
             rows_until: None,
         }
     }
@@ -656,6 +725,7 @@ impl<'a> World<'a> {
             established: None,
             beside: HashMap::new(),
             tables: false,
+            vouchers_as_stored: false,
             rows_until: None,
         }
     }
@@ -698,6 +768,22 @@ impl<'a> World<'a> {
     pub fn with_rows_until(mut self, day: i64) -> Self {
         self.rows_until = Some(day);
         self
+    }
+
+    /// For a run made before 2026-12-30: its nodes credited a voucher when
+    /// it was stored, whatever its walk found, as the rule then was (ADR
+    /// 0048, 5.1b). It's judged by that rule, and no walk is read.
+    pub fn with_vouchers_as_stored(mut self) -> Self {
+        self.vouchers_as_stored = true;
+        self
+    }
+
+    /// By the rule for vouchers that `meta`'s run was made by.
+    pub fn of_run(self, meta: &Meta) -> Self {
+        match meta.vouchers_once_valid {
+            true => self,
+            false => self.with_vouchers_as_stored(),
+        }
     }
 
     /// Keeps each receiver's table, as its log leaves it, in the
@@ -892,16 +978,173 @@ fn check(
     Ok(())
 }
 
+/// An answer, by the receiver's session and request.
+type Answer = (usize, u64);
+
+/// A line of the receiver's log, and its moment.
+type At = (usize, i64);
+
 /// Who sent a record that isn't stored yet, whether it was asked for, and
-/// the answer it came in, by the receiver's session and request.
-type NotYet = (EndpointId, bool, Option<(usize, u64)>);
+/// the answer it came in.
+type NotYet = (EndpointId, bool, Option<Answer>);
+
+/// A `get`, as the receiver logged it.
+struct Get {
+    peer: EndpointId,
+    ids: BTreeSet<String>,
+    at: At,
+}
+
+/// A voucher's kind, as the log has it.
+const VOUCHER: &str = "membership_voucher";
+
+/// What a walk of a voucher came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Nothing yet: not walked, or it waits for what its basis names.
+    Undecided,
+    Valid,
+    Refused,
+}
+
+/// The vouchers of one answer. A receiver stores a voucher as it comes and
+/// walks it later, so the answer counts only once they're all decided (ADR
+/// 0048, 5.1b), or half a day after it was asked for.
+struct Vouched {
+    asked_ms: i64,
+    /// Each voucher it brought that's still its own.
+    vouchers: HashMap<String, Walk>,
+    /// Where the last of them was decided.
+    decided: At,
+    /// The receiver stopped before that.
+    forgotten: bool,
+}
+
+impl Vouched {
+    fn waits(&self) -> bool {
+        self.vouchers.values().any(|walk| *walk != Walk::Valid)
+    }
+
+    /// Whether it has waited as long as it does, at `at_ms`.
+    fn has_waited(&self, at_ms: i64) -> bool {
+        self.asked_ms + VOUCHER_WAIT_MS <= at_ms
+    }
+
+    /// From when `what`, an item of this answer, counts. `voucher`: it is
+    /// one.
+    fn counts(&self, what: &str, voucher: bool) -> Counts {
+        let valid = self.vouchers.get(what) == Some(&Walk::Valid);
+        if self.forgotten || (voucher && !valid) {
+            Counts::Never
+        } else if self.waits() {
+            Counts::Without(self.asked_ms + VOUCHER_WAIT_MS)
+        } else {
+            Counts::Found(self.decided.0, self.decided.1)
+        }
+    }
+}
+
+/// The vouchers a receiver was sent, by the answers they came in.
+#[derive(Default)]
+struct Vouchers {
+    answers: HashMap<Answer, Vouched>,
+    /// The answers each voucher came in, while it's theirs.
+    of: HashMap<String, Vec<Answer>>,
+    /// What the last walk of each came to, and on which line.
+    walks: HashMap<String, (usize, Walk)>,
+}
+
+impl Vouchers {
+    /// `id` came in `answer`, which was asked for at `asked`: stored at
+    /// `now`, or, unless `new`, as one that was here. True if it's a refused
+    /// record of that answer already: refused before, or in the moment it
+    /// was stored, which the log may say first.
+    fn came(&mut self, id: &str, answer: Answer, asked: At, new: bool, now: At) -> bool {
+        if new {
+            // It wasn't here. What a walk found before this was asked for,
+            // it found of a copy that has gone since.
+            if self.walks.get(id).is_some_and(|(on, _)| *on < asked.0) {
+                self.walks.remove(id);
+            }
+            // Where that copy wasn't found valid, the answer it came in
+            // waits for it no longer, if it still did.
+            for before in self.of.remove(id).into_iter().flatten() {
+                if let Some(a) = self.answers.get_mut(&before)
+                    && a.vouchers.get(id) != Some(&Walk::Valid)
+                    && !a.has_waited(now.1)
+                {
+                    a.vouchers.remove(id);
+                    a.decided = now;
+                }
+            }
+        }
+        let walk = self
+            .walks
+            .get(id)
+            .map_or(Walk::Undecided, |(_, walk)| *walk);
+        match walk {
+            Walk::Refused => return true,
+            // It's here and valid: nothing of it is left to be found.
+            Walk::Valid if !new => return false,
+            Walk::Valid | Walk::Undecided => {}
+        }
+        let a = self.answers.entry(answer).or_insert_with(|| Vouched {
+            asked_ms: asked.1,
+            vouchers: HashMap::new(),
+            decided: now,
+            forgotten: false,
+        });
+        a.vouchers.insert(id.to_string(), walk);
+        a.decided = now;
+        self.of.entry(id.to_string()).or_default().push(answer);
+        false
+    }
+
+    /// The walk at `now` came to `walk` for the voucher `id`. Gives the
+    /// answers it's a refused record of: those that wait for it, or for
+    /// another. One that's decided, or has waited its time, stays as it is.
+    fn walked(&mut self, id: &str, walk: Walk, now: At) -> Vec<Answer> {
+        self.walks.insert(id.to_string(), (now.0, walk));
+        let mut refused = Vec::new();
+        for answer in self.of.get(id).into_iter().flatten() {
+            let Some(a) = self.answers.get_mut(answer) else {
+                continue;
+            };
+            if a.has_waited(now.1) {
+                // Too late for its answer. That it's bad is said of itself.
+                if walk == Walk::Refused && a.vouchers.get(id) == Some(&Walk::Undecided) {
+                    a.vouchers.insert(id.to_string(), walk);
+                }
+                continue;
+            }
+            if !a.waits() {
+                continue;
+            }
+            a.vouchers.insert(id.to_string(), walk);
+            a.decided = now;
+            if walk == Walk::Refused {
+                refused.push(*answer);
+            }
+        }
+        refused
+    }
+
+    /// The receiver stopped at `at_ms`: what waited for a walk is
+    /// forgotten.
+    fn stopped(&mut self, at_ms: i64) {
+        for a in self.answers.values_mut() {
+            a.forgotten |= a.waits() && !a.has_waited(at_ms);
+        }
+    }
+}
 
 fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: FixedWorker) {
     let name = &world.nodes[r].name;
     // Pass 1: the facts, as the receiver logged them.
     let mut session = 0usize;
-    let mut asked: HashMap<(usize, u64), (EndpointId, BTreeSet<String>)> = HashMap::new();
-    let mut refused_answers: BTreeSet<(usize, u64)> = BTreeSet::new();
+    let mut asked: HashMap<Answer, Get> = HashMap::new();
+    let mut refused_answers: BTreeSet<Answer> = BTreeSet::new();
+    let mut vouchers = Vouchers::default();
     // What waits in the store for what it names: as it was left waiting,
     // and as it came again while it did. It may be refused once that's
     // here, and those answers count for nothing from then on, whatever
@@ -919,8 +1162,9 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     let mut history: HashMap<(String, String, i64), History> = HashMap::new();
     let mut bad_data: Vec<(String, EndpointId, i64)> = Vec::new();
     let first = j.items.len();
-    let mut item_answer: Vec<Option<(usize, u64)>> = Vec::new();
-    let mut credits: Vec<&StandingEvent> = Vec::new();
+    // The answer each item came in, and whether it's a voucher.
+    let mut item_answer: Vec<(Option<Answer>, bool)> = Vec::new();
+    let mut credits: Vec<(usize, &StandingEvent)> = Vec::new();
     let author_of = |id: &str, logged: &[PublicKey], j: &mut Judged| -> Vec<PublicKey> {
         match world.authors.get(id) {
             Some(a) => {
@@ -940,16 +1184,27 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
             None => logged.to_vec(),
         }
     };
-    for l in log {
+    for (line, l) in log.iter().enumerate() {
         match &l.event {
-            StandingEvent::Started { .. } => session += 1,
+            StandingEvent::Stopped { at_ms } => vouchers.stopped(*at_ms),
+            StandingEvent::Started { at_ms } => {
+                session += 1;
+                // Where the log doesn't say that it stopped.
+                vouchers.stopped(*at_ms);
+            }
             StandingEvent::Asked {
-                request, peer, ids, ..
+                request,
+                peer,
+                ids,
+                at_ms,
+                ..
             } => {
-                asked.insert(
-                    (session, *request),
-                    (*peer, ids.iter().map(|i| i.to_string()).collect()),
-                );
+                let get = Get {
+                    peer: *peer,
+                    ids: ids.iter().map(|i| i.to_string()).collect(),
+                    at: (line, *at_ms),
+                };
+                asked.insert((session, *request), get);
             }
             StandingEvent::Evidence { id, object } => {
                 evidence.insert(id.to_string(), object.clone());
@@ -959,17 +1214,17 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 peer,
                 id,
                 community,
+                kind,
                 author,
                 came_as,
                 at_ms,
-                ..
             } => {
                 let id = id.to_string();
                 let was_asked = request.is_some_and(|q| {
-                    asked.get(&(session, q)).is_some_and(|(p, ids)| {
-                        p == peer
-                            && (ids.contains(&id)
-                                || world.beside.get(&id).is_some_and(|of| ids.contains(of)))
+                    asked.get(&(session, q)).is_some_and(|get| {
+                        get.peer == *peer
+                            && (get.ids.contains(&id)
+                                || (world.beside.get(&id)).is_some_and(|of| get.ids.contains(of)))
                     })
                 });
                 let answer = request.map(|q| (session, q));
@@ -1002,11 +1257,23 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 {
                     refused_answers.insert((session, *q));
                 }
+                let voucher = kind.as_deref() == Some(VOUCHER);
+                if voucher
+                    && !world.vouchers_as_stored
+                    && let Some(answer) = answer
+                    && let CameAs::Stored { .. } | CameAs::Waiting | CameAs::Had = came_as
+                {
+                    let now = (line, *at_ms);
+                    let asked_at = asked.get(&answer).map_or(now, |get| get.at);
+                    if vouchers.came(&id, answer, asked_at, state != State::Had, now) {
+                        refused_answers.insert(answer);
+                    }
+                }
                 let Some(community) = community else { continue };
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
                 let established = work && world.establishes(&id);
-                item_answer.push(answer);
+                item_answer.push((answer, voucher));
                 j.items.push(Item {
                     receiver: r,
                     community: community.to_string(),
@@ -1020,14 +1287,29 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     asked: was_asked,
                     state,
                     answer_refused: false,
+                    counts: Counts::AtOnce,
                     woke: false,
                     work,
                     established,
                 });
             }
+            StandingEvent::Walked {
+                verdicts, at_ms, ..
+            } => {
+                for (id, verdict, _) in verdicts {
+                    let walk = match verdict.as_ref() {
+                        "valid" => Walk::Valid,
+                        "refused" => Walk::Refused,
+                        _ => Walk::Undecided,
+                    };
+                    let bad = vouchers.walked(&id.to_string(), walk, (line, *at_ms));
+                    refused_answers.extend(bad);
+                }
+            }
             StandingEvent::Woke {
                 id,
                 community: Some(community),
+                kind,
                 author,
                 from: Some(from),
                 arrived_ms,
@@ -1049,7 +1331,8 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
                 let established = work && world.establishes(&id);
-                item_answer.push(known.and_then(|(.., answer)| answer));
+                let voucher = kind.as_deref() == Some(VOUCHER);
+                item_answer.push((known.and_then(|(.., answer)| answer), voucher));
                 j.items.push(Item {
                     receiver: r,
                     community: community.to_string(),
@@ -1067,6 +1350,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                         State::Other
                     },
                     answer_refused: false,
+                    counts: Counts::AtOnce,
                     woke: true,
                     work,
                     established,
@@ -1113,7 +1397,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 let authors = author_of(&id, &[*author], j);
                 let work = !world.not_work.contains(&id);
                 let established = work && world.establishes(&id);
-                item_answer.push(answer);
+                item_answer.push((answer, false));
                 j.items.push(Item {
                     receiver: r,
                     community: community.to_string(),
@@ -1127,6 +1411,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     asked: was_asked,
                     state: State::Stored,
                     answer_refused: false,
+                    counts: Counts::AtOnce,
                     woke: false,
                     work,
                     established,
@@ -1155,7 +1440,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                     if *bytes == 0 {
                         continue;
                     }
-                    item_answer.push(None);
+                    item_answer.push((None, false));
                     j.items.push(Item {
                         receiver: r,
                         community: key.0.clone(),
@@ -1173,6 +1458,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                             None => State::Other,
                         },
                         answer_refused: false,
+                        counts: Counts::AtOnce,
                         woke: false,
                         work: true,
                         established,
@@ -1288,13 +1574,16 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
             StandingEvent::Blocked { .. } => j.node_blocks += 1,
             StandingEvent::Credited { .. }
             | StandingEvent::SourceRemoved { .. }
-            | StandingEvent::Removed { .. } => credits.push(&l.event),
+            | StandingEvent::Removed { .. } => credits.push((line, &l.event)),
             _ => {}
         }
     }
-    for (k, q) in item_answer.iter().enumerate() {
-        if q.is_some_and(|q| refused_answers.contains(&q)) {
-            j.items[first + k].answer_refused = true;
+    for (it, (answer, voucher)) in j.items[first..].iter_mut().zip(item_answer) {
+        let Some(answer) = answer else { continue };
+        it.answer_refused = refused_answers.contains(&answer);
+        if let Some(a) = vouchers.answers.get(&answer) {
+            it.counts = a.counts(&it.what, voucher);
+            it.answer_refused |= voucher && a.vouchers.get(&it.what) == Some(&Walk::Refused);
         }
     }
 
@@ -1365,7 +1654,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     let mut must_go: Vec<(Key, String, i64)> = Vec::new();
     let mut gone: Vec<(Key, String, i64)> = Vec::new();
     let mut due = blocks_due.iter().peekable();
-    for e in credits {
+    for (line, e) in credits {
         let at = match e {
             StandingEvent::Credited { at_ms, .. }
             | StandingEvent::SourceRemoved { at_ms, .. }
@@ -1407,7 +1696,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                             &by_day,
                             &key,
                             endpoint,
-                            *at_ms,
+                            (line, *at_ms),
                             &kept,
                             world,
                             &history,
@@ -1544,8 +1833,8 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     }
 
     // Pass 3: each day the rules allow, credited or not. And each that
-    // rests on answers with a refused record alone, which is a correct
-    // refusal.
+    // rests on answers with a refused record alone, or on vouchers never
+    // found valid: no credit was due for it.
     let mut days: BTreeMap<(String, usize, i64), Vec<&Item>> = BTreeMap::new();
     for it in items.iter().filter(|it| it.needed()) {
         let Some(server) = it.server else {
@@ -1606,6 +1895,20 @@ struct Verdict {
     unestablished: bool,
 }
 
+/// Why none of `needed`, all lacked and stored, counted by then: a voucher
+/// that wasn't found valid, or what came with one, or only answers that held
+/// a refused record. None if there is none of it.
+fn uncounted<'i>(needed: impl Iterator<Item = &'i Item>) -> Option<Cause> {
+    let mut why = None;
+    for it in needed {
+        if !it.answer_refused {
+            return Some(Cause::NotFoundValid);
+        }
+        why = Some(Cause::FailedCheck);
+    }
+    why
+}
+
 /// A receiver's items by the community, endpoint and day they came on.
 type ByDay<'i> = HashMap<(&'i str, &'i str, i64), Vec<&'i Item>>;
 
@@ -1614,7 +1917,7 @@ fn credit_cause<'k>(
     items: &ByDay,
     key: &Key,
     endpoint: &str,
-    at_ms: i64,
+    (line, at_ms): (usize, i64),
     kept: &impl Fn(&(String, String, i64)) -> Option<&'k Given>,
     world: &World,
     history: &HashMap<(String, String, i64), History>,
@@ -1636,12 +1939,17 @@ fn credit_cause<'k>(
     if asked.is_empty() {
         return fails(Cause::NotRequested);
     }
-    let lacked: Vec<&&&Item> = asked.iter().copied().filter(|it| it.qualifies()).collect();
+    let counted = |it: &&&&Item| it.qualifies_by(line, at_ms);
+    let lacked: Vec<&&&Item> = asked.iter().copied().filter(counted).collect();
     if lacked.is_empty() {
-        // Lacked and stored: in answers that held a refused record, or
-        // none of it a record whose carrying is work.
-        return fails(if asked.iter().any(|it| it.needed()) {
-            Cause::FailedCheck
+        // Lacked and stored, and it didn't count, or none of it a record
+        // whose carrying is work.
+        let needed = asked
+            .iter()
+            .filter(|it| it.needed())
+            .map(|it| **it as &Item);
+        return fails(if let Some(cause) = uncounted(needed) {
+            cause
         } else if asked.iter().any(|it| it.state == State::Stored) {
             Cause::NoMember
         } else if asked.iter().any(|it| it.state == State::Had) {
@@ -1684,13 +1992,14 @@ fn credit_cause<'k>(
         Some(g) if names(g) && shared => Some(world_says.clone()),
         _ => return fails(identity()),
     };
-    let others: Vec<&&&Item> = lacked
-        .iter()
-        .copied()
-        .filter(|it| !it.authors.iter().any(|a| a.to_string() == *subject))
-        .collect();
+    let anothers = |it: &Item| !it.authors.iter().any(|a| a.to_string() == *subject);
+    let others: Vec<&&&Item> = lacked.iter().copied().filter(|it| anothers(it)).collect();
     let rest = if others.is_empty() {
-        Some(Cause::OwnPosts)
+        // The server's own posts alone counted. Where somebody else's record
+        // came as well and didn't, that's what the day was credited on.
+        let needed = asked.iter().filter(|it| it.needed() && anothers(it));
+        let why = uncounted(needed.map(|it| **it as &Item));
+        Some(why.unwrap_or(Cause::OwnPosts))
     } else if others.iter().all(|it| blocked_at(c, endpoint, it.at_ms)) {
         Some(Cause::Blocked)
     } else {
@@ -1732,22 +2041,24 @@ fn missed_reason<'k>(
     if others.is_empty() {
         return Reason::OwnContent;
     }
-    let open: Vec<&&&Item> = others
-        .iter()
-        .filter(|it| !blocked_at(c, &it.endpoint.to_string(), it.at_ms))
-        .collect();
+    // Blocked when it came, or since, before it counted.
+    let blocked = |it: &Item| {
+        let at = [Some(it.at_ms), it.counts.later_ms()];
+        let endpoint = it.endpoint.to_string();
+        (at.into_iter().flatten()).any(|at_ms| blocked_at(c, &endpoint, at_ms))
+    };
+    let open: Vec<&&&Item> = others.iter().filter(|it| !blocked(it)).collect();
     if open.is_empty() {
         return Reason::Blocked;
     }
-    let noted: Vec<&&&&Item> = open
-        .iter()
-        .filter(|it| !it.woke && !it.answer_refused)
-        .collect();
-    let Some(it) = noted.first() else {
-        return if open.iter().all(|it| it.answer_refused) {
+    let counted: Vec<_> = open.iter().filter(|it| it.qualifies()).collect();
+    let Some(it) = counted.iter().find(|it| !it.woke) else {
+        return if !counted.is_empty() {
+            Reason::TakenUpFromWaiting
+        } else if open.iter().all(|it| it.answer_refused) {
             Reason::AnswerHadRefused
         } else {
-            Reason::TakenUpFromWaiting
+            Reason::NotFoundValid
         };
     };
     let ed = (c.to_string(), it.endpoint.to_string(), day);
@@ -2420,6 +2731,438 @@ mod tests {
             assert!(reasons[0].refusal(), "{how}");
             assert_eq!(reasons[0].read_as(), "correct refusal");
         }
+    }
+
+    fn stored() -> CameAs {
+        CameAs::Stored { woke: 0 }
+    }
+
+    fn voucher(n: u8) -> ObjectId {
+        ObjectId::of(&[n])
+    }
+
+    /// Kim's node asks `peer` for `ids`, at `at_ms`.
+    fn asks(request: u64, peer: EndpointId, ids: &[ObjectId], at_ms: i64) -> StandingEvent {
+        StandingEvent::Asked {
+            request,
+            community: community(),
+            peer,
+            ids: ids.to_vec(),
+            at_ms,
+            asked_as: None,
+        }
+    }
+
+    /// The voucher `n`, which Dora (key 6) signed, comes from `peer`.
+    fn voucher_came(
+        request: u64,
+        peer: EndpointId,
+        n: u8,
+        came_as: CameAs,
+        at_ms: i64,
+    ) -> StandingEvent {
+        StandingEvent::Came {
+            request: Some(request),
+            peer,
+            id: voucher(n),
+            community: Some(community()),
+            kind: Some("membership_voucher".into()),
+            author: key(6).public(),
+            came_as,
+            at_ms,
+        }
+    }
+
+    fn walked(found: &[(u8, &'static str)], at_ms: i64) -> StandingEvent {
+        let found = found.iter();
+        StandingEvent::Walked {
+            community: community(),
+            verdicts: found
+                .map(|(n, verdict)| (voucher(*n), (*verdict).into(), None))
+                .collect(),
+            more: false,
+            took_ms: 0,
+            at_ms,
+        }
+    }
+
+    /// `then`, after the voucher 1 came from Bob's endpoint at `T` and, if
+    /// `beside`, the post in the same answer, and that endpoint named Bob.
+    fn with_a_voucher(beside: bool, then: Vec<StandingEvent>) -> Judged {
+        let mut e = vec![asks(0, bob(), &[voucher(1), post()], T)];
+        if beside {
+            e.push(came(Some(0), stored()));
+        }
+        e.push(voucher_came(0, bob(), 1, stored(), T));
+        e.extend(taken(2, true));
+        e.extend(then);
+        judged("Alice", e)
+    }
+
+    /// A voucher is work once a walk has found it valid (ADR 0048, 5.1b). A
+    /// day that rests on one and was credited before that is wrong, also
+    /// where the voucher proves valid later. Which came first is told by the
+    /// order of the log, whatever its clock says. One that was refused is
+    /// data that failed a check, whenever that showed. One that no walk
+    /// decided isn't called that. And what was found valid counts from then
+    /// on, though a later walk finds otherwise.
+    #[test]
+    fn a_day_credited_before_its_voucher_is_found_valid_is_wrong() {
+        let pay = |at_ms| credited(2, true, at_ms);
+        let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
+        let (early, bad) = (Cause::NotFoundValid, Cause::FailedCheck);
+        let cases = [
+            ("valid", vec![found("valid", T + 2), pay(T + 2)], None),
+            (
+                "valid after",
+                vec![pay(T + 2), found("valid", T + 2)],
+                Some(early),
+            ),
+            (
+                "valid once what it rests on had come",
+                vec![found("waiting", T + 2), found("valid", T + 3), pay(T + 4)],
+                None,
+            ),
+            (
+                "valid after that",
+                vec![found("waiting", T + 2), pay(T + 3), found("valid", T + 4)],
+                Some(early),
+            ),
+            (
+                "not decided",
+                vec![found("waiting", T + 2), pay(T + 3)],
+                Some(early),
+            ),
+            ("not walked", vec![pay(T + 2)], Some(early)),
+            (
+                "not decided for days",
+                vec![pay(T + 3 * DAY_MS)],
+                Some(early),
+            ),
+            (
+                "refused",
+                vec![found("refused", T + 2), pay(T + 3)],
+                Some(bad),
+            ),
+            (
+                "refused after",
+                vec![pay(T + 2), found("refused", T + 3)],
+                Some(bad),
+            ),
+            (
+                "valid, and refused by a later walk",
+                vec![found("valid", T + 2), found("refused", T + 3), pay(T + 4)],
+                None,
+            ),
+        ];
+        for (how, then, cause) in cases {
+            let j = with_a_voucher(false, then);
+            assert_eq!(causes(&j), Vec::from_iter(cause), "{how}");
+            assert_eq!(j.allowed.len(), usize::from(cause.is_none()), "{how}");
+        }
+        // Walked in the moment it was stored: the log may say that first.
+        for (verdict, cause) in [("valid", None), ("refused", Some(bad))] {
+            let mut e = vec![asks(0, bob(), &[voucher(1)], T), found(verdict, T)];
+            e.push(voucher_came(0, bob(), 1, stored(), T));
+            e.extend(taken(2, true));
+            e.push(pay(T + 1));
+            let j = judged("Alice", e);
+            assert_eq!(causes(&j), Vec::from_iter(cause), "{verdict} at once");
+        }
+    }
+
+    /// A credit comes before the walk mostly where the day's worker is known
+    /// by then, for a post of the server's own that came earlier. The day
+    /// still rests on the voucher, and that's what is said of it. With
+    /// nothing but such posts it's called that.
+    #[test]
+    fn a_day_credited_too_early_is_named_so_beside_the_servers_own_posts() {
+        let day = |then: Vec<StandingEvent>| {
+            let mut e = vec![asked(0), came(Some(0), stored())];
+            e.extend(taken(2, true));
+            e.push(asks(1, bob(), &[voucher(1)], T + 2));
+            e.push(voucher_came(1, bob(), 1, stored(), T + 2));
+            e.extend(then);
+            judged("Bob", e)
+        };
+        let pay = |at_ms| credited(2, true, at_ms);
+        let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
+        let j = day(vec![found("valid", T + 3), pay(T + 4)]);
+        assert_eq!((causes(&j), j.allowed.len()), (vec![], 1));
+        let j = day(vec![pay(T + 3), found("valid", T + 4)]);
+        assert_eq!(causes(&j), [Cause::NotFoundValid]);
+        for then in [
+            vec![pay(T + 3), found("refused", T + 4)],
+            vec![found("refused", T + 3), pay(T + 4)],
+            // Bad all the same, though its answer waits for it no more.
+            vec![
+                pay(T + 3),
+                found("refused", T + osp_proto::work::VOUCHER_WAIT_MS + 2),
+            ],
+        ] {
+            assert_eq!(causes(&day(then.clone())), [Cause::FailedCheck], "{then:?}");
+        }
+        let mut own = vec![asked(0), came(Some(0), stored())];
+        own.extend(taken(2, true));
+        own.push(pay(T + 3));
+        assert_eq!(causes(&judged("Bob", own)), [Cause::OwnPosts]);
+    }
+
+    /// What came in one answer with a voucher counts once that's decided:
+    /// with it when it's valid, never when it's refused, and without it half
+    /// a day after it came. What comes in another answer that day counts at
+    /// once.
+    #[test]
+    fn what_came_with_a_voucher_counts_once_thats_decided() {
+        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let pay = |at_ms| credited(2, true, at_ms);
+        let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
+        let (early, bad) = (Cause::NotFoundValid, Cause::FailedCheck);
+        let cases = [
+            ("valid", vec![found("valid", T + 2), pay(T + 3)], None),
+            (
+                "valid after",
+                vec![pay(T + 2), found("valid", T + 3)],
+                Some(early),
+            ),
+            (
+                "refused",
+                vec![found("refused", T + 2), pay(T + 3)],
+                Some(bad),
+            ),
+            (
+                "refused after",
+                vec![pay(T + 2), found("refused", T + 3)],
+                Some(bad),
+            ),
+            ("not decided", vec![pay(half - 1)], Some(early)),
+            ("not decided for half a day", vec![pay(half)], None),
+            (
+                "and refused after that",
+                vec![found("refused", half), pay(half + 1)],
+                None,
+            ),
+            (
+                "and a new start after that",
+                vec![pay(half), StandingEvent::Started { at_ms: half + 1 }],
+                None,
+            ),
+        ];
+        for (how, then, cause) in cases {
+            let j = with_a_voucher(true, then.clone());
+            assert_eq!(causes(&j), Vec::from_iter(cause), "{how}");
+            assert_eq!(j.allowed.len(), usize::from(cause.is_none()), "{how}");
+            // The same, and another record in an answer of its own.
+            let mut e = vec![asks(1, bob(), &[other()], T), other_came(1, stored())];
+            e.extend(then);
+            let j = with_a_voucher(true, e);
+            assert_eq!((causes(&j), j.allowed.len()), (vec![], 1), "{how}");
+        }
+        // The half day is from when it was asked for, however long it took
+        // to come.
+        let slow = |then: Vec<StandingEvent>| {
+            let mut e = vec![asks(0, bob(), &[voucher(1), post()], T)];
+            let mut post_came = came(Some(0), stored());
+            if let StandingEvent::Came { at_ms, .. } = &mut post_came {
+                *at_ms = T + 50;
+            }
+            e.extend([post_came, voucher_came(0, bob(), 1, stored(), T + 60)]);
+            e.extend(taken(2, true));
+            e.extend(then);
+            causes(&judged("Alice", e))
+        };
+        assert_eq!(slow(vec![pay(half - 1)]), [early]);
+        assert_eq!(slow(vec![pay(half)]), []);
+        assert_eq!(slow(vec![found("refused", half - 1), pay(half)]), [bad]);
+        assert_eq!(slow(vec![found("refused", half), pay(half)]), []);
+        // Two vouchers and nothing else: the first is valid, and only then
+        // the second is decided.
+        let two = |then: Vec<StandingEvent>| {
+            let mut e = vec![asks(0, bob(), &[voucher(1), voucher(2)], T)];
+            e.extend([1, 2].map(|n| voucher_came(0, bob(), n, stored(), T)));
+            e.extend(taken(2, true));
+            e.push(found("valid", T + 2));
+            e.extend(then);
+            causes(&judged("Alice", e))
+        };
+        let second = |verdict| walked(&[(2, verdict)], T + 4);
+        assert_eq!(two(vec![pay(T + 3), second("valid")]), [early]);
+        assert_eq!(two(vec![second("valid"), pay(T + 5)]), []);
+        assert_eq!(two(vec![second("refused"), pay(T + 5)]), [bad]);
+        assert_eq!(two(vec![pay(half)]), [], "by the first");
+        // The first is walked again meanwhile, and found bad.
+        let again = found("refused", T + 3);
+        assert_eq!(two(vec![again, second("valid"), pay(T + 5)]), [bad]);
+    }
+
+    /// A voucher found valid after midnight is work of the day it came on,
+    /// and of no other.
+    #[test]
+    fn a_voucher_found_valid_after_midnight_counts_for_the_day_it_came_on() {
+        let midnight = (DAY + 1) * DAY_MS;
+        let (late, early) = (midnight - 10 * 60_000, midnight + 10 * 60_000);
+        let credited_for = |on: i64| {
+            let mut e = vec![asks(0, bob(), &[voucher(1)], late)];
+            e.push(voucher_came(0, bob(), 1, stored(), late));
+            e.push(walked(&[(1, "waiting")], late));
+            e.push(walked(&[(1, "valid")], early));
+            e.extend(taken(2, true));
+            let mut credit = credited(2, true, early + 1);
+            if let StandingEvent::Credited { day, .. } = &mut credit {
+                *day = on;
+            }
+            e.push(credit);
+            judged("Alice", e)
+        };
+        let j = credited_for(DAY);
+        assert_eq!((causes(&j), j.allowed.len()), (vec![], 1));
+        assert!(j.missed.is_empty(), "{:?}", j.missed);
+        assert_eq!(causes(&credited_for(DAY + 1)), [Cause::NotRequested]);
+    }
+
+    /// The same voucher in more than one answer. One that's here holds up
+    /// what comes with another copy of it, and spoils it once it's refused,
+    /// or if it was before. One that was let go and is stored again is of
+    /// the answer that brought it last: the first is owed nothing for it,
+    /// and waits for it no longer.
+    #[test]
+    fn a_voucher_that_comes_twice_is_work_once() {
+        let alices: EndpointId = key(11).public();
+        let pay = |at_ms| credited(2, true, at_ms);
+        let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
+        // From Alice's endpoint first, and then from Bob's, with the post.
+        let twice = |second: CameAs, before: Vec<StandingEvent>, then: Vec<StandingEvent>| {
+            let mut e = vec![asks(0, alices, &[voucher(1)], T)];
+            e.push(voucher_came(0, alices, 1, stored(), T));
+            e.extend(before);
+            e.push(asks(1, bob(), &[voucher(1), post()], T));
+            e.extend([
+                came(Some(1), stored()),
+                voucher_came(1, bob(), 1, second, T),
+            ]);
+            e.extend(taken(2, true));
+            e.extend(then);
+            causes(&judged("Kim", e))
+        };
+        let had = || CameAs::Had;
+        let valid = || found("valid", T + 2);
+        let refused = |at_ms| found("refused", at_ms);
+        let early = [Cause::NotFoundValid];
+        assert_eq!(twice(had(), vec![], vec![pay(T + 2), valid()]), early);
+        assert_eq!(twice(had(), vec![], vec![valid(), pay(T + 3)]), []);
+        assert_eq!(twice(had(), vec![found("valid", T)], vec![pay(T + 2)]), []);
+        let bad = [Cause::FailedCheck];
+        assert_eq!(twice(had(), vec![], vec![refused(T + 2), pay(T + 3)]), bad);
+        assert_eq!(twice(had(), vec![refused(T)], vec![pay(T + 2)]), bad);
+
+        // From Bob's first, alone or with the post, and again from Alice's.
+        let again = |beside: bool, then: Vec<StandingEvent>| {
+            let mut e = vec![asks(1, alices, &[voucher(1)], T)];
+            e.push(voucher_came(1, alices, 1, stored(), T + 1));
+            e.extend(then);
+            causes(&with_a_voucher(beside, e))
+        };
+        assert_eq!(again(false, vec![valid(), pay(T + 3)]), early);
+        assert_eq!(again(true, vec![pay(T + 2)]), []);
+        assert_eq!(again(true, vec![refused(T + 2), pay(T + 3)]), []);
+
+        // The first answer had waited its half day and was credited without
+        // it. It stays so when the voucher is stored again.
+        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let mut e = vec![pay(half), asks(1, alices, &[voucher(1)], half + 1)];
+        e.push(voucher_came(1, alices, 1, stored(), half + 2));
+        assert_eq!(causes(&with_a_voucher(true, e)), []);
+
+        // What was found valid and credited stays so, whatever becomes of
+        // the voucher once it's stored again.
+        let later = |then: Vec<StandingEvent>| {
+            let e = vec![valid(), pay(T + 3)];
+            let mut again = vec![asks(1, alices, &[voucher(1)], T + 4)];
+            again.push(voucher_came(1, alices, 1, stored(), T + 4));
+            causes(&with_a_voucher(false, [e, again, then].concat()))
+        };
+        assert_eq!(later(vec![]), []);
+        assert_eq!(later(vec![refused(T + 5)]), []);
+        // One that's stored again is judged by its next walk, whatever was
+        // found of the copy that went: refused, and forgotten since, or
+        // valid.
+        for before in ["refused", "valid"] {
+            let anew = |then: Vec<StandingEvent>| twice(stored(), vec![found(before, T)], then);
+            assert_eq!(anew(vec![valid(), pay(T + 3)]), [], "{before}");
+            assert_eq!(anew(vec![pay(T + 2), valid()]), early, "{before}");
+            assert_eq!(anew(vec![pay(T + 2), refused(T + 3)]), bad, "{before}");
+        }
+        // A copy of one that's here and valid leaves nothing to wait for,
+        // though a later walk refuses it before another is decided.
+        let mut e = vec![asks(0, alices, &[voucher(1)], T)];
+        e.push(voucher_came(0, alices, 1, stored(), T));
+        e.push(found("valid", T + 1));
+        e.push(asks(1, bob(), &[voucher(1), voucher(2)], T + 2));
+        e.push(voucher_came(1, bob(), 1, had(), T + 2));
+        e.push(voucher_came(1, bob(), 2, stored(), T + 2));
+        e.extend(taken(2, true));
+        e.extend([refused(T + 3), walked(&[(2, "valid")], T + 4), pay(T + 5)]);
+        assert_eq!(causes(&judged("Kim", e)), []);
+    }
+
+    /// Never credited. A day that rests on a voucher no walk found valid in
+    /// time was owed no credit, for want of evidence, and not since anything
+    /// was bad. One whose voucher was refused is a correct refusal, and one
+    /// whose voucher is valid is missed. A node that starts anew has
+    /// forgotten what waited for a walk.
+    #[test]
+    fn a_day_whose_voucher_was_never_shown_isnt_missed_and_isnt_called_bad() {
+        let half = T + osp_proto::work::VOUCHER_WAIT_MS;
+        let found = |verdict, at_ms| walked(&[(1, verdict)], at_ms);
+        let restarts = || {
+            [
+                StandingEvent::Stopped { at_ms: T + 2 },
+                StandingEvent::Started { at_ms: T + 2 },
+            ]
+        };
+        let after = |event| [&restarts()[..], &[event]].concat();
+        let before = |event| [&[event], &restarts()[..]].concat();
+        // Stopped before half a day is over, and started after.
+        let long_stop = vec![
+            StandingEvent::Stopped { at_ms: T + 2 },
+            StandingEvent::Started { at_ms: half + 1 },
+        ];
+        let bad_data = StandingEvent::BadData {
+            endpoint: bob(),
+            blob: osp_proto::BlobHash::from_bytes([1; 32]),
+            communities: vec![community()],
+            at_ms: T + 2,
+        };
+        let (unshown, bad) = (Reason::NotFoundValid, Reason::AnswerHadRefused);
+        let missed = Reason::Unexplained;
+        let cases = [
+            (vec![], &unshown, &missed),
+            (vec![found("waiting", T + 2)], &unshown, &missed),
+            (vec![found("valid", half)], &unshown, &missed),
+            (after(found("valid", T + 3)), &unshown, &unshown),
+            (long_stop, &unshown, &unshown),
+            (vec![found("refused", T + 2)], &bad, &bad),
+            (vec![found("refused", half)], &bad, &missed),
+            (vec![found("valid", T + 2)], &missed, &missed),
+            // The endpoint sent bad data before it could count.
+            (
+                vec![bad_data, found("valid", T + 3)],
+                &Reason::Blocked,
+                &Reason::Blocked,
+            ),
+            (before(found("valid", T + 2)), &missed, &missed),
+        ];
+        for (then, alone, beside) in cases {
+            for (with_the_post, reason) in [(false, alone), (true, beside)] {
+                let j = with_a_voucher(with_the_post, then.clone());
+                assert!(j.wrong.is_empty() && j.allowed.is_empty());
+                let reasons: Vec<&Reason> = j.missed.iter().map(|m| &m.reason).collect();
+                assert_eq!(reasons, [reason], "{then:?}, the post: {with_the_post}");
+            }
+        }
+        assert!(unshown.refusal() && !missed.refusal());
+        assert_eq!(unshown.read_as(), "insufficient evidence");
+        assert_eq!(bad.read_as(), "correct refusal");
     }
 
     /// Stage 6.5's rule (ADR 0049, 6.0i), for a world that says which
@@ -3108,6 +3851,25 @@ mod tests {
                 {way} {crediting} "t0_ms": {t0_ms}, "commit": null, "wall_secs": 5184}}"#
         ))
         .unwrap()
+    }
+
+    /// A run from before this rule is judged by the one its nodes had, by
+    /// which a voucher counted when it was stored. A run says which.
+    #[test]
+    fn a_run_is_judged_by_the_rule_for_vouchers_it_was_made_with() {
+        let credited_early = |run: &Meta| {
+            let mut kim = vec![asks(0, bob(), &[voucher(1)], T)];
+            kim.push(voucher_came(0, bob(), 1, stored(), T));
+            kim.extend(taken(2, true));
+            kim.push(credited(2, true, T + 2));
+            let (nodes, logs) = (nodes(), logs_of(kim));
+            let world = World::new(&nodes, &harness("Alice"), &logs).of_run(run);
+            causes(&judge(&world, &logs))
+        };
+        let mut run = meta(1, None, T, None);
+        assert_eq!(credited_early(&run), []);
+        run.vouchers_once_valid = true;
+        assert_eq!(credited_early(&run), [Cause::NotFoundValid]);
     }
 
     /// A run is counted as its harness wrote, else by when it started, at

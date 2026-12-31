@@ -287,6 +287,7 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
             end_ms,
             copy: false,
             before: None,
+            vouchers_as_stored: false,
         })
         .unwrap();
         (recs, read.work, verified)
