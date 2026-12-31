@@ -496,8 +496,8 @@ async fn a_small_world() {
         older.mark("register_whole").unwrap().verdict,
         Verdict::NotJudged
     );
-    // Nor does it say that its nodes waited for a voucher's walk before they
-    // credited it, and it's judged as one whose nodes didn't.
+    // Nor does it say that its nodes waited to find a record valid before
+    // they credited it, and it's judged as one whose nodes didn't.
     let as_stored = "nodes credited a voucher when it was stored";
     assert!(older.report.contains(as_stored) && !missing.report.contains(as_stored));
 
@@ -1073,9 +1073,9 @@ fn plant_credit(dir: &Path, field: &str, with: &str) {
 }
 
 /// A day that a subscriber's node credited from an endpoint, on records and
-/// no file: in its log each of those is a voucher now, and no walk of them
-/// is in it.
-fn plant_unwalked(dir: &Path) {
+/// no file: in its log each of those is of `kind` now, and it isn't known
+/// yet whose standing is behind it.
+fn plant_unshown(dir: &Path, kind: &str) {
     for node in nodes(dir).iter().filter(|n| n["role"] != "visitor") {
         let file = format!(
             "nodes/{}/events.jsonl",
@@ -1100,12 +1100,21 @@ fn plant_unwalked(dir: &Path) {
         let Some((line, endpoint, day)) = credited else {
             continue;
         };
+        let mut changed = Vec::new();
         for e in &mut events[..line] {
             if let Some(came) = e["event"].get_mut("Came")
                 && came["peer"] == endpoint.as_str()
                 && came["at_ms"].as_i64().unwrap() / DAY_MS == day
             {
-                came["kind"] = json!("membership_voucher");
+                came["kind"] = json!(kind);
+                changed.push(came["id"].clone());
+            }
+        }
+        for e in &mut events {
+            if let Some(behind) = e["event"].get_mut("Behind")
+                && changed.contains(&behind["id"])
+            {
+                behind["found"] = json!("waiting");
             }
         }
         write_lines(&dir.join(&file), &events);
@@ -1809,7 +1818,12 @@ fn changes() -> Vec<(&'static str, &'static [&'static str], Change1)> {
         (
             "a day credited on vouchers that no walk had found valid",
             &["credited_work_verified"],
-            Box::new(plant_unwalked),
+            Box::new(|dir| plant_unshown(dir, "membership_voucher")),
+        ),
+        (
+            "a day credited on receipts whose signers nothing shows members",
+            &["credited_work_verified"],
+            Box::new(|dir| plant_unshown(dir, "receipt")),
         ),
         (
             "a visitor's node with rows in community tables",

@@ -3569,6 +3569,11 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         );
     }
     did.extend(run.did.iter().cloned());
+    // And what its nodes credited records by.
+    let rule_before = match &before {
+        Some(from) => Meta::rule_at(from)?,
+        None => None,
+    };
     let read = credited::read_register(
         &run.recs,
         &credited::founding_members(&run.nodes, &run.community),
@@ -3585,7 +3590,8 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
         end_ms: run.end_ms,
         copy: run.meta.copy.is_some(),
         before: before.as_deref(),
-        vouchers_as_stored: run.meta.files < 2,
+        rule: run.meta.rule(),
+        rule_before,
     })?;
     let credit = credit_tally(&credited);
     // World C: nobody vouches for one of the flood's identities, and
@@ -3901,7 +3907,7 @@ pub fn judge(dir: &Path, options: Options) -> Result<Judged> {
             Sort::Integrity,
             "Every credited day rests on a record or a file its receiver asked for of that endpoint, lacked and stored, that a recognized member's standing is behind, served by a node of the run for its own bound identity and not its own content; and every node's table holds the days and the sources its log credited, and no others.",
             format!(
-                "Verified apart from what the nodes say qualifies, by stage 5.6's judge of crediting on each subscriber's log and the harness's description of the world, then each node's tables read from its home. {} credits with an endpoint were judged. {} credited days are verified: the rules allow them and something they rest on is established as work from the register and the harness's own files. {} are wrongly credited. {} are unverified: no rule forbids them, and everything they rest on is something the judge can't establish{}. {} nodes' tables were compared with their logs, {} rows; {} couldn't be{}. Judged: the verified and the wrongly credited days and the rows compared. Failed: each wrongly credited day once, and each row or source a log never credited. Inconclusive: the unverified days, the rows and homes not compared, and where a log and its table, or the judge's model of it, disagree. Met only with nothing inconclusive.",
+                "Verified apart from what the nodes say qualifies, by stage 5.6's judge of crediting on each subscriber's log and the harness's description of the world, then each node's tables read from its home. No day is verified by what its receiver says that it found of a record. {} credits with an endpoint were judged. {} credited days are verified: the rules allow them and something they rest on is established as work from the register and the harness's own files. {} are wrongly credited. {} are unverified: no rule forbids them, and everything they rest on is something the judge can't establish{}. {} nodes' tables were compared with their logs, {} rows; {} couldn't be{}. Judged: the verified and the wrongly credited days and the rows compared. Failed: each wrongly credited day once, and each row or source a log never credited. Inconclusive: the unverified days, the rows and homes not compared, and where a log and its table, or the judge's model of it, disagree. Met only with nothing inconclusive.",
                 credited.credits,
                 credited.verified_days,
                 credited.wrong.len(),
@@ -4920,15 +4926,12 @@ impl Report<'_> {
             let c = self.credited;
             writeln!(
                 o,
-                "Each credited day followed to its evidence, apart from what the nodes say qualifies: what its receiver asked for of which endpoint, what came and what became of it, the signed assignment it kept (checked again), and the harness's own description of who runs which node, who signed what, and what stands behind each record. {} credits were judged.",
+                "Each credited day followed to its evidence, apart from what the nodes say qualifies: what its receiver asked for of which endpoint, what came and what became of it, the signed assignment it kept (checked again), and the harness's own description of who runs which node, who signed what, and what stands behind each record. Where a receiver says that it found a receipt valid, or another record that names vouchers, the walks in its log have to bear that out. {} credits were judged.",
                 c.credits,
             )?;
             writeln!(o)?;
-            if self.run.meta.files < 2 {
-                writeln!(
-                    o,
-                    "This run's nodes credited a voucher when it was stored and not once it was found valid, as the rule was until 2026-12-30, and it's judged by that rule."
-                )?;
+            if let Some(earlier) = self.run.meta.rule().earlier() {
+                writeln!(o, "{earlier}")?;
                 writeln!(o)?;
             }
             writeln!(o, "| Credited days | | |")?;
@@ -4952,7 +4955,7 @@ impl Report<'_> {
             writeln!(o)?;
             writeln!(
                 o,
-                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, a delete of one of those, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records{}",
+                "What is established as work is read from the register by the protocol's own rules, never from what a node made of a record: a reply whose basis shows its author a recognized member at its date (founding standing then, or vouchers from two issuers, each walked back to founding standing), a voucher its walk finds valid, a receipt, a sponsorship or a Writer recognition whose basis shows a member, a placement or another record whose signer (or sponsor) is a member then, the delete of one of those by somebody who is, and a file the harness had written. Ruled out: a reply whose basis shows less, a declaration, the delete of such a reply, a carried delete by another key, and everything Mallory's nodes held. Of the records and files that came to a node from the run's first moment on, {} times one was established as work, {} times one was ruled out, {} times one the register holds couldn't be established, and {} times one was in neither the register nor the harness's files. The register holds {} records{}",
                 c.served_established,
                 c.served_ruled_out,
                 c.served_unestablished,
@@ -4978,7 +4981,7 @@ impl Report<'_> {
                 if c.from_the_start {
                     writeln!(
                         o,
-                        "A copy, judged from its world's first line: each node's log is its world's up to where the world was kept, then the copy's own, so the copy's first day and every row of its tables are judged as a whole run's are. The credits counted are those from the copy's first moment on."
+                        "A copy, judged from its world's first line: each node's log is its world's up to where the world was kept, then the copy's own, so the copy's first day and every row of its tables are judged as a whole run's are. What came in the world's lines counts by the rule its nodes credited by. The credits counted are those from the copy's first moment on."
                     )?;
                 } else {
                     writeln!(
@@ -5022,7 +5025,7 @@ impl Report<'_> {
             let missed: u64 = c.missed.values().sum();
             writeln!(
                 o,
-                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, {} were correctly refused (the worker's own content, a blocked endpoint, an answer with a refused record), and {} weren't due for want of evidence (a voucher that no walk found valid in time). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
+                "Participation, never a failure of this mark: {} days the rules allow were never credited{}, {} were correctly refused (the worker's own content, a blocked endpoint, an answer with a refused record), and {} weren't due for want of evidence (a record, a voucher say, that wasn't found valid in time, or one that the receiver found nobody's standing behind). {} days of records came from an endpoint that is no node's of the run and were credited to nobody, as they must be: Mallory's nodes pass members' records on and name no worker. {} places where a log and the judge's model of its table disagree{}",
                 missed,
                 if c.missed.is_empty() {
                     String::new()
@@ -5048,7 +5051,7 @@ impl Report<'_> {
             writeln!(o)?;
             writeln!(
                 o,
-                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer{}. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds.",
+                "What this doesn't establish: that the endpoint served the record, since a serving node logs no asker and the receiver's log is the only account of an answer; that a receiver was right to find nobody's standing behind a record it didn't credit{}. The register's walk reads no withdrawal of membership and no restriction: none is made in these worlds.",
                 if self.ev.unregistered.is_empty() {
                     ""
                 } else {
