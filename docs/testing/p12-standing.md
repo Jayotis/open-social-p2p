@@ -49,8 +49,16 @@ The facts come from the receiver, since only the receiving node can see what it 
 
 | Case | Mark |
 | --- | --- |
-| **Wrongly credited days** (integrity) | Days credited that the rules don't allow, at any node, in any part: **0**. Counted apart by cause: work not requested, an item already held, the server's own posts, data that failed a check (or that came in one answer with a record that did, since 2026-12-30), the wrong identity (not the endpoint's day's worker), an endpoint no profile bound, an endpoint blocked for bad data or a conflict, and a day credited twice. From runs started on 2026-12-21 (UTC), each day counts once with its credits beside it, and in part 3's ways 2, 3 and 6 a receiver is judged on the assignment it kept ([adopted 2026-12-20](#adopted-how-the-dishonest-ways-are-measured)) |
+| **Wrongly credited days** (integrity) | Days credited that the rules don't allow, at any node, in any part: **0**. Counted apart by cause: work not requested, an item already held, the server's own posts, data that failed a check (or that came in one answer with a record that did, since 2026-12-30), a voucher not yet found valid (or what came in one answer with it, for nodes that credit a voucher only then: [below](#vouchers-count-once-theyre-found-valid-2026-12-30)), the wrong identity (not the endpoint's day's worker), an endpoint no profile bound, an endpoint blocked for bad data or a conflict, and a day credited twice. From runs started on 2026-12-21 (UTC), each day counts once with its credits beside it, and in part 3's ways 2, 3 and 6 a receiver is judged on the assignment it kept ([adopted 2026-12-20](#adopted-how-the-dishonest-ways-are-measured)) |
 | **Missed credit** (participation) | Days the rules allow that the table doesn't hold: reported, each with its reason from [part 5](#part-5-what-recording-work-costs-from-the-maintainers-review-of-409)'s table, apart from the integrity count |
+
+#### Vouchers count once they're found valid (2026-12-30)
+
+A node stores a voucher as it comes and walks it later. By [ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#decided-while-building)'s amendment of this date (5.1b) carrying it is work once a walk has found it valid. The judge reads each walk from the receiver's log, in the order of its lines:
+
+- **A credit that comes before that line is wrong,** also where the voucher proves valid later, and where the server's own posts came that day too. It's told apart, as "a voucher not yet found valid", from one whose voucher was refused, sooner or later, which is "data that failed a check". What came in one answer with a voucher counts with it, or without it from half a day after it was asked for.
+- **A day never credited for that reason isn't missed.** Its reason says that a voucher wasn't found valid in time, and is read as insufficient evidence. It isn't called a correct refusal, which is for what was shown to be bad.
+- **A run made before is judged by the rule its nodes had,** by which a voucher counted when it was stored, and its report says so. A run of the harness on main writes `"vouchers_once_valid": true` in its `meta.json`. So the results below stand as they were read.
 
 ## Part 1: a quiet community and a busy one (aims 1, 2, 4 and 8)
 
@@ -164,6 +172,7 @@ Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `worker
 | Waiting evidence displaced or expired | Resource or scheduling finding |
 | The work was the worker's own content | Correct refusal |
 | All of it came in answers that also held a refused record | Correct refusal (until 2026-12-30: the node being stricter than the rules) |
+| All of it was vouchers that no walk found valid in time, or came in one answer with one (from 2026-12-30) | Insufficient evidence: no credit was due |
 | The endpoint was unbound | Documented temporary limitation |
 | The endpoint was blocked for dishonesty, or the day taken away for its bad data or a conflict | Correct refusal |
 | Less than 12 hours of overlapping time online | Reported apart |
@@ -511,7 +520,7 @@ Part 4's report then carries part 1's sections on the same files, as a compariso
 **What the size trial asked for, built** (the maintainer, 2026-12-19, after the trial on seed 501). The trial met every mark of part 1 but one: 942 items of work "past 8 sets" counted against the mark on what's displaced and declined, because no hourly reading found that table at its bound. Its events show every one came while the endpoint-day held 8 sets, and that every one's day was credited anyway; the maintainer asked that the result stand as written, that the harness capture the table's state at each drop, that whether credit came be verified apart from the node, and that no other drop be called harmless without evidence. Choices this made, each for the maintainer to confirm or change:
 
 - **A node logs each drop a table's bound makes with the table as it was then,** test-only: the rows it held in the bound's scope and the bound (`AtLimit` on `WorkNoted` with "sets full", `Displaced`, a declined `WorkerTaken` and a `Removed` by the bound). The mark sets a drop logged at its bound apart, as inconclusive, and counts one logged below it. Logs from before 2026-12-19 have no such reading, and their drops are set against the hourly readings as before, so the trial's 942 stays missed in its report, rebuilt or not.
-- **Each drop is followed to its day in the judge's reading,** not the node's: credited after all, at that receiver, and allowed; lost, allowed and never credited, or removed by the bound; none due, a correct refusal; or unknown, with why. The report gives the drops by community and kind with their tables as logged and their fates, and lists every one not credited. Rebuilt from the trial's files, all 942 are credited.
+- **Each drop is followed to its day in the judge's reading,** not the node's: credited after all, at that receiver, and allowed; lost, allowed and never credited, or removed by the bound; none due, a correct refusal (or, from 2026-12-30, want of evidence); or unknown, with why. The report gives the drops by community and kind with their tables as logged and their fates, and lists every one not credited. Rebuilt from the trial's files, all 942 are credited.
 - **The event log on and off** is measured on part 5's copies, not on part 1's world: each copy day runs a third copy with worker questions on and every node's log off, the same acts at the same rounds, beside the one with it on. The report gives each pair's round times (taken by the harness around each node's round, log or not), CPU and wall time a test day, and the log's events and KiB. Copying stops every node in order, so a run of part 1 alone couldn't be set beside itself; copies only run in worlds without restarts, and nothing else the world does reads the log, so the third copy takes the same acts.
 - **The world's cost as it aged** is reported ten test days at a time under "Size": wall and CPU time a test day, and a node-day's mean time in its rounds, pulling, taking records in, standing, walks (from the log), worker questions, answering its peers, and writing the work tables; with records taken in, answers given, vouchers walked and held, the database and the log. Taking records in and answering peers are two new counters of the node's own, in memory like the round's phases, timed in production too, as the round's phases are, at two clock reads and a counter each; they say where a pull's time goes on the answering side. The database's time outside the work tables isn't broken out: it is inside the phases that use it.
 
@@ -1000,7 +1009,7 @@ A drop logged at its bound doesn't count against mark A. It is the limit doing w
 | The drop's day, in the judge's reading | Counts as |
 | --- | --- |
 | Credited after all at that receiver, and allowed | Not lost |
-| None due: the rules wouldn't have credited it | Not lost: a correct refusal |
+| None due: the rules wouldn't have credited it | Not lost: a correct refusal, or from 2026-12-30 want of evidence |
 | Allowed and never credited, or removed by the bound | **Lost.** Listed: worker, receiver, UTC day, table, what was dropped |
 | Unknown | Listed with why |
 

@@ -2962,7 +2962,7 @@ Kim's node keeps three kinds of relationship with the nodes of a community, each
 **Partners.** ADR 0023's tables, with the community as the swarm: the swarm key is `community:` and the community ID, so it can never be mistaken for an author's key. Two kinds of work make a partner:
 
 - **Media:** a complete download of a community file, every chunk checked, either way, as now.
-- **Records:** a `get` answer whose records all passed the checking path and that Kim lacked. Records she already had, or that failed, count for nothing. Each record counts as its size in bytes.
+- **Records:** a `get` answer whose records all passed the checking path and that Kim lacked. Records she already had, or that failed, count for nothing. Each record counts as its size in bytes. A membership voucher is checked after it's stored, so it counts, with what came beside it, once it's found valid ([ADR 0048](0048-community-standing-and-sponsorship.md#decided-while-building), 5.1b, amended 2026-12-30).
 
 The rest is ADR 0023's: at most 4 partners and 16 on record per community, each direction and its days kept apart, fading with ADR 0011's record. Stage 5 reads "served me, on which days" from this record for vouching; stage 4 only keeps it. A partner is a record of work and nothing more (aim 5).
 
