@@ -27,6 +27,7 @@ pub(crate) mod carriers;
 pub(crate) mod community;
 pub(crate) mod community_announce;
 pub(crate) mod community_authors;
+pub(crate) mod community_behind;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_discussion;

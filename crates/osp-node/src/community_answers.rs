@@ -1,7 +1,8 @@
 //! What a peer's answer to a `get` is worth to it (ADR 0048, 5.1b).
 //!
 //! What it sent that this node lacked and stored is its work, for the
-//! partner record and for the day, and an answer with any record refused
+//! partner record and for the day, if a recognized member's standing is
+//! behind it (`db/community_behind`), and an answer with any record refused
 //! counts for nothing. That isn't always known once the answer was gone
 //! through. A record that lacks something it names waits in the pending
 //! table for up to 20 minutes, and a reply may be in hand while a page is
@@ -9,27 +10,38 @@
 //! may be refused then, after others of its answer were stored.
 //!
 //! A voucher is checked later still: it's stored at once, and a round walks
-//! it (`community_walk`), in most cases the same round. It's work once a
-//! walk has found it valid. Refused, it's a refused record of its answer.
-//! What its basis names may not be here, and then nothing is known of it
-//! yet. An answer waits half a day for that (`VOUCHER_WAIT_MS`).
+//! it (`community_walk`), in most cases the same round. So is a receipt, which
+//! names vouchers for its signer. Each is work once it's found valid.
+//! Refused, it's a refused record of its answer: its peer had to check it
+//! before it passed it on. What it rests on may not be here, and then
+//! nothing is known of it yet. An answer waits half a day for that
+//! (`CHECK_WAIT_MS`).
+//!
+//! A sponsorship or a Writer recognition names vouchers too, and nodes pass
+//! it on whatever they know of it. So it's followed as long, apart from the
+//! rest of its answer: nothing waits for it, and that it fails takes nothing
+//! from what came with it. A stranger can sign one that nobody can decide,
+//! and have it spread.
 //!
 //! So what's stored of an answer is noted here, and credited once nothing
 //! of the answer is left to be checked. For most that's as soon as it was
 //! gone through. One that waited and isn't stored in the end takes nothing
-//! from the others, unless it was refused. Nor does a voucher that no walk
-//! decided in time, and it's no work itself.
+//! from the others, unless it was refused. Nor does one that wasn't decided
+//! in time, and it's no work itself.
 //!
 //! An answer follows the copy it brought. If that one waits out its time or
 //! is let go, and another peer sends the record next, what becomes of it
-//! then is of that peer's answer.
+//! then is of that peer's answer. One that was found valid stays that,
+//! though a voucher it names gives way before its answer is credited.
 //!
-//! It's kept in memory only, and of so many answers at most
-//! (`MAX_FOLLOWED`). A node that stops meanwhile credits nothing of such an
-//! answer: that can miss a day, and never credits one wrongly.
+//! It's kept in memory only, and of so many answers and so many records at
+//! most (`MAX_FOLLOWED`, `MAX_APART`). A node that stops meanwhile credits
+//! nothing of such an answer: that can miss a day, and never credits one
+//! wrongly.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    mem,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -39,20 +51,31 @@ use std::{
 use anyhow::Result;
 use iroh::{EndpointId, PublicKey};
 use osp_proto::{
-    ObjectId,
+    ObjectId, SignedObject,
     community::CommunityId,
-    work::{VOUCHER_WAIT_MS, day_of},
+    work::{CHECK_WAIT_MS, day_of},
 };
 
 use crate::{
     community::Received,
-    db::{Db, partners::Way},
+    db::{
+        Db,
+        community_behind::{self, Behind, Known},
+        now_ms,
+        partners::Way,
+    },
 };
 
 /// Most answers followed at once, so that a peer which sends vouchers
-/// nobody can decide fills no memory. Past it one goes, and nothing of it
-/// counts: the oldest of the peer that has the most.
+/// nobody can decide fills no memory. Past it one goes, and nothing more of
+/// it counts: one that's credited but for what's apart, or else the oldest
+/// of the peer that has the most.
 const MAX_FOLLOWED: usize = 1_000;
+
+/// Most records followed apart from the rest of their answers at once, for
+/// the same reason. One more is work only if it's known to be as it's
+/// stored.
+const MAX_APART: usize = 1_000;
 
 /// One answer with records. Each record of it that's in hand holds this.
 #[derive(Debug, Clone)]
@@ -88,9 +111,10 @@ impl GetAnswer {
         self.0.bad.load(Ordering::Relaxed)
     }
 
-    /// Whether it has waited as long as it does for a voucher's walk.
+    /// Whether it has waited as long as it does for what's stored of it to
+    /// be checked.
     fn has_waited(&self, now: i64) -> bool {
-        now - self.0.asked_ms >= VOUCHER_WAIT_MS
+        now - self.0.asked_ms >= CHECK_WAIT_MS
     }
 }
 
@@ -112,13 +136,29 @@ pub(crate) struct Served {
     pub carried: Vec<Carried>,
 }
 
-/// A voucher of an answer.
+/// A record of an answer that's checked only after it's stored.
 #[derive(Default)]
-struct Voucher {
-    /// The last walk of it found it valid.
+struct Later {
+    /// A round walks it. Any other names vouchers that are walked.
+    voucher: bool,
+    /// It was found valid, for a voucher by the last walk of it.
     valid: bool,
-    /// What carrying it is worth then. None for one that was here before.
+    /// What carrying it is worth then. None for one that was here before, or
+    /// that waited.
     carried: Option<Carried>,
+    /// Of one that's followed apart, what it names that isn't decided: it's
+    /// looked at again once a round has walked one of those. None until it was
+    /// looked at.
+    undecided: Option<Vec<ObjectId>>,
+}
+
+impl Later {
+    /// Whether a look may find more of it than the last did, once a round has
+    /// decided the vouchers `walked`.
+    fn may_be_decided(&self, walked: &HashSet<ObjectId>) -> bool {
+        let names = self.undecided.as_ref();
+        !self.valid && names.is_none_or(|names| names.iter().any(|id| walked.contains(id)))
+    }
 }
 
 /// An answer of which something may be left to be checked.
@@ -128,16 +168,50 @@ struct Open {
     /// Its records that wait in the pending table, or that the store is
     /// looking at.
     waiting: HashSet<ObjectId>,
-    /// Its vouchers. Each is here from before the store looks at it, so
-    /// that no walk of it is missed.
-    vouchers: HashMap<ObjectId, Voucher>,
+    /// Those checked only after they're stored, which all else of it waits
+    /// for. Each is here from before the store looks at it, so that no walk is
+    /// missed.
+    later: HashMap<ObjectId, Later>,
+    /// Those that nothing waits for, and that are credited by themselves.
+    apart: HashMap<ObjectId, Later>,
+    /// All of it has been credited but what's in `apart`.
+    credited: bool,
 }
 
 impl Open {
     /// Whether something of it may be credited.
     fn has_work(&self) -> bool {
-        let mut vouchers = self.vouchers.values();
-        !self.carried.is_empty() || vouchers.any(|v| v.carried.is_some())
+        let mut later = self.later.values().chain(self.apart.values());
+        !self.carried.is_empty() || later.any(|l| l.carried.is_some())
+    }
+
+    fn followed_later(&mut self, id: &ObjectId) -> Option<&mut Later> {
+        self.later.get_mut(id).or_else(|| self.apart.get_mut(id))
+    }
+
+    /// Follows the record `id` no longer.
+    fn forget(&mut self, id: &ObjectId) {
+        self.later.remove(id);
+        self.apart.remove(id);
+    }
+
+    /// This node knows `behind` of its record `id`.
+    fn found(&mut self, id: &ObjectId, behind: &Behind) {
+        match behind {
+            Behind::Member => {
+                if let Some(later) = self.followed_later(id) {
+                    later.valid = true;
+                }
+            }
+            Behind::Unknown(undecided) => {
+                if let Some(later) = self.apart.get_mut(id) {
+                    later.undecided = Some(undecided.clone());
+                }
+            }
+            Behind::Refused(_) if self.later.contains_key(id) => self.answer.had_a_bad_record(),
+            // Its peer needn't have known.
+            Behind::Nobody | Behind::Refused(_) => self.forget(id),
+        }
     }
 
     /// Whether a record of it is in hand. Once none is, the answer is
@@ -164,7 +238,9 @@ impl Followed {
                 answer: answer.clone(),
                 carried: Vec::new(),
                 waiting: HashSet::new(),
-                vouchers: HashMap::new(),
+                later: HashMap::new(),
+                apart: HashMap::new(),
+                credited: false,
             });
             self.open.len() - 1
         });
@@ -174,6 +250,10 @@ impl Followed {
     /// Lets an answer go if there are [`MAX_FOLLOWED`].
     fn make_room(&mut self) {
         if self.open.len() < MAX_FOLLOWED {
+            return;
+        }
+        if let Some(rest) = self.open.iter().position(|o| o.credited) {
+            self.open.remove(rest);
             return;
         }
         let mut of_each: BTreeMap<EndpointId, usize> = BTreeMap::new();
@@ -219,42 +299,62 @@ impl Answers {
 
     /// `answer` follows `record` from now on, as the store looks at it.
     /// Gives the other answers that brought it before.
-    fn follow(&self, answer: &GetAnswer, record: ObjectId, voucher: bool) -> Vec<*const Of> {
+    fn follow(&self, answer: &GetAnswer, record: ObjectId, known: Known) -> Vec<*const Of> {
         let mut followed = self.followed();
-        let earlier = (followed.open.iter())
-            .filter(|o| o.waiting.contains(&record) || o.vouchers.contains_key(&record))
+        let brought = |o: &&Open| {
+            let later = o.later.contains_key(&record) || o.apart.contains_key(&record);
+            o.waiting.contains(&record) || later
+        };
+        let earlier = (followed.open.iter().filter(brought))
             .map(|o| Arc::as_ptr(&o.answer.0))
             .filter(|of| *of != Arc::as_ptr(&answer.0))
             .collect();
         let open = followed.of(answer);
         open.waiting.insert(record);
-        if voucher {
-            open.vouchers.insert(record, Voucher::default());
+        if let Known::OnceWalked | Known::OnceThoseAreWalked = known {
+            let later = Later {
+                voucher: known == Known::OnceWalked,
+                ..Later::default()
+            };
+            open.later.insert(record, later);
         }
         earlier
     }
 
-    /// The copies of `record` that `earlier` brought are here no more. A
-    /// voucher that had been found valid was work, and stays that.
+    /// `record` of `answer` is stored, and is followed apart from the rest of
+    /// it, if there's room for that.
+    fn follow_apart(&self, answer: &GetAnswer, record: ObjectId) {
+        let mut followed = self.followed();
+        if followed.open.iter().map(|o| o.apart.len()).sum::<usize>() < MAX_APART {
+            followed.of(answer).apart.insert(record, Later::default());
+        }
+    }
+
+    /// The copies of `record` that `earlier` brought are here no more. One
+    /// that had been found valid was work, and stays that.
     fn gone(&self, record: &ObjectId, earlier: &[*const Of]) {
         let mut followed = self.followed();
         for o in &mut followed.open {
             if earlier.contains(&Arc::as_ptr(&o.answer.0)) {
                 o.waiting.remove(record);
-                let voucher = o.vouchers.remove(record).filter(|v| v.valid);
-                o.carried.extend(voucher.and_then(|v| v.carried));
+                let later = o.later.remove(record).or(o.apart.remove(record));
+                let valid = later.filter(|l| l.valid);
+                o.carried.extend(valid.and_then(|l| l.carried));
             }
         }
     }
 
-    /// `record` of `answer` is stored, and carrying it was work: if it's a
-    /// voucher, once a walk finds it valid.
-    pub fn carried(&self, answer: &GetAnswer, record: &ObjectId, carried: Carried) {
+    /// `record` of `answer` is stored, and carrying it was work. If it's
+    /// checked later it is once it's found valid. `known`: a member's standing
+    /// is behind it already.
+    pub fn carried(&self, answer: &GetAnswer, record: &ObjectId, carried: Carried, known: bool) {
         let mut followed = self.followed();
         let open = followed.of(answer);
-        match open.vouchers.get_mut(record) {
-            Some(voucher) => voucher.carried = Some(carried),
-            None => open.carried.push(carried),
+        match open.followed_later(record) {
+            Some(later) => later.carried = Some(carried),
+            None if known => open.carried.push(carried),
+            // It isn't followed, so nothing will find it valid.
+            None => {}
         }
     }
 
@@ -276,7 +376,7 @@ impl Answers {
         let open = followed.open.iter_mut();
         for o in open.filter(|o| !o.answer.has_waited(now)) {
             for (id, verdict, _) in verdicts {
-                let Some(voucher) = o.vouchers.get_mut(id) else {
+                let Some(voucher) = o.later.get_mut(id) else {
                     continue;
                 };
                 voucher.valid = *verdict == "valid";
@@ -299,7 +399,8 @@ impl Answers {
             // Nothing of it is to be credited, whatever becomes of them.
             if o.answer.is_bad() || (!o.has_work() && !o.in_hand()) {
                 o.waiting.clear();
-                o.vouchers.clear();
+                o.later.clear();
+                o.apart.clear();
             }
             let mut left = HashSet::new();
             for id in &o.waiting {
@@ -312,65 +413,72 @@ impl Answers {
         Ok(())
     }
 
-    /// Takes out the answers of which nothing is left to be checked at
-    /// `now`, and gives what was served in those with no record refused: of
-    /// the vouchers, those that were found valid.
+    /// What was served in the answers of which nothing is left to be checked
+    /// at `now` that the rest waits for, and no record was refused: of what's
+    /// checked later, what was found valid. An answer goes with that, unless
+    /// something apart is left of it.
     pub fn settled(&self, now: i64) -> Vec<Served> {
-        let decided =
-            |o: &Open| o.answer.has_waited(now) || o.vouchers.values().all(|voucher| voucher.valid);
-        self.followed()
-            .open
-            .extract_if(.., |o| o.waiting.is_empty() && decided(o) && !o.in_hand())
-            .filter(|o| !o.answer.is_bad())
-            .map(|mut o| {
-                let valid = o.vouchers.into_values().filter(|voucher| voucher.valid);
-                o.carried
-                    .extend(valid.filter_map(|voucher| voucher.carried));
-                Served {
+        let mut settled = Vec::new();
+        self.followed().open.retain_mut(|o| {
+            let waited = o.answer.has_waited(now);
+            let decided = waited || o.later.values().all(|later| later.valid);
+            if !o.waiting.is_empty() || !decided || o.in_hand() {
+                return true;
+            }
+            if o.answer.is_bad() {
+                return false;
+            }
+            let mut carried = mem::take(&mut o.carried);
+            let later = o.later.drain().chain(o.apart.extract_if(|_, l| l.valid));
+            carried.extend(
+                later
+                    .filter(|(_, l)| l.valid)
+                    .filter_map(|(_, l)| l.carried),
+            );
+            if !carried.is_empty() {
+                settled.push(Served {
                     community: o.answer.0.community,
                     peer: o.answer.0.peer,
-                    carried: o.carried,
-                }
-            })
-            .filter(|served| !served.carried.is_empty())
-            .collect()
+                    carried,
+                });
+            }
+            o.credited = true;
+            !waited && !o.apart.is_empty()
+        });
+        settled
     }
 }
 
 impl Db {
-    /// Has the store look at `record`, a `voucher` or not, which came in
-    /// `answer`. If it's refused, nothing of the answer counts. If it's
-    /// left waiting it's followed, and from before the look: that may wake
-    /// it at once, and refuse it. A voucher is followed also once it's
-    /// stored, for its walk.
+    /// Has the store look at `record`, which came in `answer`. If it's
+    /// refused, nothing of the answer counts. If it's left waiting it's
+    /// followed, and from before the look: that may wake it at once, and
+    /// refuse it. One that's checked later is followed also once it's
+    /// stored.
     pub(crate) fn look_for(
         &self,
         answer: &GetAnswer,
         record: ObjectId,
-        voucher: bool,
+        known: Known,
         look: impl FnOnce() -> Result<Received>,
     ) -> Result<Received> {
         let answers = self.answers();
         let _looking = answers.looking();
-        let earlier = answers.follow(answer, record, voucher);
+        let earlier = answers.follow(answer, record, known);
         let received = look();
         // This copy is here now, so one that came before isn't any more.
         if let Ok(Received::Waiting { .. } | Received::Stored { .. }) = received {
             answers.gone(&record, &earlier);
         }
-        let (waits, to_walk, bad) = match &received {
+        // (It waits, it's here and may be checked later, it's bad.)
+        let (waits, here, bad) = match &received {
             Ok(Received::Waiting { .. }) => (true, true, false),
             Ok(Received::Stored { .. }) => (false, true, false),
             // It came before. It may wait: by itself, say, and now beside
-            // the record it's a delete of. A voucher may have been walked.
+            // the record it's a delete of. Or it was checked since.
             Ok(Received::Had) => {
-                let verdict = self.voucher_verdict(&record).unwrap_or_default();
                 let waits = self.community_pending(&record).unwrap_or(true);
-                match verdict.as_deref() {
-                    Some("valid") => (waits, false, false),
-                    Some("refused") => (waits, false, true),
-                    _ => (waits, true, false),
-                }
+                (waits, true, false)
             }
             Ok(_) => (false, false, false),
             Err(_) => (false, false, true),
@@ -380,14 +488,149 @@ impl Db {
         if !waits {
             open.waiting.remove(&record);
         }
-        if !to_walk {
-            open.vouchers.remove(&record);
+        if !here {
+            open.later.remove(&record);
         }
         drop(followed);
         if bad {
             answer.had_a_bad_record();
         }
+        if let Ok(Received::Had) = received
+            && let Known::OnceWalked | Known::OnceThoseAreWalked = known
+        {
+            let behind = self.standing_behind(&record)?;
+            let behind = behind.unwrap_or(Behind::Unknown(Vec::new()));
+            self.found_behind(answer, &record, &behind);
+            // Valid already, nothing of it is left to be found.
+            if behind == Behind::Member {
+                answers.followed().of(answer).later.remove(&record);
+            }
+        }
         received
+    }
+
+    /// `obj` was stored of `answer` at `at_ms`. That's work of whoever sent
+    /// it, if a recognized member's standing is behind it
+    /// (`db/community_behind`), and once that's known. `bytes`: its size, with
+    /// what came beside it.
+    pub(crate) fn carried(
+        &self,
+        answer: &GetAnswer,
+        obj: &SignedObject,
+        at_ms: i64,
+        bytes: impl FnOnce() -> Result<u64>,
+    ) -> Result<()> {
+        let (id, known) = (obj.id(), community_behind::known(obj));
+        if known == Known::Apart {
+            // From before it's looked at, so that no walk is missed.
+            self.answers().follow_apart(answer, id);
+        }
+        let behind = self.behind_stored(&answer.0.community, obj)?;
+        if known != Known::Already {
+            self.found_behind(answer, &id, &behind);
+        }
+        if let Behind::Member | Behind::Unknown(_) = behind {
+            let carried = Carried {
+                bytes: bytes()?,
+                author: obj.signer(),
+                at_ms,
+            };
+            let member = behind == Behind::Member;
+            self.answers().carried(answer, &id, carried, member);
+        }
+        Ok(())
+    }
+
+    /// This node found `behind` of the record `id` of `answer`.
+    fn found_behind(&self, answer: &GetAnswer, id: &ObjectId, behind: &Behind) {
+        self.log_behind(&answer.0.community, id, Some(behind), now_ms());
+        self.answers().followed().of(answer).found(id, behind);
+    }
+
+    /// Looks again at what's followed apart in `community`, once a round has
+    /// walked some vouchers there and come to `verdicts`: at what names one of
+    /// those, and at no more, so that what nobody can decide costs a round
+    /// nothing.
+    pub(crate) fn find_behind_again(
+        &self,
+        community: &CommunityId,
+        verdicts: &[(ObjectId, &'static str, Option<String>)],
+        now: i64,
+    ) -> Result<()> {
+        let decided = |verdict: &str| verdict != "waiting";
+        let walked: HashSet<ObjectId> = (verdicts.iter())
+            .filter(|(_, verdict, _)| decided(verdict))
+            .map(|(id, ..)| *id)
+            .collect();
+        let of = |o: &Open| -> Vec<ObjectId> {
+            let may_be = o.apart.iter().filter(|(_, l)| l.may_be_decided(&walked));
+            may_be.map(|(id, _)| *id).collect()
+        };
+        self.find_behind(community, now, of, |id| self.standing_behind(id))
+    }
+
+    /// A round has checked the receipts of `community` that it hadn't found to
+    /// count, and come to `found`. One that an answer waits for and that isn't
+    /// among them counted as it was stored, or it has gone from the store.
+    /// Then it says nothing of its answer, which waits for it no longer. One
+    /// that waits in the pending table is looked at once it has left that.
+    pub(crate) fn receipts_checked(
+        &self,
+        community: &CommunityId,
+        found: &HashMap<ObjectId, Behind>,
+        now: i64,
+    ) -> Result<()> {
+        let of = |o: &Open| -> Vec<ObjectId> {
+            let receipts = o.later.iter().filter(|(_, l)| !l.voucher && !l.valid);
+            let waits = |id: &ObjectId| o.waiting.contains(id) && !found.contains_key(id);
+            let left = receipts.filter(|(id, _)| !waits(id));
+            left.map(|(id, _)| *id).collect()
+        };
+        self.find_behind(community, now, of, |id| match found.get(id) {
+            Some(behind) => Ok(Some(behind.clone())),
+            None => self.standing_behind(id),
+        })
+    }
+
+    /// Notes what `look` says is behind each of the records `of` an answer in
+    /// `community`, None if it isn't here any more. An answer that nothing is
+    /// to be credited of, or that has waited its time, is asked for none.
+    fn find_behind(
+        &self,
+        community: &CommunityId,
+        now: i64,
+        of: impl Fn(&Open) -> Vec<ObjectId>,
+        look: impl Fn(&ObjectId) -> Result<Option<Behind>>,
+    ) -> Result<()> {
+        // Held until it's all logged, so that nothing is credited before the
+        // line it rests on.
+        let mut followed = self.answers().followed();
+        let looking = followed.looking > 0;
+        let mut brought: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
+        for (n, o) in followed.open.iter().enumerate() {
+            let over = o.answer.is_bad() || o.answer.has_waited(now);
+            if !over && o.answer.0.community == *community {
+                for id in of(o) {
+                    brought.entry(id).or_default().push(n);
+                }
+            }
+        }
+        for (id, answers) in brought {
+            let behind = look(&id)?;
+            // While the store looks at a record, that may be on its way
+            // between its tables, and hasn't gone.
+            if behind.is_none() && looking {
+                continue;
+            }
+            self.log_behind(community, &id, behind.as_ref(), now);
+            for n in answers {
+                match &behind {
+                    Some(behind) => followed.open[n].found(&id, behind),
+                    None => followed.open[n].forget(&id),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Credits each peer with what it served in the answers of which
@@ -486,17 +729,17 @@ mod tests {
         let answers = db.answers();
         let (first, second) = (answer(), answer());
         let in_hand = first.clone();
-        db.look_for(&first, id(1), false, waits).unwrap();
-        answers.carried(&first, &id(11), carried(1));
-        db.look_for(&second, id(2), false, waits).unwrap();
-        answers.carried(&second, &id(12), carried(2));
+        db.look_for(&first, id(1), Known::Already, waits).unwrap();
+        answers.carried(&first, &id(11), carried(1), true);
+        db.look_for(&second, id(2), Known::Already, waits).unwrap();
+        answers.carried(&second, &id(12), carried(2), true);
         drop((first, second));
         assert!(settled(answers).is_empty());
         // The second's goes, and the first's waits on.
         answers.look_again(|r| Ok(*r == id(1))).unwrap();
         assert_eq!(settled(answers), [[key(2)]]);
         // What was in hand is stored: work of the same answer.
-        answers.carried(&in_hand, &id(13), carried(3));
+        answers.carried(&in_hand, &id(13), carried(3), true);
         drop(in_hand);
         assert!(settled(answers).is_empty());
         answers.look_again(|_| Ok(false)).unwrap();
@@ -514,20 +757,22 @@ mod tests {
         let answers = db.answers();
         let [hand, looked, waited, woken, good] = [(); 5].map(|()| answer());
         for a in [&hand, &looked, &waited, &woken, &good] {
-            answers.carried(a, &id(11), carried(1));
+            answers.carried(a, &id(11), carried(1), true);
         }
         hand.had_a_bad_record();
         let bad = || anyhow::bail!("bad");
-        assert!(db.look_for(&looked, id(3), false, bad).is_err());
-        db.look_for(&waited, id(1), false, waits).unwrap();
+        assert!(db.look_for(&looked, id(3), Known::Already, bad).is_err());
+        db.look_for(&waited, id(1), Known::Already, waits).unwrap();
         answers.refused(&id(1));
         let look = || {
             answers.refused(&id(2));
             waits()
         };
-        db.look_for(&woken, id(2), false, look).unwrap();
-        db.look_for(&good, id(1), false, || Ok(Received::Stored { woke: 0 }))
-            .unwrap();
+        db.look_for(&woken, id(2), Known::Already, look).unwrap();
+        db.look_for(&good, id(1), Known::Already, || {
+            Ok(Received::Stored { woke: 0 })
+        })
+        .unwrap();
         answers.refused(&id(1));
         drop((hand, looked, waited, woken, good));
         answers.look_again(|_| Ok(false)).unwrap();
@@ -544,8 +789,8 @@ mod tests {
         let answers = db.answers();
         let (first, second) = (answer(), answer());
         for (a, author) in [(&first, 1), (&second, 2)] {
-            db.look_for(a, id(1), false, waits).unwrap();
-            answers.carried(a, &id(author + 10), carried(author));
+            db.look_for(a, id(1), Known::Already, waits).unwrap();
+            answers.carried(a, &id(author + 10), carried(author), true);
         }
         answers.refused(&id(1));
         drop((first, second));
@@ -560,9 +805,9 @@ mod tests {
         let (_dir, db) = store();
         let answers = db.answers();
         let a = answer();
-        answers.carried(&a, &id(11), carried(1));
+        answers.carried(&a, &id(11), carried(1), true);
         for _ in 0..2 {
-            db.look_for(&a, id(1), false, waits).unwrap();
+            db.look_for(&a, id(1), Known::Already, waits).unwrap();
         }
         answers.refused(&id(1));
         drop(a);
@@ -581,19 +826,19 @@ mod tests {
         let round = || answers.look_again(|_| Ok(false)).unwrap();
         let [woken, waited] = [(); 2].map(|()| answer());
         for a in [&woken, &waited] {
-            answers.carried(a, &id(11), carried(1));
+            answers.carried(a, &id(11), carried(1), true);
         }
         let look = || {
             round();
             answers.refused(&id(1));
             waits()
         };
-        db.look_for(&woken, id(1), false, look).unwrap();
+        db.look_for(&woken, id(1), Known::Already, look).unwrap();
         let look = || {
             round();
             waits()
         };
-        db.look_for(&waited, id(2), false, look).unwrap();
+        db.look_for(&waited, id(2), Known::Already, look).unwrap();
         drop((woken, waited));
         assert!(settled(answers).is_empty());
         round();
@@ -608,7 +853,7 @@ mod tests {
         let (_dir, db) = store();
         let answers = db.answers();
         let crowds = answer();
-        db.look_for(&crowds, id(1), false, waits).unwrap();
+        db.look_for(&crowds, id(1), Known::Already, waits).unwrap();
         let looked = std::cell::Cell::new(0);
         let look = |_: &ObjectId| {
             looked.set(looked.get() + 1);
@@ -625,8 +870,9 @@ mod tests {
     /// The voucher `n` comes in `answer` by the author `n`, and is stored.
     fn voucher_came(db: &Db, answer: &GetAnswer, n: u8) {
         let stored = || Ok(Received::Stored { woke: 0 });
-        db.look_for(answer, id(n), true, stored).unwrap();
-        db.answers().carried(answer, &id(n), carried(n));
+        db.look_for(answer, id(n), Known::OnceWalked, stored)
+            .unwrap();
+        db.answers().carried(answer, &id(n), carried(n), true);
     }
 
     fn walk(answers: &Answers, found: &[(u8, &'static str)], now: i64) {
@@ -649,9 +895,9 @@ mod tests {
             for n in vouchers {
                 voucher_came(&db, a, n);
             }
-            answers.carried(a, &id(9), carried(9));
+            answers.carried(a, &id(9), carried(9), true);
         }
-        answers.carried(&beside, &id(5), carried(5));
+        answers.carried(&beside, &id(5), carried(5), true);
         drop((two, bad, beside));
         let round = |now| {
             answers.look_again(|_| Ok(false)).unwrap();
@@ -684,8 +930,9 @@ mod tests {
                 walk(answers, &[(1, verdict)], 0);
                 Ok(Received::Stored { woke: 0 })
             };
-            db.look_for(&a, id(1), true, walked_at_once).unwrap();
-            answers.carried(&a, &id(1), carried(1));
+            db.look_for(&a, id(1), Known::OnceWalked, walked_at_once)
+                .unwrap();
+            answers.carried(&a, &id(1), carried(1), true);
             drop(a);
             answers.look_again(|_| Ok(false)).unwrap();
             let given = settled(answers).len();
@@ -706,12 +953,12 @@ mod tests {
             for n in [1, 2] {
                 voucher_came(&db, &a, n);
             }
-            answers.carried(&a, &id(9), carried(9));
+            answers.carried(&a, &id(9), carried(9), true);
             drop(a);
             walk(answers, &[(1, "valid"), (2, "waiting")], 1);
-            assert!(settled_at(answers, VOUCHER_WAIT_MS - 1).is_empty());
-            walk(answers, &[(2, late)], VOUCHER_WAIT_MS);
-            let given = settled_at(answers, VOUCHER_WAIT_MS);
+            assert!(settled_at(answers, CHECK_WAIT_MS - 1).is_empty());
+            walk(answers, &[(2, late)], CHECK_WAIT_MS);
+            let given = settled_at(answers, CHECK_WAIT_MS);
             assert_eq!(given, [[key(9), key(1)]], "{late}");
             assert!(answers.followed().open.is_empty());
         }
@@ -760,16 +1007,101 @@ mod tests {
         for (n, a) in floods.iter().enumerate() {
             let its_own = ObjectId::of(&n.to_le_bytes());
             let stored = || Ok(Received::Stored { woke: 0 });
-            db.look_for(a, its_own, true, stored).unwrap();
-            answers.carried(a, &its_own, carried(2));
+            db.look_for(a, its_own, Known::OnceWalked, stored).unwrap();
+            answers.carried(a, &its_own, carried(2), true);
         }
         let open = answers.followed().open.len();
         assert_eq!(open, MAX_FOLLOWED);
         assert!(floods[0].is_bad() && !floods[1].is_bad());
-        answers.carried(&floods[0], &id(9), carried(9));
+        answers.carried(&floods[0], &id(9), carried(9), true);
         drop(floods);
         walk(answers, &[(1, "valid")], 1);
         answers.look_again(|_| Ok(false)).unwrap();
         assert_eq!(settled_at(answers, 1), [[key(1)]]);
+    }
+
+    /// The sponsorship `record`, by the author `n`, is stored of `answer`, and
+    /// isn't decided.
+    fn undecided(answers: &Answers, answer: &GetAnswer, record: ObjectId, n: u8) {
+        answers.follow_apart(answer, record);
+        let waits_for = Behind::Unknown(vec![id(99)]);
+        answers.followed().of(answer).found(&record, &waits_for);
+        answers.carried(answer, &record, carried(n), false);
+    }
+
+    /// Nothing waits for what's followed apart, and it's given by itself: once
+    /// it's found valid, within half a day of when it was asked for, and once.
+    /// One that fails isn't, and spoils nothing.
+    #[test]
+    fn what_is_followed_apart_is_given_by_itself() {
+        let decided = |n: u8, behind: Behind, at: i64| {
+            let answers = Answers::default();
+            let a = answer();
+            undecided(&answers, &a, id(1), 1);
+            undecided(&answers, &a, id(2), 2);
+            answers.carried(&a, &id(9), carried(9), true);
+            drop(a);
+            assert_eq!(settled_at(&answers, 1), [[key(9)]]);
+            assert!(settled_at(&answers, at - 1).is_empty());
+            answers.followed().open[0].found(&id(n), &behind);
+            let given = settled_at(&answers, at);
+            assert!(settled_at(&answers, at).is_empty());
+            (given, answers.followed().open.len())
+        };
+        let last = CHECK_WAIT_MS - 1;
+        assert_eq!(decided(1, Behind::Member, 2), (vec![vec![key(1)]], 1));
+        assert_eq!(decided(2, Behind::Member, last), (vec![vec![key(2)]], 1));
+        for behind in [Behind::Refused("bad".into()), Behind::Nobody] {
+            assert_eq!(decided(1, behind, last), (vec![], 1));
+        }
+        // Then it's over, and the other isn't waited for either.
+        let late = decided(1, Behind::Refused("bad".into()), CHECK_WAIT_MS);
+        assert_eq!(late, (vec![], 0));
+    }
+
+    /// No more than so many records are followed apart. One more is work only
+    /// if it's known to be as it's stored, and if it's known to be bad that
+    /// spoils nothing either. When as many answers are followed as may be, one
+    /// that only such a record is left of goes first.
+    #[test]
+    fn so_many_are_followed_apart_and_their_answers_go_first() {
+        let (_dir, db) = store();
+        let answers = db.answers();
+        let honest = answer();
+        voucher_came(&db, &honest, 1);
+        drop(honest);
+        for n in 0..MAX_APART {
+            let a = answer();
+            undecided(answers, &a, ObjectId::of(&n.to_le_bytes()), 2);
+            drop(a);
+            assert!(settled_at(answers, 1).is_empty());
+        }
+        let apart = || {
+            let followed = answers.followed();
+            followed.open.iter().map(|o| o.apart.len()).sum::<usize>()
+        };
+        assert_eq!(apart(), MAX_APART - 1, "an answer went for the last");
+        let (last, more) = (answer(), answer());
+        undecided(answers, &last, id(3), 3);
+        assert_eq!(apart(), MAX_APART - 1, "and another for this");
+        for n in [4, 5] {
+            undecided(answers, &last, id(n), n);
+        }
+        assert_eq!(apart(), MAX_APART);
+        let bad = Behind::Refused("bad".into());
+        answers.followed().of(&last).found(&id(5), &bad);
+        assert!(!last.is_bad());
+        assert!(
+            !answers
+                .followed()
+                .open
+                .iter()
+                .any(|o| o.apart.contains_key(&id(5)))
+        );
+        answers.carried(&more, &id(6), carried(6), true);
+        drop((last, more));
+        walk(answers, &[(1, "valid")], 1);
+        answers.look_again(|_| Ok(false)).unwrap();
+        assert_eq!(settled_at(answers, 1), [[key(1)], [key(6)]]);
     }
 }

@@ -16,6 +16,13 @@
 //! four receipts with lower IDs come to both nodes, and no node holds the
 //! first one any more.
 //!
+//! Two days later Jimmy's node joins, and has a member's note and the
+//! placement from Kim's in one answer. The placement waits there for the
+//! receipts that come after it, and is stored with them. A node says nothing
+//! of whose standing is behind a record that waited, and nothing of its
+//! answer waits for that: Kim's day at Jimmy's node is verified, on the
+//! note.
+//!
 //! One run, judged twice:
 //!
 //! - by a register read from what the nodes hold at the day's end, as it
@@ -35,21 +42,21 @@ use std::{
 
 use osp_node::{
     Config, Node, SimSettings, StoredRecords,
-    community::Received,
+    community::{CameAs, Logged, Received, StandingEvent},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, EndpointId, ObjectId, Payload, PublicKey,
     SecretKey, SignedObject,
     clock::now_ms,
-    community::FixtureFounding,
+    community::{FixtureFounding, FixtureNote},
     placement::Receipt,
     rpc::{ClientRequest, ClientResponse},
     standing::IssuerBasis,
     work::day_of,
 };
 use osp_sim::{
-    standing::{Lines, read_lines, write_events},
+    standing::{Lines, judge::Rule, read_lines, write_events},
     threads::{
         NodeInfo, Role,
         credited::{Described, Verified, read_register, verify},
@@ -152,6 +159,27 @@ async fn placed(alice: &Node, bob: &Node, kim: &Node, community: CommunityId) ->
     }
 }
 
+/// Whether `log` says that `waited` was left waiting, and that another
+/// record of the same answer was stored.
+fn came_beside_one_that_waited(log: &[Logged], waited: &ObjectId) -> bool {
+    let came = |as_: fn(&CameAs) -> bool| {
+        log.iter().filter_map(move |l| match &l.event {
+            StandingEvent::Came {
+                request: Some(request),
+                id,
+                came_as,
+                ..
+            } if as_(came_as) => Some((*request, *id)),
+            _ => None,
+        })
+    };
+    let mut waits = came(|as_| matches!(as_, CameAs::Waiting)).filter(|(_, id)| id == waited);
+    waits.any(|(request, _)| {
+        let mut stored = came(|as_| matches!(as_, CameAs::Stored { .. }));
+        stored.any(|(other, _)| other == request)
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
     osp_proto::clock::to_next_midday();
@@ -231,9 +259,34 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
     // run draws its own keys. The day it came rests on more than that.
     let came_and_gone = 1 + u64::from(gone(&bobs));
 
+    // Two days later. Dora's node has the founding record and no more, and
+    // Jimmy's joins through it. All the rest it has from Kim's.
+    osp_proto::clock::advance(Duration::from_secs(48 * 60 * 60));
+    let dora = start(run.path(), &net, "Dora", &stored).await;
+    let jimmy = start(run.path(), &net, "Jimmy", &stored).await;
+    let note = FixtureNote {
+        content: "The beans are up".into(),
+        media: vec![],
+    };
+    let note = CommunityBody::FixtureNote(note);
+    write(&kim, &sign(&witnesses[0], Some(community), note));
+    write(&dora, &founded);
+    dora.subscribe_community(&community, None).await.unwrap();
+    let contact = Some(media(&dora).await);
+    jimmy
+        .subscribe_community(&community, contact)
+        .await
+        .unwrap();
+    let kims = media(&kim).await;
+    jimmy.pull_community_from(&community, kims).await.unwrap();
+    jimmy.pull_communities().await.unwrap();
+    assert!(holds(&jimmy, &placement));
+    let rows = jimmy.community_work_rows(&community, &kim.identity());
+    assert_eq!(rows.unwrap().len(), 1, "Kim's day at Jimmy's node");
+
     // The day's end. The register as it was: what each node holds now.
     let mut held = Register::create(&run.path().join("held.jsonl")).unwrap();
-    for node in [&alice, &bob, &kim] {
+    for node in [&alice, &bob, &kim, &dora, &jimmy] {
         for id in node.community_live(&community).unwrap() {
             held.of(node, &id).unwrap();
         }
@@ -248,6 +301,8 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
         ("Alice", Role::Founder, alice),
         ("Bob", Role::Member, bob),
         ("Kim", Role::Member, kim),
+        ("Dora", Role::Member, dora),
+        ("Jimmy", Role::Member, jimmy),
     ] {
         let media = media(&node).await.to_string();
         nodes.push(NodeInfo {
@@ -260,6 +315,9 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
             joined_ms: start_ms,
         });
         let log = node.shutdown_taking_events().await.unwrap();
+        if name == "Jimmy" {
+            assert!(came_beside_one_that_waited(&log, &placement));
+        }
         let path = run
             .path()
             .join("nodes")
@@ -287,7 +345,8 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
             end_ms,
             copy: false,
             before: None,
-            vouchers_as_stored: false,
+            rule: Rule::Shown,
+            rule_before: None,
         })
         .unwrap();
         (recs, read.work, verified)
@@ -321,7 +380,7 @@ async fn a_day_that_rests_on_a_receipt_let_go_the_same_day_is_verified() {
     for v in [&before, &now] {
         assert!(v.wrong.is_empty(), "{:?}", v.wrong);
         assert!(v.disagreements.is_empty(), "{:?}", v.disagreements);
-        assert_eq!((v.tables_read, v.tables_unread, v.homes_absent), (3, 0, 0));
+        assert_eq!((v.tables_read, v.tables_unread, v.homes_absent), (5, 0, 0));
         assert!(v.unlogged.is_empty() && v.absent.is_empty(), "{v:?}");
     }
     assert_eq!(before.allowed_days, now.allowed_days);

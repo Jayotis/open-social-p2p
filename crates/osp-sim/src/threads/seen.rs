@@ -64,7 +64,8 @@ pub struct Rec {
     /// placement's sponsor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// The vouchers its basis names: a reply's, a receipt's.
+    /// The vouchers its basis names: a reply's, a receipt's, a voucher's,
+    /// and since 2026-12-31 a sponsorship's and a Writer recognition's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vouchers: Vec<String>,
     /// Its basis is founding standing.
@@ -228,6 +229,11 @@ impl Register {
                 CommunityBody::Sponsorship(s) => {
                     rec.names = Some(s.post.to_string());
                     rec.subject = Some(s.author.to_string());
+                    basis(&mut rec, &s.member_basis);
+                }
+                CommunityBody::WriterRecognition(r) => {
+                    rec.subject = Some(r.subject.to_string());
+                    basis(&mut rec, &r.member_basis);
                 }
                 _ => {}
             }
@@ -849,4 +855,82 @@ pub fn rows(node: &Node, table: &str) -> u64 {
         .ok()
         .and_then(|rows| rows.into_iter().find(|(name, _)| name == table))
         .map_or(0, |(_, n)| n)
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::{
+        PublicKey, SecretKey,
+        community::CommunityRecord,
+        sponsorship::{Sponsorship, WriterBasis},
+        writer::{ModeratorBasis, WriterRecognition},
+    };
+
+    use super::*;
+
+    /// The register has the basis that a sponsorship or a recognition names
+    /// for its signer. The judge reads that from here, and never from what a
+    /// node made of it.
+    #[test]
+    fn a_record_is_entered_with_the_basis_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.jsonl");
+        let mut register = Register::create(&path).unwrap();
+        let key = |n: u8| SecretKey::from_bytes(&[n; 32]);
+        let (kim, ned) = (key(3), key(4));
+        let id = |name: &str| ObjectId::of(name.as_bytes());
+        let mut enter = |by: &SecretKey, body: CommunityBody| -> Rec {
+            let record = CommunityRecord {
+                actor: by.public(),
+                published: "2026-12-30T12:00:00.000Z".into(),
+                community: Some(CommunityId::of_founding(id("the founding record"))),
+                body,
+            };
+            let obj = SignedObject::sign(by, &Payload::Community(record)).unwrap();
+            register.enter(&obj.id(), &obj).unwrap();
+            register.get(&obj.id()).unwrap().clone()
+        };
+        let theirs = vec![id("alice's for kim"), id("bob's for kim")];
+        let vouched = || IssuerBasis::Vouchers {
+            vouchers: theirs.clone(),
+        };
+        let says = |ids: &[ObjectId]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let who = |key: PublicKey| Some(key.to_string());
+
+        let sponsorship = enter(
+            &kim,
+            CommunityBody::Sponsorship(Sponsorship {
+                post: id("a post"),
+                author: ned.public(),
+                writer_basis: WriterBasis::Founding,
+                member_basis: vouched(),
+            }),
+        );
+        assert_eq!(sponsorship.vouchers, says(&theirs));
+        assert!(!sponsorship.founding);
+        assert_eq!(sponsorship.names, Some(id("a post").to_string()));
+        assert_eq!(sponsorship.subject, who(ned.public()));
+        let mut recognized = |member_basis| {
+            let moderator_basis = ModeratorBasis::Founding;
+            let subject = ned.public();
+            enter(
+                &kim,
+                CommunityBody::WriterRecognition(WriterRecognition {
+                    subject,
+                    moderator_basis,
+                    member_basis,
+                }),
+            )
+        };
+        let recognition = recognized(vouched());
+        assert_eq!(recognition.vouchers, says(&theirs));
+        assert_eq!(recognition.subject, who(ned.public()));
+        let by_founding = recognized(IssuerBasis::Founding);
+        assert!(by_founding.founding && by_founding.vouchers.is_empty());
+
+        // And its file says the same.
+        register.flush().unwrap();
+        let read = crate::standing::read_lines::<Rec>(&path).unwrap();
+        assert_eq!(read, [sponsorship, recognition, by_founding]);
+    }
 }

@@ -182,10 +182,13 @@ async fn a_small_part_1_keeps_complete_logs() {
     assert_eq!(meta["displaced_marks"], "two", "a run writes its criteria");
     // And the rule its nodes credit a voucher by. One that doesn't is from
     // before that rule, and its report says so.
-    assert_eq!(meta["vouchers_once_valid"], true);
+    let now = ["vouchers_once_valid", "records_once_valid"];
+    assert!(now.iter().all(|rule| meta[*rule] == true), "{meta}");
     let before = "nodes credited a voucher when it was stored";
     assert!(!report.contains(before));
-    meta["vouchers_once_valid"] = false.into();
+    for rule in now {
+        meta[rule] = false.into();
+    }
     meta["displaced_marks"] = "one".into();
     std::fs::write(&path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
     let one = part1::table(dir.path()).unwrap();

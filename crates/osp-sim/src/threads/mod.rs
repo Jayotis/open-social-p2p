@@ -56,9 +56,12 @@ pub mod marks;
 pub mod seen;
 pub mod world;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::standing::judge::Rule;
 
 pub use crate::hosting::{DAY_MS, HOUR_MS, MINUTE_MS, ROUND_MS};
 
@@ -589,7 +592,9 @@ pub enum Did {
 /// - 2: its nodes credit a voucher once a walk has found it valid, and what
 ///   came with one once that's decided (ADR 0048, 5.1b). Before, a voucher
 ///   was credited when it was stored.
-pub const FILES: u32 = 2;
+/// - 3: they credit any record once a recognized member's standing is found
+///   behind it (5.1b, amended 2026-12-31), and log what they find.
+pub const FILES: u32 = 3;
 
 /// A run, as `meta.json` holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -614,6 +619,29 @@ pub struct Meta {
     pub wall_secs: u64,
 }
 
+impl Meta {
+    /// The rule its nodes credited records by.
+    pub fn rule(&self) -> Rule {
+        match self.files {
+            0 | 1 => Rule::Stored,
+            2 => Rule::Vouchers,
+            _ => Rule::Shown,
+        }
+    }
+
+    /// The rule that the nodes of the run at `dir` did, if it's there and
+    /// says so.
+    pub fn rule_at(dir: &Path) -> Result<Option<Rule>> {
+        let path = dir.join("meta.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        let meta: Meta = serde_json::from_slice(&std::fs::read(&path)?)
+            .with_context(|| path.display().to_string())?;
+        Ok(Some(meta.rule()))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyOf {
     pub from_day: i64,
@@ -624,6 +652,31 @@ pub struct CopyOf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run says by its files which rule its nodes credited records by. One
+    /// that says nothing is from before there was a choice.
+    #[test]
+    fn a_run_is_judged_by_the_rule_its_files_say() {
+        let meta = |files: Option<u32>| -> Meta {
+            let settings = Settings::world_a(PathBuf::from("unused"), 1);
+            let mut meta = serde_json::json!({
+                "settings": settings, "t0_ms": 0, "commit": null, "wall_secs": 0,
+            });
+            if let Some(files) = files {
+                meta["files"] = files.into();
+            }
+            serde_json::from_value(meta).unwrap()
+        };
+        let rules = [None, Some(1), Some(2), Some(3), Some(FILES)].map(|files| meta(files).rule());
+        let (stored, shown) = (Rule::Stored, Rule::Shown);
+        assert_eq!(rules, [stored, stored, Rule::Vouchers, shown, shown]);
+        // Of the world that a copy was made from, by its files.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Meta::rule_at(dir.path()).unwrap(), None);
+        let says = serde_json::to_vec(&meta(Some(2))).unwrap();
+        std::fs::write(dir.path().join("meta.json"), says).unwrap();
+        assert_eq!(Meta::rule_at(dir.path()).unwrap(), Some(Rule::Vouchers));
+    }
 
     /// Two days of world A as planned have 16 subscribers a community:
     /// the others join from day 4 on. The size trial has all 25 from

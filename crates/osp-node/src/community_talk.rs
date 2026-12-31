@@ -45,6 +45,7 @@ use crate::{
     community::{Pull, Pulled, Received, Sent, Unsettled, as_listed, under},
     community_room_again::FullOf,
     db::{
+        community_behind,
         community_line::{Above, LineCame, LineFor, StandsOn},
         now_ms,
     },
@@ -952,7 +953,8 @@ impl Pull<'_> {
         let Some(held) = left.hand.replies.remove(id) else {
             return Ok(());
         };
-        let received = self.core.db.look_for(&held.sent.answer, *id, false, || {
+        let known = community_behind::known(&held.sent.obj);
+        let received = self.core.db.look_for(&held.sent.answer, *id, known, || {
             self.core.receive_community_unlogged(
                 &held.sent.obj,
                 held.sent.beside.as_ref(),

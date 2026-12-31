@@ -850,39 +850,6 @@ impl Db {
     pub(crate) fn community_text_beside(&self, id: &ObjectId) -> Result<Option<ReplyText>> {
         text(&self.conn(), id)
     }
-
-    /// Whether carrying the stored record `id` to a node that lacked it is
-    /// work (ADR 0049, 6.0i; change 12). Carrying a record that no
-    /// recognized member's standing is behind never is: a reply whose own
-    /// basis didn't show a member, the delete of one, a declaration
-    /// held as a reply's evidence, or a carried delete of a placement,
-    /// which a key made for it signed (6.0g). Free identities can make
-    /// any number of those, and a need made for nothing isn't a need the
-    /// community has.
-    /// Read from the reply's own basis, as this node judged it, never
-    /// from the part of the room it's counted in.
-    pub(crate) fn community_work_to_carry(&self, id: &ObjectId) -> Result<bool> {
-        let work: Option<bool> = self
-            .conn()
-            .prepare_cached(
-                "SELECT CASE
-                     WHEN r.kind = 'reply' THEN COALESCE(
-                         (SELECT q.standing = 'member' FROM community_replies q
-                          WHERE q.id = r.id), 0)
-                     WHEN r.kind = 'delete' AND r.scope IS 'discussion' THEN COALESCE(
-                         (SELECT q.standing = 'member' FROM community_replies q
-                          WHERE q.id = r.target), 1)
-                     WHEN r.kind = 'participation' THEN 0
-                     WHEN r.kind = 'delete' AND r.with_target THEN COALESCE(
-                         (SELECT t.actor = r.actor FROM community_records t
-                          WHERE t.id = r.target), 1)
-                     ELSE 1 END
-                 FROM community_records r WHERE r.id = ?1",
-            )?
-            .query_row(params![id.to_string()], |r| r.get(0))
-            .optional()?;
-        Ok(work.unwrap_or(true))
-    }
 }
 
 #[cfg(test)]
@@ -899,6 +866,7 @@ pub(in crate::db) mod tests {
     use super::*;
     use crate::community::Received;
     use crate::community_answers::{Carried, GetAnswer};
+    use crate::db::community_behind::Known;
     use crate::db::community_placements::tests::{
         HOUR, World, at, essential_bytes, held, node, place, post, receipt, refused, served, take,
         take_placed, waiting, world, writer,
@@ -1160,11 +1128,11 @@ pub(in crate::db) mod tests {
             let id = reply.0.id();
             let both_hear = || {
                 let came = hear_with(&db, reply, &ned_s, now)?;
-                let owners = db.look_for(&owners, id, false, || hear(&db, reply, now))?;
+                let owners = db.look_for(&owners, id, Known::Already, || hear(&db, reply, now))?;
                 assert_eq!(owners, Received::Had);
                 Ok(came)
             };
-            let came = db.look_for(&rounds, id, false, both_hear).unwrap();
+            let came = db.look_for(&rounds, id, Known::Already, both_hear).unwrap();
             assert!(matches!(came, Received::Waiting { .. }), "{came:?}");
             for answer in [rounds, owners] {
                 let carried = Carried {
@@ -1172,7 +1140,7 @@ pub(in crate::db) mod tests {
                     author: key(1).public(),
                     at_ms: now,
                 };
-                db.answers().carried(&answer, &first.0.id(), carried);
+                db.answers().carried(&answer, &first.0.id(), carried, true);
             }
 
             let round_ends = || {

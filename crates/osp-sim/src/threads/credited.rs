@@ -7,7 +7,8 @@
 //! credited: the node's own account of what it decided. This follows
 //! each credited day to its evidence instead, with stage 5.6's judge of
 //! crediting (`standing::judge`), which never asks a node whether work
-//! qualifies:
+//! qualifies. What a node logs that it found of a record is one of the facts,
+//! and no day is verified by that alone:
 //!
 //! - **The facts** are the receiver's, as there: what it asked for of
 //!   which endpoint, what came and what became of it, and the signed
@@ -84,7 +85,7 @@ use rusqlite::{Connection, OpenFlags};
 use super::{Did, NodeInfo, Role, seen::Rec};
 use crate::standing::{
     self,
-    judge::{self, Cause, Judged, Reason},
+    judge::{self, Cause, Judged, Reason, Rule},
     read_events,
 };
 
@@ -107,9 +108,10 @@ pub struct Described<'a> {
     /// hasn't a node's log: that node is judged from the copy's log
     /// alone.
     pub before: Option<&'a Path>,
-    /// The run's nodes credited a voucher when it was stored
-    /// ([`judge::World::with_vouchers_as_stored`]).
-    pub vouchers_as_stored: bool,
+    /// The rule the run's nodes credited records by.
+    pub rule: Rule,
+    /// For a copy: the rule the nodes of the world it copies did.
+    pub rule_before: Option<Rule>,
 }
 
 /// A day credited that the judge doesn't allow.
@@ -315,20 +317,24 @@ fn basis_of(r: &Rec) -> Option<IssuerBasis> {
 ///   voucher the register never saw among those it names, and not enough
 ///   without it, the register can't say.
 /// - **A declaration of participation** is never work.
-/// - **A delete** is as the reply it deletes. A carried delete signed by
-///   another key than its object's is never work. Of anything else it
-///   is work when what it deletes is; one whose object the register
-///   doesn't know can't be established.
+/// - **A delete** is never work where the reply it deletes isn't, nor is a
+///   carried delete signed by another key than its object's. Any other is
+///   work when what it deletes is and its signer is a recognized member at
+///   its date; one whose object the register doesn't know can't be
+///   established.
 /// - **A voucher** is work when its walk finds it valid and its period
-///   admits it; **a receipt** when its basis shows its signer a member.
+///   admits it; **a receipt, a sponsorship or a Writer recognition** when
+///   its basis shows its signer a member. A register from before 2026-12-31
+///   doesn't have the last two's bases: they're read by their signer.
 /// - **A placement** is work when its signer, or the sponsor it names,
-///   is a recognized member at its date, and **any other record** when
-///   its signer is. **A founding record** is work when the harness
-///   founded its community.
+///   is a recognized member at its date. **Any other record** is when its
+///   signer is: a nomination, leaving or coming back, what takes a record
+///   back or answers it, a closure, a reopening and, in tests alone, a note.
+///   **A founding record** is work when the harness founded its community.
 /// - **A file** is work when the harness had it written.
 ///
-/// Everything else is unestablished: no rule calls a day that rests on
-/// it wrong, and it verifies none.
+/// Everything else is unestablished, a kind that isn't named here too: no
+/// rule calls a day that rests on it wrong, and it verifies none.
 pub fn read_register(
     recs: &[Rec],
     founding: &HashMap<String, Vec<String>>,
@@ -400,15 +406,15 @@ pub fn read_register(
             v,
         ))
     };
+    let established = |yes: bool| {
+        if yes {
+            Behind::Member
+        } else {
+            Behind::Unestablished
+        }
+    };
     // Everything but the deletes, which are as what they delete.
     let behind = |r: &Rec| -> Behind {
-        let established = |yes: bool| {
-            if yes {
-                Behind::Member
-            } else {
-                Behind::Unestablished
-            }
-        };
         match r.kind.as_str() {
             "reply" if r.no_basis => Behind::NoMember,
             "reply" => match shows(r) {
@@ -416,7 +422,7 @@ pub fn read_register(
                 Some(BasisShows::Vouched | BasisShows::Nothing(_)) => Behind::NoMember,
                 Some(BasisShows::Unknown { .. }) | None => Behind::Unestablished,
             },
-            "participation" => Behind::NoMember,
+            "participation" | "withdrawal" => Behind::NoMember,
             "membership_voucher" => established(
                 by_community
                     .get(r.community.as_str())
@@ -426,6 +432,9 @@ pub fn read_register(
                     }),
             ),
             "receipt" => established(shows(r) == Some(BasisShows::Member)),
+            "sponsorship" | "writer_recognition" if r.founding || !r.vouchers.is_empty() => {
+                established(shows(r) == Some(BasisShows::Member))
+            }
             "placement" => established(
                 member(r, &r.author) || r.subject.as_ref().is_some_and(|s| member(r, s)),
             ),
@@ -435,7 +444,20 @@ pub fn read_register(
             "fixture_founding" if r.id == r.community && founding.contains_key(&r.community) => {
                 Behind::Member
             }
-            _ => established(member(r, &r.author)),
+            "nomination"
+            | "membership_withdrawal"
+            | "membership_reactivation"
+            | "thread_closure"
+            | "thread_reopening"
+            | "sponsorship"
+            | "sponsorship_withdrawal"
+            | "placement_withdrawal"
+            | "writer_recognition"
+            | "writer_acceptance"
+            | "writer_resignation"
+            | "fixture_note"
+            | "fixture_remark" => established(member(r, &r.author)),
+            _ => Behind::Unestablished,
         }
     };
     let mut read = Read {
@@ -446,9 +468,11 @@ pub fn read_register(
     for r in recs {
         let behind = match r.kind.as_str() {
             "delete" => match r.names.as_deref().and_then(|id| by_id.get(id)) {
-                Some(of) if of.kind == "reply" => behind(of),
+                Some(of) if of.kind == "reply" && behind(of) != Behind::Member => behind(of),
                 Some(of) if r.carried && of.author != r.author => Behind::NoMember,
-                Some(of) if of.kind != "delete" && behind(of) == Behind::Member => Behind::Member,
+                Some(of) if of.kind != "delete" && behind(of) == Behind::Member => {
+                    established(member(r, &r.author))
+                }
                 _ => Behind::Unestablished,
             },
             _ => behind(r),
@@ -656,18 +680,26 @@ pub fn verify(w: &Described) -> Result<Verified> {
         .filter(|r| r.kind == "delete")
         .filter_map(|r| Some((r.id.clone(), r.names.clone()?)))
         .collect();
+    // What a receiver says of one of these rests on the walks of the
+    // vouchers it names.
+    let vouched: HashMap<String, Vec<String>> = w
+        .recs
+        .iter()
+        .filter(|r| matches!(&*r.kind, "receipt" | "sponsorship" | "writer_recognition"))
+        .filter(|r| !r.vouchers.is_empty())
+        .map(|r| (r.id.clone(), r.vouchers.clone()))
+        .collect();
     let first_day = day_of(w.start_ms);
     let known: HashSet<&str> = w.recs.iter().map(|r| r.id.as_str()).collect();
     let described = || {
-        let world = judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
+        judge::World::described(&nodes, authors_of(w), online(w), w.end_ms)
+            .with_rule(w.rule)
+            .with_rule_before(w.rule_before.unwrap_or(w.rule))
+            .with_named(vouched.clone())
             .without_work(w.read.not_work.clone())
             .with_established(w.read.work.clone())
             .with_beside(beside.clone())
-            .with_tables();
-        match w.vouchers_as_stored {
-            true => world.with_vouchers_as_stored(),
-            false => world,
-        }
+            .with_tables()
     };
     // A node of a copy whose log begins with the copy: its table held
     // rows before its log did.
@@ -699,6 +731,7 @@ pub fn verify(w: &Described) -> Result<Verified> {
             from_copy.insert(x);
             out.from_the_start = false;
         }
+        let its_worlds = before.as_ref().map_or(0, Vec::len);
         let log: Vec<Logged> = before.into_iter().flatten().chain(own).collect();
         out.credits += log
             .iter()
@@ -711,7 +744,8 @@ pub fn verify(w: &Described) -> Result<Verified> {
             })
             .count() as u64;
         let first = j.items.len();
-        judge::judge_node(if covered { &whole } else { &late }, x, &log, &mut j);
+        let world = if covered { &whole } else { &late };
+        judge::judge_node(world, x, &log, its_worlds, &mut j);
         for it in j.items[first..].iter().filter(|it| it.at_ms >= w.start_ms) {
             if it.established {
                 out.served_established += 1;
@@ -1087,6 +1121,11 @@ mod tests {
                 false,
             ),
             deletes(
+                rec("alice's late delete", "delete", &alice, alice_until),
+                "alice's",
+                false,
+            ),
+            deletes(
                 rec("a delete of the unknown", "delete", &alice, T0 + 3 * day),
                 "never seen",
                 false,
@@ -1118,6 +1157,72 @@ mod tests {
                 &mallory,
                 T0 + 2 * day,
             ),
+            // What names a basis for its signer goes by that. A register
+            // from before 2026-12-31 hasn't the basis: by its signer then.
+            naming(
+                rec("kim's sponsorship", "sponsorship", &kim, T0 + 2 * day),
+                &["v alice kim", "v bob kim"],
+            ),
+            naming(
+                rec(
+                    "alice's, by another's basis",
+                    "sponsorship",
+                    &alice,
+                    T0 + 2 * day,
+                ),
+                &["v alice kim", "v bob kim"],
+            ),
+            naming(
+                rec("kim takes ned", "writer_recognition", &kim, T0 + 2 * day),
+                &["v alice kim", "v bob kim"],
+            ),
+            rec(
+                "alice's, no basis kept",
+                "writer_recognition",
+                &alice,
+                T0 + 2 * day,
+            ),
+            rec(
+                "mallory's, no basis kept",
+                "sponsorship",
+                &mallory,
+                T0 + 2 * day,
+            ),
+            // By their signer, whatever they answer or take back: Ned is no
+            // member yet. And a kind that nobody has thought of here.
+            rec("ned accepts", "writer_acceptance", &ned, T0 + 2 * day),
+            rec("kim resigns", "writer_resignation", &kim, T0 + 2 * day),
+            rec(
+                "alice takes it back",
+                "sponsorship_withdrawal",
+                &alice,
+                T0 + 2 * day,
+            ),
+            deletes(
+                rec(
+                    "ned takes it back",
+                    "placement_withdrawal",
+                    &ned,
+                    T0 + 2 * day,
+                ),
+                "sponsored by alice",
+                false,
+            ),
+            rec("alice nominates", "nomination", &alice, T0 + 2 * day),
+            rec("ned nominates", "nomination", &ned, T0 + 2 * day),
+            rec(
+                "alice leaves",
+                "membership_withdrawal",
+                &alice,
+                T0 + 2 * day,
+            ),
+            rec(
+                "mallory leaves",
+                "membership_withdrawal",
+                &mallory,
+                T0 + 2 * day,
+            ),
+            rec("alice's new thing", "something_new", &alice, T0 + 2 * day),
             rec("the flood's reaction", "reply", &mallory, T0 + 2 * day),
         ];
         let members = HashMap::from([(community(), vec![alice.clone(), bob.clone()])]);
@@ -1149,6 +1254,7 @@ mod tests {
                 "mallory's voucher beside alice's",
                 "a reaction's delete",
                 "alice's delete",
+                "alice's late delete",
                 "a delete of the unknown",
                 "a declaration",
                 "alice's placement",
@@ -1160,6 +1266,20 @@ mod tests {
                 "mallory's receipt",
                 "alice's closure",
                 "mallory's closure",
+                "kim's sponsorship",
+                "alice's, by another's basis",
+                "kim takes ned",
+                "alice's, no basis kept",
+                "mallory's, no basis kept",
+                "ned accepts",
+                "kim resigns",
+                "alice takes it back",
+                "ned takes it back",
+                "alice nominates",
+                "ned nominates",
+                "alice leaves",
+                "mallory leaves",
+                "alice's new thing",
                 "the flood's reaction",
                 "the flood's, never seen",
             ]
@@ -1172,12 +1292,19 @@ mod tests {
         assert_eq!(
             named(&read.work),
             [
+                "alice leaves",
+                "alice nominates",
+                "alice takes it back",
                 "alice's",
                 "alice's closure",
                 "alice's delete",
                 "alice's placement",
                 "alice's receipt",
+                "alice's, no basis kept",
                 "carried, her own",
+                "kim resigns",
+                "kim takes ned",
+                "kim's sponsorship",
                 "sponsored by alice",
                 "through kim's standing",
                 "two issuers",
@@ -1208,11 +1335,13 @@ mod tests {
             ]
         );
         // Neither: what the register can't say.
-        //   a delete of the unknown, mallory's closure, mallory's
+        //   a delete of the unknown, alice's late one, mallory's closure, her
         //   placement, mallory's receipt, one issuer and a voucher
-        //   unseen, v kim kim, v mallory ned
-        assert_eq!(read.unestablished, 7);
-        assert_eq!(read.work.len() + read.not_work.len() + 7, recs.len() + 2);
+        //   unseen, v kim kim, v mallory ned, alice's by another's basis,
+        //   mallory's with no basis kept, ned accepts, takes it back and
+        //   nominates, mallory leaves, alice's new thing
+        assert_eq!(read.unestablished, 15);
+        assert_eq!(read.work.len() + read.not_work.len() + 15, recs.len() + 2);
     }
 
     /// A copy's node is judged from its world's first line: the world's
@@ -1437,21 +1566,33 @@ mod tests {
     }
 
     fn verified(dir: &Path, copy: bool, before: Option<&Path>) -> Verified {
+        verified_with(&run_recs(), dir, copy, before, None)
+    }
+
+    /// The same with the register's records, and what the nodes of a copy's
+    /// world credited by.
+    fn verified_with(
+        recs: &[Rec],
+        dir: &Path,
+        copy: bool,
+        before: Option<&Path>,
+        rule_before: Option<Rule>,
+    ) -> Verified {
         let nodes = run_nodes();
-        let recs = run_recs();
         let members = HashMap::from([(community(), vec![key(1)])]);
-        let read = read_register(&recs, &members, std::iter::empty(), std::iter::empty());
+        let read = read_register(recs, &members, std::iter::empty(), std::iter::empty());
         verify(&Described {
             dir,
             nodes: &nodes,
             did: &[],
-            recs: &recs,
+            recs,
             read: &read,
             start_ms: START,
             end_ms: START + 2 * DAY_MS,
             copy,
             before,
-            vouchers_as_stored: false,
+            rule: Rule::Shown,
+            rule_before,
         })
         .unwrap()
     }
@@ -1599,6 +1740,134 @@ mod tests {
         let v = verified(dir.path(), false, None);
         assert_eq!(days(&v), (0, 1, 0, 0));
         assert_eq!(v.wrong[0].cause, Cause::WrongIdentity);
+    }
+
+    /// The same day with a record of `kind`, and `lines` after it came.
+    fn a_day_with(what: &str, kind: &str, lines: Vec<StandingEvent>) -> Vec<StandingEvent> {
+        let mut e = a_day(what, 2);
+        if let StandingEvent::Came { kind: of, .. } = &mut e[2] {
+            *of = Some(kind.into());
+        }
+        e.splice(3..3, lines);
+        e
+    }
+
+    /// Kim's node finds that of the record `what`.
+    fn behind(what: &str, found: &'static str) -> StandingEvent {
+        StandingEvent::Behind {
+            community: community().parse().unwrap(),
+            id: id(what).parse().unwrap(),
+            found: found.into(),
+            why: None,
+            at_ms: START + 1_500,
+        }
+    }
+
+    /// What a receiver says that it found of a record is checked against
+    /// what the register has of it. Zoe's receipt names Alice's voucher and
+    /// Nora's, who is no founding member. Said to be valid with neither
+    /// walked, the day is wrongly credited. With both walked and said to be
+    /// valid, the day rests on the node's word alone, and that verifies
+    /// none. Nor does it for a record that names no voucher.
+    #[test]
+    fn no_day_is_verified_by_the_receivers_word_alone() {
+        let (alice, nora, zoe) = (key(1), key(8), key(9));
+        let theirs = ["alice for zoe", "nora for zoe"];
+        let mut recs = run_recs();
+        recs.extend(theirs.map(|name| {
+            let issuer = if name.starts_with("alice") {
+                &alice
+            } else {
+                &nora
+            };
+            founding(voucher(name, issuer, &zoe, START))
+        }));
+        for kind in ["receipt", "sponsorship", "writer_recognition"] {
+            recs.push(naming(rec(kind, kind, &zoe, START + 1), &theirs));
+        }
+        for kind in ["nomination", "placement", "thread_closure"] {
+            recs.push(rec(kind, kind, &zoe, START + 1));
+        }
+        recs.push(founding(rec("alice's receipt", "receipt", &alice, START)));
+        let walked = StandingEvent::Walked {
+            community: community().parse().unwrap(),
+            verdicts: theirs
+                .map(|name| (id(name).parse().unwrap(), "valid".into(), None))
+                .to_vec(),
+            more: false,
+            took_ms: 0,
+            at_ms: START + 1_200,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let days = |what: &str, kind: &str, lines: Vec<StandingEvent>| {
+            write_log(dir.path(), "kim", a_day_with(what, kind, lines));
+            let v = verified_with(&recs, dir.path(), false, None, None);
+            let causes: Vec<Cause> = v.wrong.iter().map(|w| w.cause).collect();
+            (v.verified_days, causes, v.unverified_days)
+        };
+        for kind in ["receipt", "sponsorship", "writer_recognition"] {
+            let said = days(kind, kind, vec![behind(kind, "valid")]);
+            assert_eq!(said, (0, vec![Cause::NotFoundValid], 0), "{kind}");
+            let borne_out = vec![walked.clone(), behind(kind, "valid")];
+            assert_eq!(days(kind, kind, borne_out), (0, vec![], 1), "{kind}");
+        }
+        for kind in ["nomination", "placement", "thread_closure", "something_new"] {
+            let said = days(kind, kind, vec![behind(kind, "valid")]);
+            assert_eq!(said, (0, vec![], 1), "{kind}");
+        }
+        // Alice's own names founding standing, which the register has.
+        let hers = "alice's receipt";
+        let said = days(hers, "receipt", vec![behind(hers, "valid")]);
+        assert_eq!(said, (1, vec![], 0));
+        // Said to be nobody's, and not credited: not missed, and counted.
+        let mut e = a_day_with(hers, "receipt", vec![behind(hers, "nobody")]);
+        e.retain(|e| !matches!(e, StandingEvent::Credited { .. }));
+        write_log(dir.path(), "kim", e);
+        let v = verified_with(&recs, dir.path(), false, None, None);
+        assert_eq!((v.unshown, v.refusals, v.missed.len()), (1, 0, 0));
+    }
+
+    /// A copy made now of a world made before. That world's node credited a
+    /// receipt as it was stored and wrote no line about it, so what came in
+    /// its lines is judged by its rule. What came since goes by the copy's.
+    #[test]
+    fn a_copy_of_an_older_world_is_judged_by_both_rules() {
+        let world = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let mut recs = run_recs();
+        recs.push(founding(rec("alice's receipt", "receipt", &key(1), START)));
+        let came = a_day_with("alice's receipt", "receipt", vec![]);
+        let (served, named) = (came[1..3].to_vec(), came[3..5].to_vec());
+        let started = |at_ms| StandingEvent::Started { at_ms };
+        let stopped = |at_ms| StandingEvent::Stopped { at_ms };
+        let paid = credit(2, START + 10_000);
+        // It came to the world's node on the copy's first day, before that
+        // world was kept, and to the copy's node otherwise.
+        for in_the_world in [true, false] {
+            let its = |here: bool| here.then(|| served.clone()).into_iter().flatten();
+            let mut before = vec![started(START - DAY_MS)];
+            before.extend(its(in_the_world));
+            before.extend([stopped(START + 5_000), started(START + 6_000)]);
+            write_log(world.path(), "kim", before);
+            let mut own = vec![started(START + 6_000)];
+            own.extend(its(!in_the_world));
+            own.extend(named.clone());
+            own.extend([paid.clone(), stopped(START + DAY_MS)]);
+            write_log(copy.path(), "kim", own);
+            for (rule, right) in [
+                (Some(Rule::Stored), in_the_world),
+                (Some(Rule::Vouchers), in_the_world),
+                (Some(Rule::Shown), false),
+                (None, false),
+            ] {
+                let v = verified_with(&recs, copy.path(), true, Some(world.path()), rule);
+                let what = format!("in the world: {in_the_world}, {rule:?}");
+                assert_eq!(v.verified_days, u64::from(right), "{what}");
+                let causes: Vec<Cause> = v.wrong.iter().map(|w| w.cause).collect();
+                let early = (!right).then_some(Cause::NotFoundValid);
+                assert_eq!(causes, Vec::from_iter(early), "{what}");
+            }
+        }
     }
 
     /// Every node's tables are compared with its log, both ways, and a
