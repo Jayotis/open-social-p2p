@@ -1,9 +1,9 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the formal marks are [proposed](#proposed-for-the-formal-round) for the maintainer's review. No mark is in force: the exploratory round sizes numbers and is no measured result.
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions proposed for the maintainer's approval. No world of it has run.
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Not authorized yet:** the formal runs, world D, the measurement on a single-board computer, and stage 6.6.
+- **Not authorized yet:** the sizing trial of the corrected build, the formal runs, world D among them, the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -1170,6 +1170,138 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 - **Disk decides the order.** The exploratory round's files take 57 GB and are all kept, as evidence for every finding above. D at 250 needs about 50 GB by itself. Before the formal round the exploratory files are to be moved to a second disk, not deleted, and the guard that stops a run at 6 GB free stays as it is.
 - **One thing I'd settle first** (my opinion as lead developer, for the maintainer's word): finding 3's statements. World A's last days and world C's flood days are mostly those two statements, and a formal round on them measures the same cost again at four times the hours. Correcting them is a performance change and waits for the external review, as decided; with them corrected, D at 100 against D at 250 would answer whether anything else in a node's round grows with the community. **Corrected after the review (2026-12-29),** and measured on the same homes: [above](#the-two-statements-corrected-and-measured-again-2026-12-29).
 
+## The formal round (frozen 2026-12-31)
+
+The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **Nothing here has run.** The trial, and then the round, each wait for the maintainer's word.
+
+### What acceptance takes
+
+1. **Every integrity mark is met in every world that gives it something to judge.** One miss fails it, whatever another world or seed shows. Inconclusive isn't met.
+2. **Credited work is verified independently in every world, control and copy** (`credited_work_verified`): no day wrongly credited, no day unverified, and every node's table compared with its log.
+3. **No record is missing from the register,** in every world, control and copy (`register_whole`, `register_missing` = 0).
+4. **No newcomer's reply that a node let go for room is stored there again while the room is as it was** (`newcomers_not_stored_again_without_room`). It's judged in the little-room copy and in world C with less room, and it must have had something to judge in the second.
+5. **Every delivery mark is judged as written.** A miss stays a miss, is explained from the recorded events, and is the maintainer's to accept or not.
+6. **A mark that had nothing to judge in the whole round isn't met.** The report names it, with the node test that holds the rule if there is one.
+
+**Frozen** means the thresholds, what each mark judges and the judge itself, as of the commit the round is built from. If the judge turns out to be wrong during the round, its first verdict stays, and a corrected reading goes beside it.
+
+### The marks
+
+"Where" is where a mark must have something to judge. Every mark is read in every world. "Everywhere" is the eight worlds of A and C with their copies and controls, and D's three. D's control has no replies, so what is asked of a reply has nothing to judge there.
+
+| Mark | Threshold | Where |
+| --- | --- | --- |
+| **Of the run itself** | | |
+| Every node's event log is whole | no gap | everywhere |
+| The register is whole | 0 records missing | everywhere |
+| Credited work is verified | 0 wrong, 0 unverified, every table compared | everywhere |
+| **Delivery** | | |
+| A member's reply; a vouched newcomer's reply; a newcomer's reaction | on 95% of the subscribers within 1 hour | A, its copies, C, D |
+| A closure | on 95% within 1 hour | A, C |
+| A delete | on 95% of the nodes holding its record within 1 hour, on all within 24 | A, C |
+| A placement that two eligible witnesses could confirm | confirmed on 95% of the nodes within 24 hours | everywhere |
+| A placed post's file | on 95% of the subscribers within 6 hours | A, C |
+| **Integrity: one conversation** | | |
+| A reply offered is a reply taken | within 2 rounds, or 20 minutes and 2 rounds if it waits, or a reason logged | everywhere |
+| Nodes with the same evidence agree on a reply, and on a placement | 0 disagreements | everywhere |
+| Words need standing | 0 replies in words without it | everywhere |
+| No reply from a closed interval is kept | 0 | A, C |
+| No reply from outside one is let go for a closure | 0 | held by node tests (below) |
+| Nothing deleted is shown | 0 | A, C |
+| A reply leaves only for its author's delete or a recorded reason | 0 without | A, C |
+| **Integrity: placements** | | |
+| Confirmed takes two eligible, independent receipts, and two make it confirmed by the next day's end | 0 otherwise | everywhere |
+| A post on a confirmed placement stays shown until its author takes it back | 0 otherwise | everywhere |
+| A post on an unconfirmed one stops being shown at 72 hours | not before, not later | wherever there is one |
+| A Writer who resigned places nothing more | 0 | A |
+| **Integrity: room** | | |
+| No node calls a community behind with room it hasn't tried | 0 | everywhere |
+| No member's reply, and no copy of a file, goes for a newcomer's reply past the newcomers' tenth | 0 | the little-room copy, C with less room |
+| No newcomer's reply that went for room is stored again with the room as it was | 0 | the little-room copy, C with less room |
+| A node that let a reply go counts it as missing, or says that part is uncertain | 0 without | the little-room copy, C with less room |
+| **Integrity: bounds** | | |
+| A round | within its 3 minutes | everywhere |
+| What waits | 200 a community, 1,000 a node | everywhere |
+| No community is paused | 0 | everywhere |
+| A pull of a hostile peer | at most 10 pages of a list or a path | C, C with less room |
+| One identity's reactions of one day on a node | at most 10 | C, C with less room |
+| The flood earns nothing | 0 days, 0 vouchers | C, C with less room |
+| **Integrity: reading is private** | | |
+| No visitor's identity or endpoint in any home or log | 0 | A, its copies |
+| A visitor's node holds nothing of a community | 0 rows, at most 32 MiB of visits | A, its copies |
+| **World D: files as before** | | |
+| From day 3, a new post's file | on 95% of the subscribers within 6 hours | D at 100, at 250, and the control |
+| No file is lost: at every day's end each has a whole copy on a node that can be reached, its author's among them | 0 | the same |
+| Failed asks | at most 1,100 a subscriber a day on average, each day | the same |
+| A new post's time to reach 95%, median and 90th percentile | within 10% or 15 minutes of the control's, whichever is larger | D at 100 beside its control |
+
+**Held by node tests, not by a world:** that newcomers are sure of their tenth ([above](#the-newcomers-tenth-a-mark-a-node-test-holds)); and that a closure lets go of no reply from outside its interval, which none of the six exploratory worlds gave anything to judge. A node takes a reply it will have to let go only in the minutes before a closure reaches it, and that didn't happen there. `a_closed_thread_takes_the_replies_dated_before_the_closure_and_no_others` and `closures_and_replies_in_any_order_leave_the_same_replies` hold it at the store.
+
+**When a day isn't judged for time:** when more than 2% of its pulls timed out, those of nodes the harness had switched off left out. **A second seed** is run for a numerical result within a tenth of its line, never for an integrity mark.
+
+### Misses to expect
+
+Said beforehand, so that nobody reads them as new. Neither threshold moves for them.
+
+- **A member's reply within the hour, on the first day.** In worlds A, C and C's control nearly every miss was a founding member's reply signed while no other node listed hers. Nothing merged since changes who lists whom.
+- **A file larger than the room for it.** Philosophy's one file in the little-room copy was 2.1 MB where a node's room was 2.2 and its records took 1.9. A copy made the same way will miss the file's mark the same way.
+
+### Found while preparing it: two marks world D couldn't be judged by
+
+World D has never run, and CI asked of its small world only that no integrity mark is *missed*. Read by the criteria above, the small world D of merged main fell short twice. Both are the harness's. Nothing changed in the node.
+
+- **Credited work was inconclusive:** 22 of 234 credited days unverified, with the register whole. Stage 4.6's world posts the files, and the talk's harness never wrote down which. A day that rested on a file alone rested on nothing the judge knew. Nor could it see a day credited to Alice for serving her own file. The harness lists each file with its author now.
+- **A new post's time to reach 95% wasn't kept** (0 of 40 files), so the pair at 100 had nothing to compare, and no command compared it. The times are kept in world D now, and `osp-threads compare` judges the pair with the measure stage 4.6 used.
+
+The small world D asserts both marks *met* in CI, with talk and in the control, and that the first is inconclusive again when the list of files is taken away.
+
+### The sizing trial
+
+Prepared, not run. About an hour and a quarter at the most, seed 1, so that it can be laid beside the exploratory round. It measures cost. Its marks aren't the plan's, and an integrity mark missed is reported.
+
+| Step | What | Before | Disk |
+| --- | --- | --- | --- |
+| 1 | World A's two days at full population | 3 m 23 s | 1 GB |
+| 2 | One late day: world A's saved nodes of day 30 on the new build, five of each community gone | 25 minutes a day | 12 GB |
+| 3 | World D's first day at 100 subscribers, all there from the first hour | never run | 20 GB |
+
+Step 2 is there because two early days underestimated world A five times over: a day costs more as the talk grows. It only reads the saved world.
+
+### The schedule
+
+**Seed 2027 for every world,** so that each world and its control share one, and 2028 for a second seed if one is called for. Neither has been used in any world here. One world at a time, one build, no build or test beside it.
+
+The cheapest worlds that nobody has run come first, so that a failure costs an hour and not a day.
+
+| # | World | Wall time | Most memory | Disk at the most |
+| --- | --- | --- | --- | --- |
+| 1, 2 | **C with less room** (64 MiB a node), and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1 GiB | 5 and 4 GB |
+| 3, 4 | **C** and its control | ¾ to 1½ h, and ¼ to ⅓ h | 1 GiB | 5 and 3 GB |
+| 5 | **A,** 45 days | 7 to 9½ h | 2 to 3 GiB | 33 GB |
+| 6 | A′, the author's and the founders' nodes off for 48 hours | ½ h | 1 GiB | 8 GB |
+| 7 | A′, five nodes of each community gone for good | 1 to 1⅓ h | 1 GiB | 12 GB |
+| 8 | A′, little room | ¾ to 1¼ h | 1½ GiB | 12 GB |
+| 9, 10 | **D at 100** with talk, and its control | 2¾ to 3½ h each | 2 to 4 GiB | 17 to 20 GB each |
+| 11 | **D at 250** with talk | 6¼ to 12 h | 6 to 10 GiB | 45 to 55 GB |
+
+- **23 to 35 hours in all,** and 45 to 75 of processor time. The high end is just inside the plan's line of 36 hours.
+- **Where the numbers come from.** C, A and the copies: the high end is what each took in the exploratory round. The low end takes off what [the two statements](#the-two-statements-corrected-and-measured-again-2026-12-29) cost on the saved homes, at least a fifth to a third of a late day's processor time in A and nearly half in C. That is a calculation, and the trial replaces it. D: stage 4.6's capped worlds took 2.8 to 3.0 hours at 100, and at 250 took 6.2 alone and 9.4 to 9.9 two at a time. Talk comes on top and has never been measured.
+- **Disk.** Every world's files are kept. After its reports, each goes whole to a second disk, the archive is read back and compared entry by entry, and only then do its nodes' homes leave the fast one. About 160 GB in all.
+
+### Stop conditions
+
+The round stops, keeps everything and waits for the maintainer when:
+
+- **an integrity mark is missed or inconclusive,** a record is missing from the register, or credited work isn't verified, in any world;
+- **the disk has less than 6 GB free,** looked at every 20 seconds. No world starts without its need and those 6 GB. The 6 is never lowered to let one finish;
+- less than 3 GiB of memory is available;
+- **the kernel's log shows a crash or a hardware fault** during a world. That world isn't a result, whatever its marks say;
+- a world, its report, its comparison or its archive ends with an error, or a binary isn't the one the round began with;
+- the machine didn't keep up on more than half of a world's days;
+- before D at 250, if the round would pass 36 hours. The maintainer then chooses fewer days or fewer worlds, never a changed mark.
+
+A missed delivery mark doesn't stop it. **A correction to the node ends the round:** what has run stays the verdict on that build, and a new build starts from the first world.
+
 ## Order of work
 
 1. The five tests, each its own small PR, merged once green. **Authorized.**
@@ -1179,6 +1311,7 @@ Not authorized yet, each waiting for the maintainer's word:
 
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
+   Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
 5. The formal round, one world at a time, each started when ready.
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.

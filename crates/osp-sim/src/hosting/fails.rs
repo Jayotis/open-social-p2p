@@ -53,7 +53,7 @@ use osp_node::community::CommunityDecision;
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
 
-use super::growth::{self, DayCost, File, Hour, Saved};
+use super::growth::{self, DayCost, File, Hour, REACH_FROM_DAY, Saved};
 use super::{HOUR_MS, ROUND_MS, quantile};
 use crate::month::rng::Rng;
 
@@ -765,6 +765,61 @@ fn other_authors(out: &mut String, runs: &BTreeMap<Case, Run>) {
     }
 }
 
+/// Minutes from each new post to 95% of the subscribers online that had
+/// joined before it (its author apart), sorted; never reached counts as
+/// infinite. The posts that growth's mark for new posts reads: from its
+/// first day judged to `LEFT_OUT_HOURS` before the run's end. A post that
+/// no subscriber had joined before is left out.
+fn new_posts_minutes(saved: &Saved) -> Vec<f64> {
+    let from = REACH_FROM_DAY * 24;
+    let to = saved.days * 24 - LEFT_OUT_HOURS;
+    let mut out: Vec<f64> = saved
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.posted_hour >= from && f.posted_hour < to)
+        .filter_map(|(i, _)| saved.post_life.get(&i))
+        .filter(|life| life.had_subscribers)
+        .map(|life| life.most_min.map_or(f64::INFINITY, f64::from))
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// Stage 6.5's world D at 100 beside its control, aim 7: talk doesn't
+/// slow new posts' files. The measure and the allowance are the ones part
+/// 8's cases are compared by.
+pub fn new_posts_beside(run: &Saved, control: &Saved) -> String {
+    let mut out = format!(
+        "New posts' files from day {REACH_FROM_DAY} to {LEFT_OUT_HOURS} hours before the end: minutes from the post to the first round's end at which 95% of the subscribers online that had joined before it hold it, its author apart. A file that never got there counts as slower than any.\n\n| | Files | Not reached | Median | 90th percentile |\n|---|---:|---:|---:|---:|\n"
+    );
+    let (with, without) = (new_posts_minutes(run), new_posts_minutes(control));
+    for (name, m) in [("The world", &with), ("The control", &without)] {
+        let _ = writeln!(
+            out,
+            "| {name} | {} | {} | {} | {} |",
+            m.len(),
+            m.iter().filter(|v| v.is_infinite()).count(),
+            minutes(quantile(m, 0.5)),
+            minutes(quantile(m, 0.9))
+        );
+    }
+    let at = |q: f64| against_base(quantile(&without, q), quantile(&with, q));
+    let _ = writeln!(
+        out,
+        "\nMedian and 90th percentile within 10% or 15 minutes of the control's, whichever is larger: **{}**.",
+        match overall(&[at(0.5), at(0.9)]) {
+            // Nothing of the world's own to read is no better than nothing
+            // of the control's.
+            _ if with.is_empty() => "inconclusive",
+            Verdict::Met => "met",
+            Verdict::Missed => "missed",
+            Verdict::Inconclusive => "inconclusive",
+        }
+    );
+    out
+}
+
 /// The subscribers online at every hour's end of `hours` (a node goes away
 /// and comes back at an hour's start, so online at an hour's end is online
 /// all of it), and those online at some but not all.
@@ -1075,6 +1130,7 @@ fn catalogue(out: &mut String, runs: &BTreeMap<Case, Run>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hosting::growth::PostLife;
 
     #[test]
     fn each_author_posts_four_distinct_hours_a_day() {
@@ -1140,6 +1196,68 @@ mod tests {
             Verdict::Inconclusive
         );
         assert_eq!(overall(&[Verdict::Met, Verdict::Met]), Verdict::Met);
+    }
+
+    /// World D's files beside its control's: the median and the 90th
+    /// percentile each within 15 minutes or 10%, over the posts judged and
+    /// no others.
+    #[test]
+    fn a_worlds_new_posts_are_read_beside_its_controls() {
+        // A five-day run with a post an hour, each at 95% after `min`.
+        let world = |min: &dyn Fn(i64) -> Option<u32>| {
+            let mut s = Saved {
+                days: 5,
+                ..Saved::default()
+            };
+            for hour in 0..5 * 24 {
+                s.files.push(File {
+                    blob: BlobHash::from_bytes([hour as u8; 32]),
+                    posted_hour: hour,
+                    author: 0,
+                    posted_ms: hour * HOUR_MS,
+                    case_only: false,
+                    record: None,
+                });
+                s.post_life.insert(
+                    hour as usize,
+                    PostLife {
+                        had_subscribers: true,
+                        most_min: min(hour),
+                        ..PostLife::default()
+                    },
+                );
+            }
+            s
+        };
+        let says = |run: &Saved, control: &Saved| {
+            let text = new_posts_beside(run, control);
+            ["met", "missed", "inconclusive"]
+                .into_iter()
+                .find(|v| text.contains(&format!("**{v}**")))
+                .unwrap()
+        };
+        let control = world(&|_| Some(12));
+        // Hours 72 to 113: 42 posts.
+        assert_eq!(new_posts_minutes(&control).len(), 42);
+        assert_eq!(says(&control, &control), "met");
+        assert_eq!(says(&world(&|_| Some(27)), &control), "met");
+        assert_eq!(says(&world(&|_| Some(28)), &control), "missed");
+        // One post in seven slow moves the 90th percentile alone.
+        let slow = |h: i64| Some(if h % 7 == 0 { 40 } else { 12 });
+        assert_eq!(says(&world(&slow), &control), "missed");
+        // One that never got there is slower than any.
+        let never = |h: i64| (h % 7 != 0).then_some(12);
+        assert_eq!(says(&world(&never), &control), "missed");
+        // Before day 3 and in the last six hours nothing is judged.
+        let outside = |h: i64| Some(if (72..114).contains(&h) { 12 } else { 900 });
+        assert_eq!(says(&world(&outside), &control), "met");
+        // A control that didn't get there, a run that kept no times and
+        // one with no post to read show nothing.
+        assert_eq!(says(&control, &world(&|_| None)), "inconclusive");
+        let mut unread = control.clone();
+        unread.post_life.clear();
+        assert_eq!(says(&unread, &control), "inconclusive");
+        assert_eq!(says(&control, &unread), "inconclusive");
     }
 
     #[test]

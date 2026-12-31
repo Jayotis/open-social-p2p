@@ -17,7 +17,10 @@ use super::{
     marks::{self, Judged, Options, Verdict},
     seen::DayLine,
 };
-use crate::{hosting::quantile, standing::read_lines};
+use crate::{
+    hosting::{fails, growth::Saved, quantile},
+    standing::read_lines,
+};
 
 /// A day over a run's subscribers' nodes.
 #[derive(Default)]
@@ -81,6 +84,27 @@ fn word(v: Verdict) -> &'static str {
     }
 }
 
+/// World D's files beside its control's: what the world under the talk
+/// saved, a folder up from each. None for a world that is no layer.
+fn files_beside(run: &Path, control: &Path) -> Result<Option<String>> {
+    let saved = |dir: &Path| -> Result<Option<Saved>> {
+        let path = match dir.canonicalize()?.parent() {
+            Some(up) if dir.ends_with("threads") => up.join("saved.json"),
+            _ => return Ok(None),
+        };
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)?;
+        Ok(Some(
+            serde_json::from_str(&text).with_context(|| path.display().to_string())?,
+        ))
+    };
+    Ok(saved(run)?
+        .zip(saved(control)?)
+        .map(|(run, control)| fails::new_posts_beside(&run, &control)))
+}
+
 /// The run at `run` beside its control at `control`, as a report.
 pub fn compare(run: &Path, control: &Path) -> Result<String> {
     let judge = |dir: &Path| -> Result<Judged> { marks::judge(dir, Options::default()) };
@@ -117,6 +141,11 @@ pub fn compare(run: &Path, control: &Path) -> Result<String> {
         )?;
     }
     writeln!(o)?;
+    if let Some(files) = files_beside(run, control)? {
+        writeln!(o, "## New posts' files (world D)")?;
+        writeln!(o)?;
+        writeln!(o, "{files}")?;
+    }
     writeln!(o, "## Records signed")?;
     writeln!(o)?;
     writeln!(o, "| | The world | The control |")?;

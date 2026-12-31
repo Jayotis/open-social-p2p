@@ -2842,6 +2842,8 @@ pub struct Over {
     /// with talk and its control draw the same ones, whatever else
     /// either does.
     places: Rng,
+    /// How many of the other world's files are written down (`filed`).
+    filed: usize,
     meta: Meta,
     started: Instant,
 }
@@ -2909,6 +2911,7 @@ impl Over {
             next: 0,
             rng: Rng::new(s.seed ^ 0x6f76_6572),
             places: Rng::new(s.seed ^ 0x706c_6163),
+            filed: 0,
             meta,
             started: Instant::now(),
         })
@@ -2932,6 +2935,23 @@ impl Over {
             self.w.dir.join("nodes.json"),
             serde_json::to_vec_pretty(&self.w.infos())?,
         )?;
+        Ok(())
+    }
+
+    /// The files the other world's authors have posted so far, all of them
+    /// each time: each is written down once, with whose it is. The judge
+    /// of credited work establishes a file by it, and knows by it a file
+    /// that its own author served.
+    pub fn files(&mut self, files: &[crate::hosting::growth::File]) -> Result<()> {
+        for file in files.iter().skip(self.filed) {
+            let node = self.w.name(file.author);
+            self.w.did(Did::Filed {
+                node,
+                blob: file.blob.to_string(),
+                at_ms: file.posted_ms,
+            })?;
+        }
+        self.filed = self.filed.max(files.len());
         Ok(())
     }
 
