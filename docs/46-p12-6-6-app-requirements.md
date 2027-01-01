@@ -1,6 +1,6 @@
 # P12 stage 6.6: app requirements
 
-**Status:** A draft for the maintainer's review, 2027-01-01. Nothing of it is built or authorized to be built. [Seven questions](#questions-for-the-maintainer) are the maintainer's to answer. Each has a recommendation, and the requirements are written as if it were taken.
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work).
 
 This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. Doc 45 is stage 5.7's, in [a draft of its own](https://github.com/Jayotis/open-social-p2p/pull/619).
 
@@ -62,7 +62,7 @@ The Front Page tab gets two views, **Joined** and **Discover**, which is the lis
 - **A paused community's posts stay,** marked "Paused".
 - **Empty** says why. With no subscription, it says what a community is and how to subscribe. While her node is still reading, it gives 4.7's states ("Catching up" and the others), and never "No posts".
 
-**No New view yet** ([question 1](#questions-for-the-maintainer)). Doc 28's New is for discussions in communities she hasn't joined. Until stage 9 a node holds only the ones its owner subscribes to, so New would repeat Joined.
+**No New view yet** ([decided](#the-maintainers-answers-2027-01-01)). Doc 28's New is for discussions in communities she hasn't joined. Until stage 9 a node holds only the ones its owner subscribes to, so New would repeat Joined.
 
 ### R2. A community's page
 
@@ -110,7 +110,7 @@ Her block is hers alone: her node still carries those replies for the community'
 **Writing a reply**
 
 - **She knows before she types what she may write.** Until text is open to her: "You can reply with emoji here. Text opens by itself once a member's node has vouched for yours, and that comes from your node helping others." The field then takes emoji only, checked on the phone by the table that nodes use.
-- **The first time in each community,** before a reply or a reaction goes: "Replies here are public and signed with your name. They go to this community's nodes, with your profile. If you delete one, its text goes from every node that hears of it. Copies people made stay."
+- **Whether her profile goes with it** is asked once in each community, before the first written reply ([below](#whether-her-profile-goes-with-it)).
 - **It's in its place once her node has signed it.** Until some other node has read her node's replies since, she alone reads under it: "Waiting for another node to pick it up." In stage 6.5's worlds, members' replies that came late were nearly all written on a first day, on nodes that [no other had on its list yet](testing/p12-threads.md#replies-from-nodes-that-few-others-list).
 - **After any refusal her text stays in the field.**
 
@@ -124,7 +124,25 @@ Her block is hers alone: her node still carries those replies for the community'
 
 **Deleting a reply** asks first: "Delete your reply? Its text goes from every node that hears of it. What people answered stays."
 
-**Closing and reopening** ([question 6](#questions-for-the-maintainer)). A closed thread says "Closed on 3 March. New replies aren't taken", in place of the field. A founder has *Close* and *Reopen* in the thread's menu. Each asks first.
+#### Whether her profile goes with it
+
+What she writes is public and signed with her ID either way. Her profile is passed on for it only if she says yes. It's asked once in each community, before her first written reply goes:
+
+> **Show who you are in Gardeners?**
+>
+> What you write here is public, and signed with your ID, 8a88e3dd74. If you delete it, its text goes from every node that hears of it. Copies people made stay.
+>
+> If you show who you are, this community's nodes also get your profile, and pass it on among themselves. It holds your name and picture, the text and links you put on it, and which home node is yours and how to reach it.
+>
+> *Show my profile* · *Stay as 8a88e3dd74*
+
+- **Neither is chosen for her,** and the reply goes with either.
+- **A reaction asks nothing, and gives nothing away.** It goes without her profile. Under it she reads once: "Others see 8a88e3dd74. *Show who you are here*", which opens the same question.
+- **Her answer is for that community only.** *Your profile here*, on its page, shows and changes it. Turning it off says: "Your node stops giving your profile out here. Other nodes drop it once they get something you write after this."
+- **With a post there, it isn't asked.** A post takes her profile along, as the composer told her (R4).
+- **Someone who hasn't said yes** is shown by the start of their ID, like anyone whose name hasn't arrived.
+
+**Closing and reopening** ([decided](#the-maintainers-answers-2027-01-01)). A closed thread says "Closed on 3 March. New replies aren't taken", in place of the field. A founder has *Close* and *Reopen* in the thread's menu. Each asks first.
 
 **What her node has of the thread.** These are the final words for [ADR 0049's table](decisions/0049-community-threads-and-replies.md#what-a-node-does), each with *Look for more*:
 
@@ -141,7 +159,9 @@ After a look she reads one of these: "Found 9 of the 12. 3 still aren't here." "
 
 ### R4. Posting to communities
 
-The composer gets a row, **Where:** "Your profile", and the communities she adds. Under it: "A post in a community is also on your profile" ([question 3](#questions-for-the-maintainer)). Tags never choose a community for her.
+The composer gets a row, **Where:** "Your profile", and the communities she adds. Under it: "A post in a community is also on your profile." Tags never choose a community for her.
+
+**The first time she adds each community** she reads what goes along, and adds it or doesn't: "Your profile goes with your post to this community's nodes. It holds your name and picture, the text and links you put on it, and which home node is yours and how to reach it."
 
 | In that community she's | The list says |
 | --- | --- |
@@ -170,13 +190,13 @@ The composer gets a row, **Where:** "Your profile", and the communities she adds
 
 ### R5. Asking for a sponsor
 
-As recommended in [question 4](#questions-for-the-maintainer).
-
-**Kim asks one person.** She's shown founders, moderators and Writers, the ones she follows first. Her node has to know where theirs is, so someone who never wrote anything there can't be asked. She can add a note of 200 characters. Before it goes she reads: "Bob's node gets your post, your name and your note. Nobody else does."
+**Kim asks one person.** She's shown founders, moderators and Writers, the ones she follows first. Her node has to know where theirs is, so only people whose profile it has can be asked. She can add a note of 200 characters. Before it goes she reads: "Your post is public already: it's on your profile. That you're asking Bob, and your note, go to Bob's node and to nobody else. It gets your profile too, so that Bob sees who asks."
 
 **Bob decides.** Activity tells him, and opens the post as it is, with her name, the community and the note. *Sponsor it* says: "It appears in Gardeners as Kim's post. That you sponsored it is public." *Not this one* sends a plain no, without a reason.
 
 **Kim reads how it goes:** "Asked Bob on 3 March." "Bob sponsored it", and her node places it at once. "Bob didn't take it on." "No answer in 14 days." She can take the request back or ask someone else, one person at a time for each post and community.
+
+**Only an open request posts by itself.** It's over when she takes it back, when its 14 days have passed, and when Bob says no. A sponsorship that comes after that posts nothing, whatever its date. She's told, and asked: "Bob sponsored your post. Post it in Gardeners?" Taking the request back also stops a placement that her node hasn't signed yet.
 
 - **His sponsorships** are listed from the community's page, each with *Withdraw*, which stops a placement still to come and nothing else. At his limit, 10 open or 10 in 14 days, he's told when he can sponsor again.
 - **What bounds the requests** follows [requests to be trusted](decisions/0013-trusted-followers.md): 10 new ones an hour, 50 kept, and 14 days each. His node takes one open request from one person in one community, and only where he can sponsor. Someone he blocked is answered like anyone else, and he isn't shown it.
@@ -237,7 +257,7 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 
 - **Every action shows its real outcome,** [as in 4.7](44-p12-4-7-app-requirements.md#r5-honest-state). Nothing is shown as done before the node answers.
 - **When the node can't be reached,** the last page of Joined and the threads she opened most lately are shown from the phone, marked with their time. They take 20 MB at most (provisional).
-- **Replying, reacting and sponsoring wait for her,** and aren't queued ([question 5](#questions-for-the-maintainer)). The buttons say why they're off. What she was writing stays on the phone as a draft.
+- **Replying, reacting and sponsoring wait for her,** and aren't queued ([decided](#the-maintainers-answers-2027-01-01)). The buttons say why they're off. What she was writing stays on the phone as a draft.
 - **A post is different, as today.** One waiting in the composer's queue goes when the node is back, and takes its communities along.
 - **What she reads is her own business.** When she last looked stays on her node. Older replies and files she opens are asked for the way 4.7's sheet says, apart from the automatic work.
 
@@ -254,15 +274,15 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 | Reasons | Sentences | Named values, and the app writes the words. The command line keeps its sentences |
 | Communities with a post | Two requests | In the request to post. The node keeps what's left to do |
 | Where her posts stand | One post at a time | With each of her posts, by name |
-| Names of people who reply | Only of people with a post there | [Question 2](#questions-for-the-maintainer) |
+| Names of people who reply | Only of people with a post there | Of those who said yes too. Her own answer for each community, and a way to change it |
 | Whether a node read her replies | Nothing | One time for each community, as there is for posts |
-| Sponsors | Sponsoring and withdrawing, by ID | People to ask, the request between nodes ([question 4](#questions-for-the-maintainer)), and the sponsorships she gave |
+| Sponsors | Sponsoring and withdrawing, by ID | People to ask, the request between nodes, whether it's still open, and the sponsorships she gave |
 | The reply a link names | Nothing | Fetching it with what's above it, by the questions nodes answer today |
 | What was looked at | One community at a time | The list, with each one's size and end |
 | Activity | Nothing about threads | R8's entries |
 | About and Rules | The name | Founding members, date and rules |
 
-**Two of these change what nodes send each other:** names (question 2) and the request for a sponsor (question 4). The rest is between the app and its own node.
+**Two of these change what nodes send each other:** the yes in a reply ([ADR 0049, 6.2](decisions/0049-community-threads-and-replies.md#62-replies)) and the request for a sponsor ([ADR 0048, 5.5](decisions/0048-community-standing-and-sponsorship.md#55-sponsorship)). The rest is between the app and its own node.
 
 ### R11. Long threads, and every reader
 
@@ -281,15 +301,15 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 
 **First, 5.7's two drafts** ([#618](https://github.com/Jayotis/open-social-p2p/pull/618), [#619](https://github.com/Jayotis/open-social-p2p/pull/619)). The composer and the reply field need what she may do in each community, and that comes with them.
 
-| Step | On the node | In the app | Waits for |
+| Step | On the node | In the app | Needs |
 | --- | --- | --- | --- |
-| 1. Reading | Lists, pages, files, blocks and the hide list, when she last looked | Joined, a community's page, the thread | Question 1 |
-| 2. Writing | Named reasons, names of people who reply, reactions by emoji, replies in Activity | The reply field, reactions, deleting, closing | 5.7, and questions 2, 5 and 6 |
-| 3. Posting | Communities with a post, and where each stands | The composer's *Where*, and each community's line | 5.7, and question 3 |
+| 1. Reading | Lists, pages, files, blocks and the hide list, when she last looked | Joined, a community's page, the thread | – |
+| 2. Writing | Named reasons, the yes to showing a profile, names of those who gave it, reactions by emoji, replies in Activity | The reply field and its question, reactions, deleting, closing | 5.7 |
+| 3. Posting | Communities with a post, and where each stands | The composer's *Where*, and each community's line | 5.7 |
 | 4. Links, and looking first | The reply a link names, and the list of what was looked at | *Share*, opening a link, a visitor's pages | – |
-| 5. Sponsors | The request between nodes, after its amendment | Asking, deciding, his sponsorships | Question 4 |
+| 5. Sponsors | The request between nodes | Asking, deciding, his sponsorships | Step 3 |
 
-Each step is one or two pull requests. With the first three, a community works for its members. Steps 4 and 5 can come in either order, or later.
+Each step is one or two pull requests. **The first three come first** (the maintainer, 2027-01-01): with them, members can read, reply and post on their phones. Steps 4 and 5 follow.
 
 ## Not in 6.6
 
@@ -300,26 +320,27 @@ Each step is one or two pull requests. With the first three, a community works f
 | Moderators who aren't founders; earlier rules; leadership | Stage 7 |
 | Photos or videos in replies | Not now: replies are text to start with (Doc 42) |
 | Likes and reshares inside a community; searching one | Not planned |
-| A post that's in a community and not on its author's profile | Question 3 |
+| A post that's in a community and not on its author's profile | Not planned |
 | How fast long threads open | The backlog |
 
-## Questions for the maintainer
+## The maintainer's answers (2027-01-01)
 
-| # | Question | Recommendation |
+| # | Question | Answer |
 | --- | --- | --- |
-| 1 | Doc 42 lists a New view in 6.6. Should it wait for stage 9? | **Yes.** Before then it would show the same posts as Joined, which can be ordered by newest post |
-| 2 | May nodes pass on the profile of someone who only replies or reacts in a community? The rule of 2026-12-10 covers people who post there, and a profile also names the person's node | **Yes, while something they wrote there is held.** A reply is public and signed already. The app says so before the first one (R3), and 4.7's sheet gets a line. Otherwise most people in a thread have no name |
-| 3 | Doc 39 says that choosing a community shouldn't put a post on the author's profile too. As built, a placed post is an ordinary post, so it's always on both. Is that all right? | **Yes, and the composer says so.** The other way needs a kind of post that nodes don't have. It could come later without changing placements |
-| 4 | How does Kim ask for a sponsor? | **Privately, one person at a time,** by a new message from her node to theirs, modelled on the request to be trusted. It amends [ADR 0048, 5.5](decisions/0048-community-standing-and-sponsorship.md#55-sponsorship), for review before code. It's the last step, and a link does the job until then |
-| 5 | Doc 39 queues replies while the node can't be reached. Should the app? | **No: keep a draft instead.** A reply that goes hours later, by itself, can land in a talk that moved on. 4.7 decided the same for subscribing |
-| 6 | Should founders get *Close* and *Reopen* now, and not with stage 10's tools? | **Yes.** The node has both since 6.3, and without a button only the command line can close a thread |
-| 7 | Should the project's hide list cover posts and replies in communities? [ADR 0042](decisions/0042-content-rules-reports-and-the-project-hide-list.md) says that a node won't fetch, serve or show what's listed. In communities only files are covered today | **Yes, in two parts.** 6.6 doesn't show them. Not passing them on is a small change of its own, due before the first real community in stage 9 |
+| 1 | The New view in Doc 42's list | It waits for stage 9 (R1) |
+| 2 | Passing on the profile of someone who only replies or reacts | Only with explicit consent, and only after they're told what a profile holds. Reacting never gives it by itself (R3; [ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)) |
+| 3 | A post in a community is also on its author's profile | Yes, and the composer says so (R4). It amends Doc 39's decision 65 |
+| 4 | Asking for a sponsor | Privately, one person at a time. The words tell the public post from the private request and note. Once it's cancelled or has run out, nothing is posted by itself any more (R5; [ADR 0048, 5.5](decisions/0048-community-standing-and-sponsorship.md#55-sponsorship)) |
+| 5 | Queueing replies while the node can't be reached | No: a draft is kept (R9). It amends Doc 39's decision 64 |
+| 6 | *Close* and *Reopen* for founders now | Yes (R3) |
+| 7 | The project's hide list in communities | Yes. 6.6 doesn't show what's listed. Not passing it on is a change of its own, before stage 9's first real community ([ADR 0042, 6](decisions/0042-content-rules-reports-and-the-project-hide-list.md#6-the-projects-hide-list)) |
 
 ## How 6.6 is judged done
 
 Seen on two phones, with the nodes' own tables read back where a screen makes a claim:
 
 - A post with a photo goes to two communities at once. In one it's confirmed, and in the other refused, each with its own line. It's also on the author's profile.
+- Someone who reacts, and never said yes, is shown by their ID on another node, which was never given their profile. After *Show my profile* and one more reply, their name is there. After turning it off and one more, it's gone.
 - A newcomer reacts at once, and can't type text. Once a member's node has vouched for theirs, they can, without doing anything.
 - A thread of 1,000 replies and a chain of 300 open, fold and read on to the end. No answer held more than 100 replies.
 - A deleted post, one taken out, a deleted reply and a blocked person's reply each show their words, with the answers under them.
@@ -327,6 +348,6 @@ Seen on two phones, with the nodes' own tables read back where a screen makes a 
 - On a node with little room a thread says what went, and *Look for more* says what came back.
 - A link to a reply opens at it for a subscriber, and for someone who isn't one. Opening it subscribed nobody.
 - A visitor reads every line of R7, and each is true of the node as built.
-- A request for a sponsor reaches one person. Accepted, the post is placed without another tap. Refused, its author reads that.
+- A request for a sponsor reaches one person. Accepted, the post is placed without another tap. Refused, its author reads that. Taken back or run out, a sponsorship that still comes places nothing.
 - With the node out of reach, what was read last is there with its time, nothing can be sent, and a draft survives closing the app.
 - No screen ranks, scores, or counts nodes or copies. With the Front Page switch off, none of this shows.

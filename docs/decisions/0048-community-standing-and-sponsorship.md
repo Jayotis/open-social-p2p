@@ -303,6 +303,15 @@ Stage 5 builds the record and its check: the sponsor's standing at `published`, 
 
 A sponsorship confers nothing else: not Writer, not standing, not other posts.
 
+**Asking for one** (decided by the maintainer, 2027-01-01, with [Doc 46](../46-p12-6-6-app-requirements.md#r5-asking-for-a-sponsor); not built yet). Kim picks one person who may sponsor, and her node asks theirs.
+
+- **What's public and what's private.** Her post is public when she asks: it's an ordinary post on her profile. That she asks, whom she asks, and her note are private. They go from her node to that person's and to no other, and no record of them enters the community. A sponsorship is a public record, as above.
+- **The message** is a new one between two people's nodes, modelled on the request to be trusted ([ADR 0013](0013-trusted-followers.md)). It names the community and carries the post, her profile and a note of at most 200 characters.
+- **Its bounds.** A node takes 10 new requests an hour and keeps 50, for 14 days each. It takes one open request from one person in one community, and only where its owner can sponsor. Someone its owner blocked gets the same answer as anyone, and the owner isn't shown the request.
+- **The answer** is a sponsorship, or a plain no to her node. One request is open at a time for each post and community.
+- **Only an open request places the post by itself.** When a sponsorship of the post comes while the request is open, her node asks for the placement at once. The request is over when she takes it back, when 14 days have passed since she asked, and when the answer is no. It doesn't open again. A sponsorship that comes after that, whatever its date, and one that nobody asked for, place nothing: she's told, and placing waits for her own word.
+- **Taking a request back is final.** It also takes back a placement that came from it and isn't signed yet, in the one turn in which asking, signing and cancelling are kept apart ([ADR 0049, when a placement is signed](0049-community-threads-and-replies.md#decided-when-a-placement-is-signed)). So a request that was taken back is never placed afterwards. If her node had signed already, she's told, and can withdraw the post.
+
 ### Rights
 
 Added to ADR 0045's table:
