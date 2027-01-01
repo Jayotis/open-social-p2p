@@ -95,6 +95,13 @@ class FakeApp implements OspApp {
   @override
   Future<List<CommunitySub>> communitySubscriptions() async => subs;
 
+  @override
+  Future<List<SponsorRequest>> sponsorRequests() async => [];
+
+  @override
+  Future<SponsorshipsGiven> communitySponsorships({required String id}) async =>
+      const SponsorshipsGiven(given: []);
+
   /// The files asked for, each with the community it was opened in.
   final opened = <(String?, String)>[];
 

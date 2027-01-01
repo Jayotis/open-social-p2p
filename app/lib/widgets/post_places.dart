@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
+import '../screens/ask_sponsor_screen.dart';
 import '../screens/community_thread_screen.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
+import 'where_to_post.dart';
 import 'while_seen.dart';
 
 /// Under her own post, a line for each community it was to go to: where it
@@ -32,6 +34,9 @@ class _PostPlacesState extends State<PostPlaces> {
         p.state == PostInState.unconfirmed || p.state == PostInState.confirmed;
     if (there && !await _sure(p)) return;
     if (!mounted) return;
+    if (p.sponsoredBy == null && p.state == PostInState.notThere) {
+      return _askAnother(p);
+    }
     final messenger = ScaffoldMessenger.of(context);
     void say(String words) =>
         messenger.showSnackBar(SnackBar(content: Text(words)));
@@ -40,12 +45,17 @@ class _PostPlacesState extends State<PostPlaces> {
       Object? refused;
       try {
         await switch (p.state) {
+          _ when p.sponsoredBy != null => _postSponsored(p),
+          PostInState.waiting when _asking(p) => app.communityAskSponsorBack(
+            id: p.id,
+            post: post,
+          ),
           PostInState.waiting => app.communityDontPlace(id: p.id, post: post),
           PostInState.unconfirmed ||
           PostInState.confirmed => app.communityTakeOut(id: p.id, post: post),
           PostInState.tooFew ||
           PostInState.takenOut => app.communityPlace(id: p.id, post: post),
-          PostInState.unknown => Future<void>.value(),
+          PostInState.notThere || PostInState.unknown => Future<void>.value(),
         };
       } catch (e) {
         refused = e;
@@ -75,6 +85,32 @@ class _PostPlacesState extends State<PostPlaces> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// She asked somebody to sponsor it, and that's open.
+  static bool _asking(PostInCommunity p) =>
+      p.ask?.state == SponsorAskState.asked ||
+      p.ask?.state == SponsorAskState.onItsWay;
+
+  /// Somebody sponsored it, and she says that it goes there.
+  Future<void> _postSponsored(PostInCommunity p) async {
+    if (!await toldWhatGoesTo(context, _node, p.id, widget.post.id)) return;
+    await _node.app.communityPlace(id: p.id, post: widget.post.id);
+  }
+
+  /// The one she asked didn't take it on: she can ask somebody else.
+  Future<void> _askAnother(PostInCommunity p) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final ask = await askSponsor(
+      context,
+      _node,
+      community: p.id,
+      name: p.name,
+      post: widget.post,
+    );
+    if (ask == null) return;
+    messenger.showSnackBar(SnackBar(content: Text(askedNowWords(ask, p.name))));
+    await _follow();
   }
 
   Future<bool> _sure(PostInCommunity p) async =>
@@ -133,7 +169,9 @@ class _PostPlacesState extends State<PostPlaces> {
         Expanded(
           child: InkWell(
             // Once it was there, its thread is.
-            onTap: p.state == PostInState.waiting
+            onTap:
+                p.state == PostInState.waiting ||
+                    p.state == PostInState.notThere
                 ? null
                 : () => openCommunityThread(
                     context,
@@ -153,7 +191,7 @@ class _PostPlacesState extends State<PostPlaces> {
             ),
           ),
         ),
-        if (placeActionWords(p.state) case final action?)
+        if (placeActionWords(p) case final action?)
           PopupMenuButton<void>(
             tooltip: 'Your post in ${p.name}',
             enabled: online && !_busy,

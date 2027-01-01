@@ -244,11 +244,13 @@ String nothingJoinedWords({required bool subscribed, required bool reading}) {
 }
 
 /// What she can do about a post in a community, in the list she picks from
-/// (R4).
-String mayPostWords(CommunityMayPost may) => switch (may) {
+/// (R4). Somebody can be asked to sponsor one that's [out] already.
+String mayPostWords(CommunityMayPost may, {bool out = false}) => switch (may) {
   CommunityMayPost.yes => 'You can post here',
   CommunityMayPost.needsSponsor =>
-    'Needs a sponsor: somebody who can post here takes it on',
+    out
+        ? 'Needs a sponsor. Ask somebody who can post here'
+        : 'Needs a sponsor. You can ask for one once your post is out',
   CommunityMayPost.settling =>
     "Checking what you can do here. Your post waits until that's known",
   CommunityMayPost.paused => 'Paused. Resume it to post',
@@ -272,7 +274,16 @@ const profileGoesWords =
 /// Where her post stands in one community.
 String placeWords(PostInCommunity p, {DateTime? now}) {
   final c = p.name;
+  final ask = p.ask;
+  if (p.sponsoredBy case final who?) {
+    return '$who sponsored your post. Post it in $c?';
+  }
+  final asked = ask == null ? null : askWords(ask, c);
+  final by = ask?.state == SponsorAskState.sponsored
+      ? '${ask!.sponsor} sponsored it'
+      : null;
   return switch (p.state) {
+    PostInState.notThere => asked ?? 'Not in $c',
     PostInState.waiting => switch (p.why) {
       PostWaitsFor.nextRound => 'On its way to $c',
       PostWaitsFor.paused =>
@@ -280,7 +291,7 @@ String placeWords(PostInCommunity p, {DateTime? now}) {
       PostWaitsFor.settling =>
         'Your node is checking what you can do in $c. It posts it there if '
             'you may.',
-      PostWaitsFor.sponsor => 'It needs a sponsor in $c.',
+      PostWaitsFor.sponsor => asked ?? 'It needs a sponsor in $c.',
       PostWaitsFor.room =>
         'Your node has no room for your own post in $c. You can give this '
             'community more.',
@@ -288,8 +299,8 @@ String placeWords(PostInCommunity p, {DateTime? now}) {
       PostWaitsFor.unknown ||
       null => 'Waiting for another node of $c. Your node posts it there then.',
     },
-    PostInState.unconfirmed => 'In $c, not confirmed yet',
-    PostInState.confirmed => 'In $c',
+    PostInState.unconfirmed => ['In $c, not confirmed yet', ?by].join('. '),
+    PostInState.confirmed => ['In $c', ?by].join('. '),
     PostInState.tooFew => [
       "Not confirmed in $c: too few members' nodes saw it in its first day.",
       if (p.untilMs case final until?)
@@ -302,8 +313,40 @@ String placeWords(PostInCommunity p, {DateTime? now}) {
   };
 }
 
+/// How a request of hers for a sponsor in [community] stands (R5).
+String askWords(SponsorAsk ask, String community) {
+  final who = ask.sponsor;
+  return switch (ask.state) {
+    SponsorAskState.onItsWay =>
+      "Asking $who to sponsor it in $community. Their node hasn't answered "
+          'yet.',
+    SponsorAskState.asked =>
+      'Asked $who on ${formatDate(at(ask.askedMs))} to sponsor it in '
+          '$community.',
+    SponsorAskState.sponsored => '$who sponsored it in $community.',
+    SponsorAskState.no => "$who didn't take it on in $community.",
+    SponsorAskState.cant => "$who can't sponsor a post in $community.",
+    SponsorAskState.oneOpen =>
+      '$who has another request of yours in $community, and takes one at a '
+          'time.',
+    SponsorAskState.outOfTime =>
+      'No answer from $who in 14 days, about $community.',
+    SponsorAskState.unknown => 'Asked $who to sponsor it in $community.',
+  };
+}
+
 /// What she can do about it there. Null if nothing.
-String? placeActionWords(PostInState state) => switch (state) {
+String? placeActionWords(PostInCommunity p) {
+  if (p.sponsoredBy != null) return 'Post it there';
+  final open =
+      p.ask?.state == SponsorAskState.asked ||
+      p.ask?.state == SponsorAskState.onItsWay;
+  if (p.state == PostInState.waiting && open) return 'Take the request back';
+  return _placeAction(p.state);
+}
+
+String? _placeAction(PostInState state) => switch (state) {
+  PostInState.notThere => 'Ask somebody else',
   PostInState.waiting => "Don't post it there",
   PostInState.unconfirmed || PostInState.confirmed => 'Take it out',
   PostInState.tooFew => 'Post it there again',
@@ -326,7 +369,7 @@ String? deleteTakesOutWords(List<PostInCommunity> places, {DateTime? now}) {
     switch (p.state) {
       case PostInState.waiting:
         waiting.add(p.name);
-      case PostInState.takenOut:
+      case PostInState.takenOut || PostInState.notThere:
         break;
       case PostInState.tooFew
           when p.untilMs != null &&
@@ -466,3 +509,84 @@ const notListedWords = "The post this link names isn't among those it shows.";
 const lookFirstWords =
     'You can look at it first, without subscribing. The node that shows it '
     "isn't told who you are.";
+
+// ---- sponsors (R5) ----
+
+String needsSponsorWords(String community) =>
+    'Somebody who can post in $community has to sponsor your post before it '
+    'can go there. Ask one person at a time.';
+
+/// Nobody can be asked: her node has to know where theirs is.
+String nobodyToAskWords(String community) =>
+    "Your node doesn't know anybody to ask in $community yet. It gets to know "
+    'people there by what they post.';
+
+/// Before a request goes: what's public already, and what stays between the
+/// two.
+String askingTellsWords(String who) =>
+    "Your post is public already: it's on your profile. That you're asking "
+    "$who, and your note, go to $who's node and to nobody else. It gets your "
+    'profile too, so that $who sees who asks. Once the post is sponsored, '
+    "your node posts it there. You can take the request back until then.";
+
+/// After asking: how it stands.
+String askedNowWords(SponsorAsk ask, String community) => switch (ask.state) {
+  SponsorAskState.asked =>
+    'Asked ${ask.sponsor}. What comes of it shows under your post.',
+  SponsorAskState.onItsWay =>
+    "${ask.sponsor}'s node hasn't answered yet. Yours goes on trying.",
+  _ => askWords(ask, community),
+};
+
+String askedOfYouWords(int n) =>
+    n == 1 ? '1 post to sponsor' : '$n posts to sponsor';
+
+String asksYouWords(SponsorRequest r) =>
+    '${r.author} asks you to sponsor a post in ${r.communityName}';
+
+/// Before she sponsors one.
+String sponsoringIsPublicWords(String community, String author) =>
+    "It appears in $community as $author's post. That you sponsored it is "
+    'public.';
+
+/// To the post itself, with what it has besides its words.
+String seePostWords(int files) => files == 0
+    ? 'See the post'
+    : 'See the post, with ${_counted(files, 'photo or video', 'photos or videos')}';
+
+String sponsorAgainWords(String community, int againMs) =>
+    "That's all you can sponsor in $community for now. You can again on "
+    '${formatDate(at(againMs))}.';
+
+/// What came of her yes.
+String sponsorOutcomeWords(SponsorOutcome outcome, SponsorRequest r) =>
+    switch (outcome.came) {
+      SponsorCame.sponsored =>
+        "You sponsored it. ${r.author}'s node posts it in "
+            '${r.communityName}.',
+      SponsorCame.limit when outcome.againMs != null => sponsorAgainWords(
+        r.communityName,
+        outcome.againMs!,
+      ),
+      SponsorCame.limit =>
+        "That's all you can sponsor in ${r.communityName} for now.",
+      SponsorCame.cant => "You can't sponsor a post in ${r.communityName} now.",
+      SponsorCame.gone => "${r.author} doesn't ask for that any more.",
+      SponsorCame.unknown =>
+        "Your node didn't sign it. A newer app can say why.",
+    };
+
+/// A sponsorship she gave.
+String sponsorshipWords(SponsorshipGiven s) => switch (s.state) {
+  SponsorshipState.open =>
+    'Not posted yet. It can be until '
+        '${formatDate(at(s.givenMs).add(const Duration(days: 14)))}.',
+  SponsorshipState.placed => 'Posted',
+  SponsorshipState.withdrawn => 'You withdrew it',
+  SponsorshipState.over => "It wasn't posted in its 14 days",
+  SponsorshipState.unknown => 'Update the app to see how it stands',
+};
+
+String withdrawSponsorshipWords(String author) =>
+    "$author can't post with it any more then. A post that's there already "
+    'stays.';

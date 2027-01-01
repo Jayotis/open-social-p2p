@@ -8,8 +8,9 @@ import '../theme.dart';
 
 /// Lets her pick a community for a new post, or for her [post] that's out
 /// (Doc 46, R4). Each says what she can do there, and one she can't post in
-/// can't be picked. Before the first post in a community she reads what goes
-/// along, and picks it or doesn't. Null if she picked none.
+/// can't be picked, but for one where [post] needs a sponsor: somebody can
+/// be asked. Before the first post in a community she reads what goes along,
+/// and picks it or doesn't. Null if she picked none.
 Future<CommunityDestination?> pickCommunity(
   BuildContext context,
   HomeNode node, {
@@ -24,6 +25,21 @@ Future<CommunityDestination?> pickCommunity(
   );
   if (picked == null || !context.mounted) return null;
   return await _toldWhatGoes(context, picked) ? picked : null;
+}
+
+/// Before her [post] goes to a community that somebody sponsored it in: she
+/// reads what goes along, if it doesn't yet. Whether she goes on.
+Future<bool> toldWhatGoesTo(
+  BuildContext context,
+  HomeNode node,
+  String community,
+  String post,
+) async {
+  final to = (await node.app.communityDestinations(
+    post: post,
+  )).where((d) => d.id == community).firstOrNull;
+  if (to == null || !context.mounted) return to != null;
+  return _toldWhatGoes(context, to);
 }
 
 /// Her profile goes along with a post. Where it doesn't go yet, she reads
@@ -114,6 +130,10 @@ class _CommunitiesState extends State<_Communities> {
   List<CommunityDestination>? _all;
   String? _error;
 
+  bool _mayPick(CommunityDestination to) =>
+      canAdd(to.may) ||
+      widget.post != null && to.may == CommunityMayPost.needsSponsor;
+
   @override
   void initState() {
     super.initState();
@@ -127,7 +147,12 @@ class _CommunitiesState extends State<_Communities> {
       );
       // Where she can post comes first.
       all.sort((a, b) {
-        final by = (canAdd(a.may) ? 0 : 1).compareTo(canAdd(b.may) ? 0 : 1);
+        int rank(CommunityDestination d) => canAdd(d.may)
+            ? 0
+            : _mayPick(d)
+            ? 1
+            : 2;
+        final by = rank(a).compareTo(rank(b));
         return by != 0
             ? by
             : a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -175,11 +200,13 @@ class _CommunitiesState extends State<_Communities> {
             else
               for (final to in all)
                 ListTile(
-                  enabled: canAdd(to.may) && !widget.not.contains(to.id),
+                  enabled: _mayPick(to) && !widget.not.contains(to.id),
                   leading: const Icon(Icons.groups_outlined),
                   title: Text(to.name),
                   subtitle: Text(
-                    widget.not.contains(to.id) ? 'Added' : mayPostWords(to.may),
+                    widget.not.contains(to.id)
+                        ? 'Added'
+                        : mayPostWords(to.may, out: widget.post != null),
                   ),
                   onTap: () => Navigator.pop(context, to),
                 ),

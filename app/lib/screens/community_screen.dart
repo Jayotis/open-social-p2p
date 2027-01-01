@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../community_words.dart';
@@ -14,6 +16,7 @@ import '../widgets/sky_bar.dart';
 import '../widgets/where_to_post.dart';
 import '../widgets/while_seen.dart';
 import 'compose_screen.dart';
+import 'sponsoring_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// A community's page (Doc 46, R2): its posts, what it says of itself, and
@@ -40,6 +43,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
   CommunityAboutView? _about;
   String? _error;
 
+  /// She sponsored somebody's post here.
+  bool _sponsored = false;
+
   @override
   void initState() {
     super.initState();
@@ -54,8 +60,19 @@ class _CommunityScreenState extends State<CommunityScreen> {
         _about = about;
         _error = null;
       });
+      unawaited(_readSponsored());
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
+    }
+  }
+
+  Future<void> _readSponsored() async {
+    try {
+      final given = await widget.node.app.communitySponsorships(id: widget.id);
+      if (mounted) setState(() => _sponsored = given.given.isNotEmpty);
+    } catch (e) {
+      // The page says enough without it.
+      debugPrint("Couldn't ask what she sponsored: $e");
     }
   }
 
@@ -247,6 +264,23 @@ class _CommunityScreenState extends State<CommunityScreen> {
             ? null
             : () => _changeProfile(about),
       ),
+      if (_sponsored)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.how_to_reg_outlined),
+          title: const Text('What you sponsored'),
+          subtitle: const Text("Others' posts that are here because of you"),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SponsorshipsScreen(
+                node: widget.node,
+                community: widget.id,
+                name: about.name ?? widget.name,
+              ),
+            ),
+          ),
+        ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.dns_outlined),

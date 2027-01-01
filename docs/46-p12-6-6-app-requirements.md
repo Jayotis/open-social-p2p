@@ -402,6 +402,21 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 - **Out of room:** the node has let go of the other communities by then, so the list mostly holds the one she's reading. Forgetting that one closes its pages, and only those.
 - **With the Front Page off** a link says where to turn it on, and shows nothing else.
 
+### Step 5: sponsors (2027-01-01)
+
+Asking from a post's menu, the line under the post, *Posts to sponsor* for the one who's asked, and what somebody sponsored on the community's page. In the app: `screens/ask_sponsor_screen.dart` and `screens/sponsoring_screen.dart`. On the node: `community_asking.rs`; [ADR 0048](decisions/0048-community-standing-and-sponsorship.md#asking-for-a-sponsor-2027-01-01) has its rules. The command line has `osp community ask-sponsor`, `ask-sponsor-back`, `sponsors`, `sponsor-requests`, `sponsor-answer` and `sponsorships`.
+
+**Read where the requirements left room:**
+
+- **She asks for a post that's out.** In the composer a community that needs a sponsor is still switched off, and says that she can ask once the post is out. From the post's menu it can be picked, and leads to the people.
+- **One more sentence before it goes:** "Once the post is sponsored, your node posts it there. You can take the request back until then." And before her first post in a community she reads there, as for any post, what of her profile goes along.
+- **Nobody to ask** has words: her node gets to know people by what they post.
+- **Three more things her line can say:** their node hasn't answered yet; they can't sponsor there; they have another request of hers there.
+- **Somebody else can sponsor it meanwhile,** and then it's posted as well. Whoever was asked is told that it's over.
+- **After a no, that person's node says no again by itself** for 14 days, if she asks about the same post.
+- **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too once stage 5.7's entries are merged, and with it "Bob sponsored your post" and "Bob didn't take it on". Until then the line under her post says both.
+- **The post opens from its author's node,** with its photos. Its words are there at once: they came with the request.
+
 ### Step 2: writing (2027-01-01)
 
 The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.

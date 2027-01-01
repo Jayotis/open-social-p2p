@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `named`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -97,6 +97,22 @@ abstract class OspApp implements RustOpaqueInterface {
   Future<void> communityAddContact({
     required String id,
     required String endpoint,
+  });
+
+  /// Asks somebody to sponsor her post there: their node gets the post, her
+  /// profile and the note, and nobody else's does. While that's open, a
+  /// sponsorship of the post posts it there by itself.
+  Future<SponsorAsk> communityAskSponsor({
+    required String id,
+    required String post,
+    required String sponsor,
+    required String note,
+  });
+
+  /// She takes that back: nothing comes of it by itself any more.
+  Future<void> communityAskSponsorBack({
+    required String id,
+    required String post,
   });
 
   /// The community budget and what's counted against it (Doc 44, R3).
@@ -248,6 +264,13 @@ abstract class OspApp implements RustOpaqueInterface {
   /// holds.
   Future<void> communityShowProfile({required String id, required bool shown});
 
+  /// Whom she can ask to sponsor a post in a community, those she follows
+  /// first (Doc 46, R5).
+  Future<List<PossibleSponsor>> communitySponsors({required String id});
+
+  /// The sponsorships she gave there, the newest first.
+  Future<SponsorshipsGiven> communitySponsorships({required String id});
+
   /// Subscribes from a community's code, as `community_code` reads it. The
   /// node asks the nodes it names for the founding record in that order.
   /// The answer is the subscription as it is once each has been asked, or
@@ -288,6 +311,9 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Carries on sending the pending post where it stopped.
   Stream<PostProgress> continuePost();
+
+  /// She says no to one. Whoever asked is told so, and not why.
+  Future<void> declineSponsoring({required String id, required String post});
 
   /// Deletes one of the owner's posts or reshares, by `Post::deletable`
   /// (ADR 0019). It can't be undone: the app waits before calling this.
@@ -529,6 +555,16 @@ abstract class OspApp implements RustOpaqueInterface {
   /// One post, or the post a reshare shares, as the node has it.
   Future<Post> showPost({required String id});
 
+  /// She sponsors the post of a request. Her name is on that for everybody
+  /// in the community.
+  Future<SponsorOutcome> sponsorPost({
+    required String id,
+    required String post,
+  });
+
+  /// What others ask her to sponsor, the newest first.
+  Future<List<SponsorRequest>> sponsorRequests();
+
   Future<NodeStatus> status();
 
   /// Asks the node to sync everyone it follows now. Returns how many new
@@ -592,6 +628,12 @@ abstract class OspApp implements RustOpaqueInterface {
   /// the blob if it hasn't, so a player can start on it. The rest
   /// reaches the player as it arrives.
   Future<void> waitForMedia({required String blob});
+
+  /// She withdraws one: a post that's still to come there doesn't any more.
+  Future<void> withdrawSponsorship({
+    required String id,
+    required String sponsorship,
+  });
 }
 
 /// Recent machine-protocol interaction with the node, in bands.
@@ -2894,6 +2936,35 @@ class PathHop {
           steps == other.steps;
 }
 
+/// Somebody she can ask to sponsor a post.
+class PossibleSponsor {
+  final String identity;
+  final String name;
+  final String? picture;
+  final bool followed;
+
+  const PossibleSponsor({
+    required this.identity,
+    required this.name,
+    this.picture,
+    required this.followed,
+  });
+
+  @override
+  int get hashCode =>
+      identity.hashCode ^ name.hashCode ^ picture.hashCode ^ followed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PossibleSponsor &&
+          runtimeType == other.runtimeType &&
+          identity == other.identity &&
+          name == other.name &&
+          picture == other.picture &&
+          followed == other.followed;
+}
+
 class Post {
   final String id;
   final String author;
@@ -3032,6 +3103,13 @@ class PostInCommunity {
   /// The community is paused: what she does about it goes there later.
   final bool paused;
 
+  /// Whom she asked last to sponsor it there.
+  final SponsorAsk? ask;
+
+  /// Who sponsored it there, by name, if it's for her to say whether it's
+  /// posted.
+  final String? sponsoredBy;
+
   const PostInCommunity({
     required this.id,
     required this.name,
@@ -3039,6 +3117,8 @@ class PostInCommunity {
     this.why,
     this.untilMs,
     required this.paused,
+    this.ask,
+    this.sponsoredBy,
   });
 
   @override
@@ -3048,7 +3128,9 @@ class PostInCommunity {
       state.hashCode ^
       why.hashCode ^
       untilMs.hashCode ^
-      paused.hashCode;
+      paused.hashCode ^
+      ask.hashCode ^
+      sponsoredBy.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3060,10 +3142,21 @@ class PostInCommunity {
           state == other.state &&
           why == other.why &&
           untilMs == other.untilMs &&
-          paused == other.paused;
+          paused == other.paused &&
+          ask == other.ask &&
+          sponsoredBy == other.sponsoredBy;
 }
 
-enum PostInState { waiting, unconfirmed, confirmed, tooFew, takenOut, unknown }
+enum PostInState {
+  /// Nothing was asked for: `ask` or `sponsored_by` has what there is.
+  notThere,
+  waiting,
+  unconfirmed,
+  confirmed,
+  tooFew,
+  takenOut,
+  unknown,
+}
 
 class PostProgress {
   final PostStage stage;
@@ -3640,6 +3733,219 @@ class SkyCell {
           lit == other.lit &&
           atX == other.atX &&
           atY == other.atY;
+}
+
+/// A request of hers for a sponsor (Doc 46, R5).
+class SponsorAsk {
+  final String sponsorIdentity;
+
+  /// Their name, or the start of their ID.
+  final String sponsor;
+  final PlatformInt64 askedMs;
+  final SponsorAskState state;
+
+  const SponsorAsk({
+    required this.sponsorIdentity,
+    required this.sponsor,
+    required this.askedMs,
+    required this.state,
+  });
+
+  @override
+  int get hashCode =>
+      sponsorIdentity.hashCode ^
+      sponsor.hashCode ^
+      askedMs.hashCode ^
+      state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorAsk &&
+          runtimeType == other.runtimeType &&
+          sponsorIdentity == other.sponsorIdentity &&
+          sponsor == other.sponsor &&
+          askedMs == other.askedMs &&
+          state == other.state;
+}
+
+enum SponsorAskState {
+  /// Their node hasn't said yet that it has it.
+  onItsWay,
+  asked,
+  sponsored,
+  no,
+
+  /// They can't sponsor there.
+  cant,
+
+  /// Another request of hers there is open with them.
+  oneOpen,
+  outOfTime,
+  unknown,
+}
+
+enum SponsorCame {
+  sponsored,
+
+  /// 10 are open there, or were given in the last 14 days.
+  limit,
+
+  /// She can't sponsor there now.
+  cant,
+
+  /// It was taken back, or ran out.
+  gone,
+  unknown,
+}
+
+/// What came of her yes to one.
+class SponsorOutcome {
+  final SponsorCame came;
+
+  /// When she can sponsor there again, if that's why it wasn't signed.
+  final PlatformInt64? againMs;
+
+  const SponsorOutcome({required this.came, this.againMs});
+
+  @override
+  int get hashCode => came.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorOutcome &&
+          runtimeType == other.runtimeType &&
+          came == other.came &&
+          againMs == other.againMs;
+}
+
+/// Somebody asks her to sponsor a post of theirs.
+class SponsorRequest {
+  final String community;
+  final String communityName;
+  final String authorIdentity;
+  final String author;
+  final String post;
+  final String text;
+
+  /// Photos and videos it has.
+  final int files;
+
+  /// What the post opens with, from its author's node.
+  final String code;
+  final String note;
+  final PlatformInt64 askedMs;
+
+  /// When she can sponsor there again, if she can't now.
+  final PlatformInt64? againMs;
+
+  const SponsorRequest({
+    required this.community,
+    required this.communityName,
+    required this.authorIdentity,
+    required this.author,
+    required this.post,
+    required this.text,
+    required this.files,
+    required this.code,
+    required this.note,
+    required this.askedMs,
+    this.againMs,
+  });
+
+  @override
+  int get hashCode =>
+      community.hashCode ^
+      communityName.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      post.hashCode ^
+      text.hashCode ^
+      files.hashCode ^
+      code.hashCode ^
+      note.hashCode ^
+      askedMs.hashCode ^
+      againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorRequest &&
+          runtimeType == other.runtimeType &&
+          community == other.community &&
+          communityName == other.communityName &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          post == other.post &&
+          text == other.text &&
+          files == other.files &&
+          code == other.code &&
+          note == other.note &&
+          askedMs == other.askedMs &&
+          againMs == other.againMs;
+}
+
+class SponsorshipGiven {
+  final String id;
+  final String post;
+  final String authorIdentity;
+  final String author;
+  final PlatformInt64 givenMs;
+  final SponsorshipState state;
+
+  const SponsorshipGiven({
+    required this.id,
+    required this.post,
+    required this.authorIdentity,
+    required this.author,
+    required this.givenMs,
+    required this.state,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      post.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      givenMs.hashCode ^
+      state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorshipGiven &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          post == other.post &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          givenMs == other.givenMs &&
+          state == other.state;
+}
+
+enum SponsorshipState { open, placed, withdrawn, over, unknown }
+
+/// The sponsorships she gave in a community.
+class SponsorshipsGiven {
+  final List<SponsorshipGiven> given;
+
+  /// When she can give one again, if she can't now.
+  final PlatformInt64? againMs;
+
+  const SponsorshipsGiven({required this.given, this.againMs});
+
+  @override
+  int get hashCode => given.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorshipsGiven &&
+          runtimeType == other.runtimeType &&
+          given == other.given &&
+          againMs == other.againMs;
 }
 
 /// A post's replies, a page at a time.

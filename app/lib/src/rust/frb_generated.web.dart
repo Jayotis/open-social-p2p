@@ -139,6 +139,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedCommunity dco_decode_box_autoadd_shared_community(dynamic raw);
 
   @protected
+  SponsorAsk dco_decode_box_autoadd_sponsor_ask(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -405,6 +408,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PathHop> dco_decode_list_path_hop(dynamic raw);
 
   @protected
+  List<PossibleSponsor> dco_decode_list_possible_sponsor(dynamic raw);
+
+  @protected
   List<Post> dco_decode_list_post(dynamic raw);
 
   @protected
@@ -424,6 +430,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SkyCell> dco_decode_list_sky_cell(dynamic raw);
+
+  @protected
+  List<SponsorRequest> dco_decode_list_sponsor_request(dynamic raw);
+
+  @protected
+  List<SponsorshipGiven> dco_decode_list_sponsorship_given(dynamic raw);
 
   @protected
   List<TrustEntry> dco_decode_list_trust_entry(dynamic raw);
@@ -562,6 +574,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedCommunity? dco_decode_opt_box_autoadd_shared_community(dynamic raw);
 
   @protected
+  SponsorAsk? dco_decode_opt_box_autoadd_sponsor_ask(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -590,6 +605,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PathHop dco_decode_path_hop(dynamic raw);
+
+  @protected
+  PossibleSponsor dco_decode_possible_sponsor(dynamic raw);
 
   @protected
   Post dco_decode_post(dynamic raw);
@@ -647,6 +665,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SkyCell dco_decode_sky_cell(dynamic raw);
+
+  @protected
+  SponsorAsk dco_decode_sponsor_ask(dynamic raw);
+
+  @protected
+  SponsorAskState dco_decode_sponsor_ask_state(dynamic raw);
+
+  @protected
+  SponsorCame dco_decode_sponsor_came(dynamic raw);
+
+  @protected
+  SponsorOutcome dco_decode_sponsor_outcome(dynamic raw);
+
+  @protected
+  SponsorRequest dco_decode_sponsor_request(dynamic raw);
+
+  @protected
+  SponsorshipGiven dco_decode_sponsorship_given(dynamic raw);
+
+  @protected
+  SponsorshipState dco_decode_sponsorship_state(dynamic raw);
+
+  @protected
+  SponsorshipsGiven dco_decode_sponsorships_given(dynamic raw);
 
   @protected
   Thread dco_decode_thread(dynamic raw);
@@ -845,6 +887,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedCommunity sse_decode_box_autoadd_shared_community(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SponsorAsk sse_decode_box_autoadd_sponsor_ask(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -1199,6 +1244,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PathHop> sse_decode_list_path_hop(SseDeserializer deserializer);
 
   @protected
+  List<PossibleSponsor> sse_decode_list_possible_sponsor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<Post> sse_decode_list_post(SseDeserializer deserializer);
 
   @protected
@@ -1222,6 +1272,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SkyCell> sse_decode_list_sky_cell(SseDeserializer deserializer);
+
+  @protected
+  List<SponsorRequest> sse_decode_list_sponsor_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SponsorshipGiven> sse_decode_list_sponsorship_given(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<TrustEntry> sse_decode_list_trust_entry(SseDeserializer deserializer);
@@ -1388,6 +1448,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SponsorAsk? sse_decode_opt_box_autoadd_sponsor_ask(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -1426,6 +1491,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PathHop sse_decode_path_hop(SseDeserializer deserializer);
+
+  @protected
+  PossibleSponsor sse_decode_possible_sponsor(SseDeserializer deserializer);
 
   @protected
   Post sse_decode_post(SseDeserializer deserializer);
@@ -1487,6 +1555,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SkyCell sse_decode_sky_cell(SseDeserializer deserializer);
+
+  @protected
+  SponsorAsk sse_decode_sponsor_ask(SseDeserializer deserializer);
+
+  @protected
+  SponsorAskState sse_decode_sponsor_ask_state(SseDeserializer deserializer);
+
+  @protected
+  SponsorCame sse_decode_sponsor_came(SseDeserializer deserializer);
+
+  @protected
+  SponsorOutcome sse_decode_sponsor_outcome(SseDeserializer deserializer);
+
+  @protected
+  SponsorRequest sse_decode_sponsor_request(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipGiven sse_decode_sponsorship_given(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipState sse_decode_sponsorship_state(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipsGiven sse_decode_sponsorships_given(SseDeserializer deserializer);
 
   @protected
   Thread sse_decode_thread(SseDeserializer deserializer);
@@ -1719,6 +1811,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_shared_community(
     SharedCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sponsor_ask(
+    SponsorAsk self,
     SseSerializer serializer,
   );
 
@@ -2155,6 +2253,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_path_hop(List<PathHop> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_possible_sponsor(
+    List<PossibleSponsor> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_post(List<Post> self, SseSerializer serializer);
 
   @protected
@@ -2186,6 +2290,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_sky_cell(List<SkyCell> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_sponsor_request(
+    List<SponsorRequest> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_sponsorship_given(
+    List<SponsorshipGiven> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_trust_entry(
@@ -2392,6 +2508,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_sponsor_ask(
+    SponsorAsk? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -2435,6 +2557,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_path_hop(PathHop self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_possible_sponsor(
+    PossibleSponsor self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_post(Post self, SseSerializer serializer);
@@ -2507,6 +2635,48 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sky_cell(SkyCell self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_ask(SponsorAsk self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_ask_state(
+    SponsorAskState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsor_came(SponsorCame self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_outcome(
+    SponsorOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsor_request(
+    SponsorRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorship_given(
+    SponsorshipGiven self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorship_state(
+    SponsorshipState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorships_given(
+    SponsorshipsGiven self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_thread(Thread self, SseSerializer serializer);
