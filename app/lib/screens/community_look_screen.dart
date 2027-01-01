@@ -7,6 +7,7 @@ import '../looked_thread.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart' hide CommunityCode;
 import '../theme.dart';
+import '../widgets/community_check.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/person_avatar.dart';
 import '../widgets/sky_bar.dart';
@@ -46,6 +47,9 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
   bool _loading = false;
   String? _error;
   String? _note;
+
+  /// The node being asked now, before any has shown it.
+  String? _asking;
 
   String get _id => widget.code.id;
   String get _name => _seen?.name ?? 'This community';
@@ -93,6 +97,7 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
     }
     Object failed = 'no node is named for it';
     for (final node in nodes) {
+      if (mounted) setState(() => _asking = node);
       try {
         final seen = await _look(node);
         _from = node;
@@ -194,7 +199,15 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
   }
 
   Widget _notYet() {
-    if (_error == null) return const Center(child: CircularProgressIndicator());
+    if (_error == null) {
+      return Padding(
+        padding: const EdgeInsets.all(Space.l),
+        child: Working(switch (_asking) {
+          null => 'Asking your node…',
+          final node => 'Asking ${nodeName(node)} to show it…',
+        }),
+      );
+    }
     return ListView(
       children: [
         EmptyState(

@@ -2645,7 +2645,7 @@ impl OspApp {
 
     /// She opened a link into a community her node carries: what of it is on
     /// the node. A reply the node lacks is asked for first, with what it
-    /// answers, which takes half a minute at most.
+    /// answers, which takes a minute at most.
     pub async fn community_linked(
         &self,
         id: String,

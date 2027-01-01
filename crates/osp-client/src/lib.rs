@@ -54,6 +54,9 @@ use crate::media::MediaServer;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long to wait for an ordinary reply.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait where the node asks a community's other nodes first. It
+/// gives itself a minute for that.
+const ASKING_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long to wait for a post with media: the node transcodes before replying.
 const POST_REPLY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long to wait for a blob the node may first have to fetch, and for
@@ -599,6 +602,10 @@ impl Client {
                 BLOB_REPLY_TIMEOUT
             }
             ClientRequest::HowConnected { .. } => CONNECTED_REPLY_TIMEOUT,
+            ClientRequest::CommunityThreadOpen { .. }
+            | ClientRequest::CommunityLinked { .. }
+            | ClientRequest::CommunityVisit { .. }
+            | ClientRequest::CommunityVisitThread { .. } => ASKING_REPLY_TIMEOUT,
             _ => REPLY_TIMEOUT,
         };
         let replied = async {

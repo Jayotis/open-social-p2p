@@ -31,6 +31,7 @@ class LinksApp extends FakeApp {
   /// What each node shows, by how often it was asked. One that isn't here
   /// doesn't answer.
   final shows = <String, LookedAt Function(int times)>{};
+  Completer<void>? showing;
   LookedInThread Function(int times) talk = (_) =>
       const LookedInThread(replies: [], more: false, full: false);
   final _times = <String, int>{};
@@ -59,6 +60,7 @@ class LinksApp extends FakeApp {
     required String from,
   }) async {
     final times = _time('look $from');
+    await showing?.future;
     final show = shows[from];
     if (show == null) throw Exception('no connection to that node');
     return show(times);
@@ -424,6 +426,18 @@ void main() {
       await open(tester, post: 'peas');
       expect(find.text(notListedWords), findsOneWidget);
       expect(find.byType(LookedThreadScreen), findsNothing);
+    });
+
+    testWidgets('says which node is being asked', (tester) async {
+      app.showing = Completer();
+      await open(tester, settle: false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Asking Node alices to show it…'), findsOneWidget);
+      expect(find.text('Subscribe'), findsNothing);
+      app.showing!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(lookingWords('Gardeners')), findsOneWidget);
     });
 
     testWidgets('asks the next node, and says if none shows it', (
