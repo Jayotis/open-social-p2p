@@ -1,6 +1,6 @@
 # Device checklist: membership in the app (stage 5.7), and what 4.7 left open
 
-**Status:** done on two phones, 2026-12-25 to 28. All 34 steps showed what they say. [The results](#results) are at the end, with [what was corrected on the way](#corrected-on-the-way) and [what was found and isn't corrected](#found-and-not-corrected). It covers what [Doc 45](../45-p12-5-7-membership-interface.md) had left to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that could be caused now. The two pull requests of stage 5.7 stay drafts until they've been reviewed.
+**Status:** done on two phones, 2026-12-25 to 28. All 34 steps showed what they say. [The results](#results) are at the end, with [what was corrected on the way](#corrected-on-the-way) and [what was found, and corrected after it](#found-and-corrected-after-the-check). **[A shorter check](#after-the-corrections) of those corrections, with main brought in, isn't done yet.** It covers what [Doc 45](../45-p12-5-7-membership-interface.md) had left to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that could be caused now. The two pull requests of stage 5.7 stay drafts until they've been reviewed.
 
 **Tried on the nodes alone, 2026-12-24.** Four nodes on one computer went through every step but 8 and 18, which are the phone's alone, with a command for each tap. Several causes and waits below were corrected from that. So was stage 5.7 itself: Activity said that a community isn't arriving any more within minutes, and it was to say so after hours. None of that was a check of the app, so every step was still to be done on phones.
 
@@ -130,7 +130,7 @@ The phones keep the right date, so the days they name lie ahead, and have their 
 
 | Condition | Why | What covers it |
 | --- | --- | --- |
-| "Out of date: it needs more room to stay up to date" | It comes only when a deletion arrives and finds no room. No screen or command deletes a post in a community yet: stage 6.3 brings it | `community_budget.rs`, app tests |
+| "Out of date: it needs more room to stay up to date" | It comes only when a deletion arrives and finds no room. When the check was made, no screen or command deleted a post in a community. Stage 6.3 has brought that since, and it wasn't tried | `community_budget.rs`, app tests |
 | "Keeps only recent membership history" | It needs more than 1 MB of records a community can't do without, with vouches older than 30 days among them: a large community, months old | `community_budget.rs`, app tests |
 | "Your earlier leaving isn't settled…" | It needs a membership record she signed on another machine, which this node never got. An identity lives on one node today | The node's tests of the outbox, app tests |
 | Restricted | Stage 10. No command makes it | App tests |
@@ -166,7 +166,7 @@ An app from before #605 has no *Cancel* of its own ([Doc 43](../43-p12-community
 | 33 | Yes | 45 days ahead, at once. Both pages had been left open, and changed by themselves. A lapsed founder's page has no *Suggested Writers*. Nothing of a lapse in Activity, as decided |
 | 34 | Yes | Walks was confirmed by Bob's node 78 seconds after she left. 76 days ahead, both were given up within a round. Activity and the list say of each what's written, and so did the notification, one for the two, with the app closed. (Android had been holding that check back for 6 minutes, so it was started by command.) |
 
-**The code.** Steps 1 to 25, 28 and the Front Page's were done with this branch at 6a9d8c6, and 26, 27 and the end of 29 with the corrected app on the phones (59ee981). From step 32's first day on, the nodes ran 59ee981 and the phones a0f0474. Since then main has been merged into the branch, with [#632](https://github.com/Jayotis/open-social-p2p/pull/632), and that build hasn't been on a phone.
+**The code.** Steps 1 to 25, 28 and the Front Page's were done with this branch at 6a9d8c6, and 26, 27 and the end of 29 with the corrected app on the phones (59ee981). From step 32's first day on, the nodes ran 59ee981 and the phones a0f0474. Since then main has been merged into the branch twice: on 2026-12-26 with [#632](https://github.com/Jayotis/open-social-p2p/pull/632), and on 2027-01-01 with stage 6. No build with either has been on a phone.
 
 ### Corrected on the way
 
@@ -178,15 +178,28 @@ Four in the app ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)) an
 - **The page of a community paused for want of room** didn't say that it resumes by itself when there's room.
 - **An offer still open was told a second time** after a pause for want of room (the node).
 
-### Found, and not corrected
+### Found, and corrected after the check
 
-None of these kept a step from showing what it should. They're for the maintainer to decide.
+None of these kept a step from showing what it should. On 2026-12-28 the maintainer asked for the first three to be corrected before any merge. They were on 2027-01-01, each with a test that fails without it.
 
-| What | Where it was seen | Whose |
+| What was seen | Step | Now |
 | --- | --- | --- |
-| **Activity left open goes stale.** When the app comes back from the background with Activity on the screen, the page isn't read again. Two days later Kim's still listed four communities as not arriving, though all four had been back since that afternoon, and it didn't say that she had become a member. Its notification stayed as well. Pulling the page down puts it right. By the code, so does coming in by the notification, which opens the page anew. The communities' own pages do follow | 32 | The app's |
-| **"You're a member here" to somebody who isn't one now.** The question before she unsubscribes begins so also when her membership has lapsed. That leaving is public is right, since she has been a member | 34 | The app's words |
-| **A long lapse reads as never.** Kim's membership of Birds rested on two vouches. A node lets go of a vouch 60 days after its date, unless another's proof needs it ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md)). At 45 days her page said that her membership had lapsed. At 76 it said "You're not a member of Birds yet", though she had been one. Her node still knows it, so leaving is public all the same, and the question says "You're a member here". A founding membership isn't affected | 34 | The node's |
-| **"Subscribed today" the morning after.** The page counts periods of 24 hours, not dates | 30 | The app's, from 4.7 |
+| **Activity left open went stale.** When the app came back from the background with Activity on the screen, the page wasn't read again. Two days later Kim's still listed four communities as not arriving, though all four had been back since that afternoon, and it didn't say that she had become a member. Its notification stayed as well. Pulling the page down put it right | 32 | It's read again. What she sees then is marked read, and Activity's notification goes, no other. If that read fails nothing goes, and it's made once more when her node answers |
+| **"You're a member here" to somebody who isn't one now.** The question before she unsubscribes began so also when her membership had lapsed. That leaving is public was right, since she had been a member | 34 | "You've been a member here, so leaving is public". A Writer whose membership lapsed reads "You won't be a Writer again either: if you rejoin, it's as a Reader." |
+| **A long lapse read as never.** Kim's membership of Birds rested on two vouches. A node lets go of a vouch 60 days after its date, unless another's proof needs it ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md)). At 45 days her page said that her membership had lapsed. At 76 it said "You're not a member of Birds yet", though she had been one | 34 | "Your membership lapsed, and your node no longer has the date." ([Doc 45](../45-p12-5-7-membership-interface.md#corrected-after-the-device-check-2027-01-01) says how her node knows, and has a wrong date that was corrected with it) |
+| **"Subscribed today" the morning after.** The page counted periods of 24 hours, not dates | 30 | It counts dates. That was corrected on 2026-12-26 already ([#631](https://github.com/Jayotis/open-social-p2p/pull/631)), and the build on the phones was older. This page called it open until 2027-01-01 |
 
 And one that is as designed, but reads oddly: Bob made a community that no other node carries any more. He's told that it "isn't arriving any more", and that he can add a contact. His node has all of it.
+
+## After the corrections
+
+**Not done yet.** These show the corrections on a build with main in it, and what else the two merges could have touched: where she stands, leaving publicly, Activity's notification, and the warning that her own node can't be reached. The 34 steps aren't repeated, unless one of these goes otherwise. The nodes are those of the check, at the later date of step 34.
+
+| # | Do | See |
+| --- | --- | --- |
+| 35 | On Bob's node, make a test community with Kim as a member and Bob as its founder. Kim's phone: subscribe to it. Tap *Unsubscribe*, read the question, and cancel it | "You're a Reader in …". The question: "You're a member here, so leaving is public" |
+| 36 | Kim's phone: open Activity, and put the app in the background with it open. On Bob's node, recognize her there. Wait for the notification, and bring the app back by its icon, not by the notification | The offer is in the page, without pulling it down. The notification is gone |
+| 37 | Put the app in the background again, with Activity open. Stop Kim's node, and wait for "Can't reach your node": two of the phone's checks, so about half an hour. Bring the app back by its icon. Then start her node | "Couldn't load your activity", over what was there, and the warning stays. With the node back, the page is read by itself within a minute, and the warning goes |
+| 38 | Birds on Kim's phone, where her membership lapsed more than a month before | "Your membership lapsed, and your node no longer has the date. It comes back on its own when your node has helped other members again." In the list, "Your membership lapsed" |
+| 39 | There, *Unsubscribe*, and confirm | "You've been a member here, so leaving is public". Then Birds is under *Communities you left* |
+| 40 | The morning after step 35, that community's page | "Subscribed yesterday" |

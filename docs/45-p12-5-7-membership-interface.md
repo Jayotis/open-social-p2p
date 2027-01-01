@@ -1,6 +1,6 @@
 # P12 stage 5.7: membership in the app
 
-**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24) and [what's said of a small community's leaving](#a-small-communitys-leaving-decided-2026-12-24). It was [checked on two phones](#seen-on-two-phones-2026-12-25-to-28) from 2026-12-25 to 28. Both stay drafts until they've been reviewed. It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
+**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24) and [what's said of a small community's leaving](#a-small-communitys-leaving-decided-2026-12-24). It was [checked on two phones](#seen-on-two-phones-2026-12-25-to-28) from 2026-12-25 to 28, and [what that found was corrected](#corrected-after-the-device-check-2027-01-01) by 2027-01-01. Both stay drafts until they've been reviewed. It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
 
 ## What it is
 
@@ -20,6 +20,7 @@ It sits behind the Front Page switch in Advanced, with the rest of communities. 
 | --- | --- |
 | A member | "You're a Reader in Gardeners. Your membership renews on its own while your node keeps helping." The same for a Writer, Moderator or Founder |
 | Lapsed | "Your membership lapsed on 3 March. It comes back on its own when your node has helped other members again." To a Writer it adds that she'll be one again when it does, and to a Founder that she's still one and can act as one then |
+| Lapsed so long ago that her node no longer has the date | "Your membership lapsed, and your node no longer has the date." Then the same as above |
 | Left, and a member again soon | "You left on 3 March, and coming back takes at least 24 hours. You'll be a member again from 09:00 tomorrow." |
 | Left, with nothing yet to come back on | "You left on 3 March, so you're not a member now. Your membership comes back on its own when your node has helped other members again." |
 | Restricted | "Your membership in Gardeners is restricted, so you can't act as a member there now. You're still subscribed." |
@@ -41,7 +42,7 @@ It sits behind the Front Page switch in Advanced, with the rest of communities. 
 
 ***Suggested Writers*,** for a moderator or founder: Readers whom members suggested, and Readers whose nodes helped hers, each with why. *Recognize* asks first, and says that it's public and can't be taken back. The list is her own node's and goes to nobody.
 
-**Leaving.** The question before she unsubscribes adds that it also ends her being a Writer, Moderator or Founder, if she is one. A community she left stays on the list until 3 other nodes have confirmed her leaving. Her node sends it for 30 days at most, and a small community may not have 3 others. So the list tells a leaving nobody confirmed from one that somebody did:
+**Leaving.** The question before she unsubscribes says when leaving is public. To a member: "You're a member here, so leaving is public". To somebody who has been one and isn't now, as when her membership lapsed: "You've been a member here, so leaving is public". It adds that it also ends her being a Writer, Moderator or Founder, if she is one. A Writer whose membership lapsed isn't one now, so to her it says "You won't be a Writer again either: if you rejoin, it's as a Reader." A community she left stays on the list until 3 other nodes have confirmed her leaving. Her node sends it for 30 days at most, and a small community may not have 3 others. So the list tells a leaving nobody confirmed from one that somebody did:
 
 | Confirmed by | While her node sends it | After 30 days |
 | --- | --- | --- |
@@ -61,6 +62,8 @@ Each once, in Activity and in the phone's notification, in the same words. Tappi
 | "Your leaving of Gardeners couldn't be delivered" | Kim, when no other node confirmed it in 30 days |
 | "Fewer than 3 nodes confirmed your leaving of Gardeners" | Kim, when 1 or 2 did in 30 days. It adds that it did reach the community |
 
+**The page is read again when she comes back to it,** from a page it opened, or to the app with Activity on the screen. What she sees then is marked read, and Activity's notification goes. That one alone: the warning that her own node can't be reached stays for as long as that's so ([ADR 0006](decisions/0006-desktop-first-always-on-node.md#amendment-2026-12-26-the-owner-is-warned-when-her-node-cant-be-reached)).
+
 Renewing, lapsing, coming back, vouching, hosting and syncing are silent. They show where she looks for them. Someone she has blocked isn't named in Activity, and the community's page still has what they did there. With the Front Page switched off, none of these entries shows or counts in the bell.
 
 ## What no screen shows
@@ -73,7 +76,7 @@ What was missing is in the last column. The app and its node are the same projec
 
 | Need | On the node before | Added |
 | --- | --- | --- |
-| Where she stands | Worked out, and told to no app | With each subscription: her standing, since when, the hour after a leaving, what she is, the vouching switch, and the open offers |
+| Where she stands | Worked out, and told to no app | With each subscription: her standing, since when (while her node has the date), the hour after a leaving, what she is, the vouching switch, and the open offers |
 | The vouching switch | A request | The app's way to it |
 | Accept an offer, stop being a Writer, recognize someone | Requests (5.4b) | The app's way to them |
 | Whom she might recognize | A request (5.4b) | Their names where the node has them, and until when an offer to them is open |
@@ -89,7 +92,18 @@ What was missing is in the last column. The app and its node are the same projec
 - **A community's name was shown as its founder wrote it,** with any characters that act on a terminal or turn text around. It's cleaned on the node now, as people's names are.
 - **An offer was told a second time after a pause for room.** Kim's node lets go of a community's records when they don't fit its share. It took an offer among them for gone, and with the records back, for a new one. Her phone told her twice. Now the entry waits until the community is back. The device check showed it.
 
-The device check also showed four faults of the app's, corrected in #619. [The results](testing/p12-5-7-device-checklist.md#corrected-on-the-way) list them, with [what isn't corrected](testing/p12-5-7-device-checklist.md#found-and-not-corrected).
+The device check also showed four faults of the app's, corrected in #619 while it went on: [the results](testing/p12-5-7-device-checklist.md#corrected-on-the-way) list them.
+
+## Corrected after the device check, 2027-01-01
+
+The check found four more things, none of which kept a step from showing what it should. The maintainer asked for them to be corrected before any merge, and one had been already. [The results](testing/p12-5-7-device-checklist.md#found-and-corrected-after-the-check) say where each was seen.
+
+- **Activity left open went stale.** It wasn't read again when the app came back with it on the screen. After two days it still listed what was long over. Now it is, as [above](#what-activity-tells-her). Nothing is marked read for a read that failed, or whose answer came after she had left again.
+- **The question before leaving called somebody a member who isn't one now.** It tells the two apart since, [as above](#what-she-reads).
+- **A long lapse read as never** (#618). Her node lets go of a vouch 60 days after its date, and with the vouches went all that showed she had been a member. It had kept a note of when it last saw her one ([ADR 0048, 5.3c](decisions/0048-community-standing-and-sponsorship.md#decided-while-building)), which is why her leaving stayed public. What she's told goes by that note now.
+  - **No date is made up.** The note's own isn't told: a node that was off when the membership ran out noted an earlier one. And a date before the note isn't told any more. Somebody who stayed a member by vouches after their founding membership ended was told that older end, once the vouches had gone.
+  - **No rule changed.** Vouches go as before. Standing, offers, and what leaving takes are what they were.
+- **"Subscribed today" the morning after** had been corrected on 2026-12-26 ([#631](https://github.com/Jayotis/open-social-p2p/pull/631)). The build on the phones was older.
 
 ## For the maintainer
 
@@ -148,7 +162,7 @@ The app's tests cover each state and message from fixed answers, also at a phone
 
 **Not seen on a device:** a restricted membership (stage 10), and any of it on an iPhone.
 
-**What was checked is the code before [#632](https://github.com/Jayotis/open-social-p2p/pull/632).** Main has been merged in since, with the warning that her own node can't be reached. That warning was tried on both phones by itself, and the two together weren't.
+**What was checked is the code before [#632](https://github.com/Jayotis/open-social-p2p/pull/632).** Main has been merged in since: with the warning that her own node can't be reached, and on 2027-01-01 with stage 6. The corrections above came after the check as well. [A shorter check](testing/p12-5-7-device-checklist.md#after-the-corrections) of all that is on the list, and isn't done yet. The warning was tried on both phones by itself.
 
 ## Stage 5's exit
 
