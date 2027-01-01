@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
@@ -21,6 +22,17 @@ const _maxCommunities = 20;
 
 /// Ask before uploading more than this on mobile data.
 const _mobileDataWarnBytes = 20 << 20;
+
+/// A post was discarded, and her node didn't say that it heard.
+const discardedUnheardWords =
+    "Discarded on this phone. Your node didn't answer: if it has all of the "
+    "post already, it publishes it, and you can delete it then.";
+
+/// Before she discards one that her node may have.
+String discardWords({required bool heard}) => heard
+    ? "It hasn't been published. What was sent so far is deleted."
+    : "Your node hasn't answered, so it may have the post already. If it has "
+          'all of it, it publishes it.';
 
 /// Opens the phone's picker for up to `room` photos or videos.
 typedef PickMedia = Future<List<XFile>> Function(int room);
@@ -124,6 +136,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// The post is kept on the phone after failing: try again or discard.
   bool _kept = false;
 
+  /// The node said why it didn't take it: she can change it and post that.
+  bool _refused = false;
+
+  /// The node didn't answer when it was tried last.
+  bool _unheard = false;
+
   /// The communities it goes to as well: their names by their codes.
   final _communities = <String, String>{};
 
@@ -134,8 +152,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
   int get _totalBytes => _files.fold(0, (sum, f) => sum + f.size);
   bool get _busy => _sending != null || _discarding;
 
-  /// The text and files can't change once the post is on its way.
-  bool get _frozen => _busy || _kept;
+  /// The text, files and communities can't change once the post is on its
+  /// way, unless the node refused it.
+  bool get _frozen => _busy || _kept && !_refused;
 
   @override
   void initState() {
@@ -146,7 +165,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     for (final id in unsent?.communities ?? const <String>[]) {
       _communities[id] = 'A community';
     }
-    _askWhere();
+    if (widget.node.frontPage) _askWhere();
     if (unsent != null) {
       _text.text = unsent.text;
       for (final f in unsent.files) {
@@ -172,7 +191,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
   void _nodeChanged() {
     if (!mounted) return;
     final online = widget.node.reachability == Reachability.online;
-    if (online && !_online && !_canPlace) _askWhere();
+    if (online && !_online && !_canPlace && widget.node.frontPage) {
+      _askWhere();
+    }
     _online = online;
     if (_sending == null || _waiting) return;
     if (widget.node.phoneOffline) {
@@ -269,7 +290,18 @@ class _ComposeScreenState extends State<ComposeScreen> {
       );
       if (go != true) return;
     }
-    if (widget.node.app.pendingPost() != null) {
+    final pending = widget.node.app.pendingPost();
+    if (_kept && pending != null) {
+      // This one, which the node refused.
+      if (_same(pending)) return _send(widget.node.app.continuePost());
+      try {
+        await widget.node.discardPost(keepFiles: true);
+      } catch (e) {
+        if (mounted) setState(() => _error = describeError(e));
+        return;
+      }
+      if (!mounted) return;
+    } else if (pending != null) {
       final go = await _ask(
         title: 'Discard the unsent post?',
         text:
@@ -318,8 +350,20 @@ class _ComposeScreenState extends State<ComposeScreen> {
     );
   }
 
+  /// Whether what's on the screen is what was sent before.
+  bool _same(UnsentPost kept) =>
+      kept.text == _text.text.trim() &&
+      listEquals(
+        [for (final f in kept.files) f.path],
+        [for (final f in _files) f.file.path],
+      ) &&
+      setEquals({...?kept.communities}, _communities.keys.toSet());
+
   void _send(Stream<PostProgress> stream) {
     setState(() {
+      _kept = false;
+      _refused = false;
+      _unheard = false;
       _error = null;
       _progress = null;
       _waiting = false;
@@ -336,7 +380,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
           case PostStage.done:
             _finish(null, post: p.message);
           case PostStage.failed:
-            _finish(_failure(p), kept: p.kept);
+            _finish(_failure(p), kept: p.kept, unheard: p.noContact);
           case PostStage.waiting:
             setState(() => _waiting = true);
             _notify();
@@ -408,10 +452,15 @@ class _ComposeScreenState extends State<ComposeScreen> {
     if (post != null && _communities.isNotEmpty) {
       try {
         final places = await widget.node.app.postPlaces(post: post);
+        final left = [
+          for (final MapEntry(key: id, value: name) in _communities.entries)
+            if (!places.any((p) => p.id == id)) name,
+        ];
         words = [
           words,
           for (final p in places)
             if (p.state == PostInState.waiting) placeWords(p),
+          if (left.isNotEmpty) leftOutWords(left),
         ].join(' ');
       } catch (e) {
         debugPrint("Couldn't ask where a new post stands: $e");
@@ -421,7 +470,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   /// [post] is the new post's ID, once it's out.
-  void _finish(String? error, {bool kept = false, String? post}) {
+  void _finish(
+    String? error, {
+    bool kept = false,
+    bool unheard = false,
+    String? post,
+  }) {
     widget.node.uploading = false;
     _background.stop(sent: error == null);
     _sending?.cancel();
@@ -440,6 +494,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
     setState(() {
       _error = error;
       _kept = kept;
+      _unheard = unheard;
+      _refused = kept && !unheard;
     });
   }
 
@@ -447,7 +503,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Future<void> _discard() async {
     final go = await _ask(
       title: 'Discard this post?',
-      text: "It hasn't been published. What was sent so far is deleted.",
+      text: discardWords(heard: !_waiting && !_unheard),
       no: 'Keep it',
       yes: 'Discard',
     );
@@ -459,8 +515,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
     _background.stop();
     String message;
     try {
-      await widget.node.discardPost();
-      message = 'Post discarded.';
+      message = await widget.node.discardPost()
+          ? 'Post discarded.'
+          : discardedUnheardWords;
     } catch (e) {
       message = 'Too late to discard: ${describeError(e)}';
     }
@@ -557,7 +614,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            if (_canPlace || _communities.isNotEmpty) ...[
+            // One that goes to communities says so, whatever is switched off.
+            if (_canPlace && widget.node.frontPage ||
+                _communities.isNotEmpty) ...[
               WhereRow(
                 communities: _communities,
                 onAdd: _frozen || _communities.length >= _maxCommunities
@@ -655,7 +714,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
             if (_kept && !_busy) ...[
               const SizedBox(height: 8),
               Text(
-                'The post is kept on this phone, to try again later.',
+                _refused
+                    ? 'You can change it and post it again. Until then it is '
+                          'kept on this phone as it was.'
+                    : 'The post is kept on this phone, to try again later.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
@@ -663,11 +725,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(onPressed: _discard, child: const Text('Discard')),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () => _send(widget.node.app.continuePost()),
-                    child: const Text('Try again'),
-                  ),
+                  if (!_refused) ...[
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () => _send(widget.node.app.continuePost()),
+                      child: const Text('Try again'),
+                    ),
+                  ],
                 ],
               ),
             ],

@@ -311,6 +311,12 @@ async fn a_post_stands_in_each_community_on_its_own() {
         .await
         .expect("ffmpeg must be installed");
     assert!(made.success());
+    // With it some words for Gardeners and Film, which she left since.
+    call(
+        &kim,
+        ClientRequest::CommunityUnsubscribe { community: film },
+    )
+    .await;
     kim.shutdown().await.unwrap();
     let home = root.join("Kim");
     let (phone, upload) = (
@@ -336,25 +342,46 @@ async fn a_post_stands_in_each_community_on_its_own() {
             ],
         )
         .unwrap();
+    rusqlite::Connection::open(home.join("osp.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO uploads (device, id, content, files, state, updated_ms, communities)
+             VALUES (?1, ?2, 'Wind', '[]', 'receiving', ?3, ?4)",
+            rusqlite::params![
+                phone.to_string(),
+                UploadId::from_bytes([2; 32]).to_string(),
+                osp_proto::clock::now_ms(),
+                serde_json::to_string(&[gardeners, film]).unwrap(),
+            ],
+        )
+        .unwrap();
     let folder = home.join("uploads").join(format!("{phone}-{upload}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy(&clip, folder.join("0.mp4")).unwrap();
     let kim = spawn(root, &net, "Kim").await;
-    let vines = async {
-        loop {
-            let ClientResponse::Feed { items } = call(&kim, ClientRequest::Feed { limit: 9 }).await
-            else {
-                panic!("no feed");
-            };
-            if let Some(found) = items.iter().find(|i| i.content == "Vines") {
-                return found.id;
+    let out = async |content: &str| {
+        let found = async {
+            loop {
+                let request = ClientRequest::Feed { limit: 9 };
+                let ClientResponse::Feed { items } = call(&kim, request).await else {
+                    panic!("no feed");
+                };
+                if let Some(found) = items.iter().find(|i| i.content == content) {
+                    return found.id;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        };
+        tokio::time::timeout(Duration::from_secs(60), found)
+            .await
+            .expect("it wasn't posted")
     };
-    let vines = tokio::time::timeout(Duration::from_secs(60), vines)
-        .await
-        .expect("the video wasn't posted");
+    let (vines, wind) = (out("Vines").await, out("Wind").await);
+    assert_eq!(
+        places(&kim, wind).await,
+        named(&[("Gardeners", Unconfirmed, None)]),
+        "nothing waits for her to come back to Film"
+    );
     assert_eq!(
         places(&kim, vines).await,
         named(&[("Gardeners", Unconfirmed, None)]),
@@ -372,10 +399,27 @@ async fn a_post_stands_in_each_community_on_its_own() {
         (46 * 3600 * 1000..48 * 3600 * 1000).contains(&left),
         "{left}"
     );
-    assert_eq!(
-        destinations(&kim, Some(vines)).await,
-        may(Sponsored, Paused, Unknown, Yes)
-    );
+    let mut without_film = may(Sponsored, Paused, Unknown, Yes);
+    without_film.retain(|(name, _)| name != "Film");
+    assert_eq!(destinations(&kim, Some(vines)).await, without_film);
+    // She asks for that, and it waits, as nobody has read her list today. On
+    // her other phone she takes it out. It isn't put back when somebody has.
+    let again = ClientRequest::CommunityPlace {
+        community: gardeners,
+        post: vines,
+    };
+    call(&kim, again).await;
+    let waits = named(&[("Gardeners", Waiting, Some(NobodyRead))]);
+    assert_eq!(places(&kim, vines).await, waits);
+    let withdraw = ClientRequest::CommunityWithdraw {
+        community: gardeners,
+        post: vines,
+    };
+    call(&kim, withdraw).await;
+    let taken_out = named(&[("Gardeners", TakenOut, None)]);
+    assert_eq!(places(&kim, vines).await, taken_out);
+    pull(&[&alice, &jo, &kim]).await;
+    assert_eq!(places(&kim, vines).await, taken_out);
 
     // Deleting a post takes it out of each community, and its line with it.
     call(&kim, ClientRequest::Delete { id: tomatoes }).await;

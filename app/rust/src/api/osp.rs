@@ -1509,9 +1509,10 @@ impl OspApp {
     }
 
     /// Stops the post being sent, if any, and discards the pending post on
-    /// the phone and the node. Fails with the node's reason if it's too
-    /// late: the node is preparing the post, or published it.
-    pub async fn discard_post(&self) -> Result<()> {
+    /// the phone and the node. Whether the node answered: if it didn't, and
+    /// has all of the post, it publishes it. Fails with the node's reason if
+    /// it's too late: the node is preparing the post, or published it.
+    pub async fn discard_post(&self) -> Result<bool> {
         let stop = self
             .stop_post
             .lock()
@@ -2723,12 +2724,10 @@ impl OspApp {
 fn report_to(sink: StreamSink<PostProgress>) -> impl Fn(osp_client::PostProgress) {
     move |p| {
         let report = match p {
-            osp_client::PostProgress::Sending { sent, total } if sent < total => {
+            osp_client::PostProgress::Sending { sent, total } => {
                 progress(PostStage::Sending, sent, total)
             }
-            osp_client::PostProgress::Sending { sent, total } => {
-                progress(PostStage::Processing, sent, total)
-            }
+            osp_client::PostProgress::Received => progress(PostStage::Processing, 0, 0),
             osp_client::PostProgress::Waiting => progress(PostStage::Waiting, 0, 0),
         };
         let _ = sink.add(report);
@@ -3754,6 +3753,8 @@ pub struct PostInCommunity {
     pub why: Option<PostWaitsFor>,
     /// Until when one too few members' nodes saw in time is shown.
     pub until_ms: Option<i64>,
+    /// The community is paused: what she does about it goes there later.
+    pub paused: bool,
 }
 
 pub enum PostInState {
@@ -3773,6 +3774,8 @@ pub enum PostWaitsFor {
     Paused,
     Settling,
     Sponsor,
+    /// Room on the node for the owner's own post there.
+    Room,
     Unknown,
 }
 
@@ -3796,9 +3799,11 @@ impl From<rpc::PlacedIn> for PostInCommunity {
                 Why::Paused => PostWaitsFor::Paused,
                 Why::Settling => PostWaitsFor::Settling,
                 Why::NeedsSponsor => PostWaitsFor::Sponsor,
+                Why::NoRoom => PostWaitsFor::Room,
                 Why::TooSoon | Why::There | Why::Unknown => PostWaitsFor::Unknown,
             }),
             until_ms: p.until_ms,
+            paused: p.paused,
         }
     }
 }

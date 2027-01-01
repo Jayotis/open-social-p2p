@@ -22,6 +22,10 @@ class PostingNode extends FakeApp {
 
   /// What was published, each with the communities it goes to.
   final published = <(String, List<String>)>[];
+
+  /// How often the one that's kept was sent again as it is, and discarded.
+  int continued = 0;
+  int discards = 0;
   final sending = StreamController<PostProgress>.broadcast();
   UnsentPost? pending;
 
@@ -61,7 +65,17 @@ class PostingNode extends FakeApp {
   Future<UnsentStatus?> unsentStatus() async => null;
 
   @override
-  Stream<PostProgress> continuePost() => sending.stream;
+  Stream<PostProgress> continuePost() {
+    continued++;
+    return sending.stream;
+  }
+
+  @override
+  Future<bool> discardPost() async {
+    discards++;
+    pending = null;
+    return true;
+  }
 
   @override
   Stream<PostProgress> post({
@@ -92,13 +106,25 @@ class PostingNode extends FakeApp {
     places = [
       for (final p in places)
         if (p.id != id) p,
-      PostInCommunity(id: id, name: name, state: state, why: why),
+      PostInCommunity(
+        id: id,
+        name: name,
+        state: state,
+        why: why,
+        paused: false,
+      ),
     ];
   }
 
   @override
   Future<List<PostInCommunity>> postPlaces({required String post}) async =>
       places;
+
+  /// It did what it was asked, and the answer got lost on the way.
+  bool answerLost = false;
+
+  /// The post that waits was taken out before.
+  bool wasTakenOut = false;
 
   @override
   Future<void> communityPlace({
@@ -108,6 +134,7 @@ class PostingNode extends FakeApp {
     asked.add('place $id');
     if (refuses case final e?) throw e;
     _stands(id, PostInState.waiting, why: PostWaitsFor.anotherNode);
+    if (answerLost) throw Exception('the connection was lost');
   }
 
   @override
@@ -120,10 +147,15 @@ class PostingNode extends FakeApp {
       _stands(id, PostInState.unconfirmed);
       throw Exception('too late');
     }
-    places = [
-      for (final p in places)
-        if (p.id != id) p,
-    ];
+    if (wasTakenOut) {
+      _stands(id, PostInState.takenOut);
+    } else {
+      places = [
+        for (final p in places)
+          if (p.id != id) p,
+      ];
+    }
+    if (answerLost) throw Exception('the connection was lost');
   }
 
   @override
@@ -153,12 +185,14 @@ PostInCommunity stands(
   PostWaitsFor? why,
   int? until,
   String name = 'Gardeners',
+  bool paused = false,
 }) => PostInCommunity(
   id: name.toLowerCase(),
   name: name,
   state: state,
   why: why,
   untilMs: until,
+  paused: paused,
 );
 
 /// The node has published it.
@@ -193,6 +227,7 @@ void main() {
             ),
           )
           ..paired = const NodeInfo(name: 'Kim', identity: 'id-Kim', paired: '')
+          ..frontPage = true
           ..reachability = Reachability.online;
   });
   tearDown(() => root.deleteSync(recursive: true));
@@ -344,6 +379,70 @@ void main() {
       expect(app.published.single.$2, isEmpty);
     });
 
+    testWidgets('with the Front Page switched off has nothing of communities', (
+      tester,
+    ) async {
+      app.destinations = [to('Gardeners')];
+      node.frontPage = false;
+      await compose(tester);
+      expect(find.text('Where'), findsNothing);
+    });
+
+    testWidgets('that her node refused can be changed and posted again', (
+      tester,
+    ) async {
+      app.destinations = [
+        to('Birds', profile: CommunityShowsProfile.posted),
+        to('Gardeners', profile: CommunityShowsProfile.posted),
+      ];
+      await compose(tester);
+      for (final name in ['Birds', 'Gardeners']) {
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(ListTile, name));
+        await tester.pumpAndSettle();
+      }
+      await send(tester, 'Tomatoes are in');
+      void refused() {
+        app
+          ..pending = const UnsentPost(
+            text: 'Tomatoes are in',
+            files: [],
+            started: '2026-12-01T00:00:00Z',
+            communities: ['birds', 'gardeners'],
+          )
+          ..sending.add(
+            const PostProgress(
+              stage: PostStage.failed,
+              sent: 0,
+              total: 0,
+              message: "you aren't subscribed to one of them",
+              kept: true,
+              noContact: false,
+            ),
+          );
+      }
+
+      refused();
+      await tester.pumpAndSettle();
+      expect(find.textContaining("aren't subscribed"), findsOneWidget);
+      // As it was it's sent on, and not as a new one.
+      await tester.tap(find.widgetWithText(FilledButton, 'Post'));
+      await tester.pump();
+      expect((app.continued, app.discards), (1, 0));
+      refused();
+      await tester.pumpAndSettle();
+
+      // Without Birds, and with other words, it's another one.
+      await tester.tap(find.byTooltip('Not in Birds'));
+      await tester.pumpAndSettle();
+      app.published.clear();
+      await send(tester, 'Tomatoes are in, and beans');
+      expect((app.continued, app.discards), (1, 1));
+      expect(app.published.single.$1, 'Tomatoes are in, and beans');
+      expect(app.published.single.$2, ['gardeners']);
+    });
+
     testWidgets('that did not finish still goes where it was to', (
       tester,
     ) async {
@@ -358,6 +457,8 @@ void main() {
       await compose(tester, unsent: app.pending);
       expect(find.widgetWithText(Chip, 'Gardeners'), findsOneWidget);
       // On its way: where it goes can't change.
+      expect(app.continued, 1);
+      expect(app.published, isEmpty);
       expect(find.byTooltip('Not in Gardeners'), findsNothing);
       expect(
         tester.widget<ActionChip>(find.byType(ActionChip)).onPressed,
@@ -402,6 +503,21 @@ void main() {
       expect(find.text("Show what's new"), findsNothing);
     });
 
+    testWidgets('says that a post from there is not in it if she left '
+        'meanwhile', (tester) async {
+      app.destinations = [
+        to('Gardeners', profile: CommunityShowsProfile.posted),
+      ];
+      await open(tester);
+      await send(tester, 'Tomatoes are in');
+      app.sending.add(out('tomatoes'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Posted. ${leftOutWords(['Gardeners'])}'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('says where a post from there waits', (tester) async {
       app.destinations = [
         to('Gardeners', profile: CommunityShowsProfile.posted),
@@ -429,6 +545,15 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(ComposeScreen), findsNothing);
+    });
+
+    testWidgets('says so where her node is still checking it', (tester) async {
+      app.destinations = [to('Birds')];
+      await open(tester);
+      expect(
+        find.text('Your node is still checking this community.'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('has the button off while her node is away', (tester) async {
@@ -503,6 +628,9 @@ void main() {
             'there if you may.',
         stands(PostInState.waiting, why: PostWaitsFor.sponsor):
             'It needs a sponsor in Gardeners.',
+        stands(PostInState.waiting, why: PostWaitsFor.room):
+            'Your node has no room for your own post in Gardeners. You can '
+            'give this community more.',
         stands(PostInState.unconfirmed): 'In Gardeners, not confirmed yet',
         stands(PostInState.confirmed): 'In Gardeners',
         stands(PostInState.tooFew, until: soon.millisecondsSinceEpoch):
@@ -575,6 +703,35 @@ void main() {
       expect(find.textContaining('Not confirmed in Gardeners'), findsOneWidget);
     });
 
+    testWidgets('what was done is not said to have failed when only the '
+        'answer got lost', (tester) async {
+      // She had taken it out, asked for it back, and takes that back.
+      app
+        ..places = [stands(PostInState.waiting, why: PostWaitsFor.nextRound)]
+        ..wasTakenOut = true
+        ..answerLost = true;
+      await card(tester);
+      await choose(tester, "Don't post it there");
+      expect(find.text('Taken out of Gardeners'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      await choose(tester, 'Put it back');
+      expect(find.textContaining('Waiting for another node'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('with the Front Page switched off there is nothing of them', (
+      tester,
+    ) async {
+      app.places = [stands(PostInState.confirmed)];
+      node.frontPage = false;
+      await card(tester);
+      expect(find.text('In Gardeners'), findsNothing);
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete'), findsOneWidget);
+      expect(find.text('Post in a community'), findsNothing);
+    });
+
     testWidgets('one on its way gets there without her asking', (tester) async {
       app.places = [stands(PostInState.waiting, why: PostWaitsFor.nextRound)];
       await card(tester);
@@ -636,18 +793,33 @@ void main() {
         stands(PostInState.confirmed),
         stands(PostInState.unconfirmed, name: 'Birds'),
         stands(PostInState.takenOut, name: 'Clouds'),
+        stands(PostInState.confirmed, name: 'Rivers', paused: true),
+        stands(
+          PostInState.waiting,
+          name: 'Stars',
+          why: PostWaitsFor.anotherNode,
+        ),
+        stands(PostInState.tooFew, name: 'Trees', until: start),
       ];
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await card(tester);
+      // The card's date is too wide at this size in the tests' font, whose
+      // letters are as wide as they're high. This is about the sheet.
+      tester.takeException();
       await tester.tap(find.byTooltip('More'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
       expect(
         find.textContaining(
-          'It goes from Gardeners and Birds too. What people said there stays.',
+          'It goes from Gardeners and Birds too. Rivers is paused: it goes '
+          'from there once you resume it. What people said there stays. It '
+          "isn't posted in Stars then.",
         ),
         findsOneWidget,
       );
+      expect(tester.takeException(), null, reason: 'large letters fit');
     });
   });
 }

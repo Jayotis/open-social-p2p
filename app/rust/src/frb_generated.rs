@@ -8592,12 +8592,14 @@ impl SseDecode for crate::api::osp::PostInCommunity {
         let mut var_state = <crate::api::osp::PostInState>::sse_decode(deserializer);
         let mut var_why = <Option<crate::api::osp::PostWaitsFor>>::sse_decode(deserializer);
         let mut var_untilMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_paused = <bool>::sse_decode(deserializer);
         return crate::api::osp::PostInCommunity {
             id: var_id,
             name: var_name,
             state: var_state,
             why: var_why,
             until_ms: var_untilMs,
+            paused: var_paused,
         };
     }
 }
@@ -8663,7 +8665,8 @@ impl SseDecode for crate::api::osp::PostWaitsFor {
             2 => crate::api::osp::PostWaitsFor::Paused,
             3 => crate::api::osp::PostWaitsFor::Settling,
             4 => crate::api::osp::PostWaitsFor::Sponsor,
-            5 => crate::api::osp::PostWaitsFor::Unknown,
+            5 => crate::api::osp::PostWaitsFor::Room,
+            6 => crate::api::osp::PostWaitsFor::Unknown,
             _ => unreachable!("Invalid variant for PostWaitsFor: {}", inner),
         };
     }
@@ -10913,6 +10916,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::PostInCommunity {
             self.state.into_into_dart().into_dart(),
             self.why.into_into_dart().into_dart(),
             self.until_ms.into_into_dart().into_dart(),
+            self.paused.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11000,7 +11004,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::PostWaitsFor {
             Self::Paused => 2.into_dart(),
             Self::Settling => 3.into_dart(),
             Self::Sponsor => 4.into_dart(),
-            Self::Unknown => 5.into_dart(),
+            Self::Room => 5.into_dart(),
+            Self::Unknown => 6.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -13230,6 +13235,7 @@ impl SseEncode for crate::api::osp::PostInCommunity {
         <crate::api::osp::PostInState>::sse_encode(self.state, serializer);
         <Option<crate::api::osp::PostWaitsFor>>::sse_encode(self.why, serializer);
         <Option<i64>>::sse_encode(self.until_ms, serializer);
+        <bool>::sse_encode(self.paused, serializer);
     }
 }
 
@@ -13294,7 +13300,8 @@ impl SseEncode for crate::api::osp::PostWaitsFor {
                 crate::api::osp::PostWaitsFor::Paused => 2,
                 crate::api::osp::PostWaitsFor::Settling => 3,
                 crate::api::osp::PostWaitsFor::Sponsor => 4,
-                crate::api::osp::PostWaitsFor::Unknown => 5,
+                crate::api::osp::PostWaitsFor::Room => 5,
+                crate::api::osp::PostWaitsFor::Unknown => 6,
                 _ => {
                     unimplemented!("");
                 }

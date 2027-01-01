@@ -343,14 +343,20 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 The composer's *Where*, the lines under her own posts, *Post in a community* in a post's menu, and *New post* on a community's page. On the node: `community_posting.rs` and `db/community_posting.rs`. In the app, under `widgets/`: `where_to_post.dart` and `post_places.dart`. The command line has it as `osp post --in`.
 
-**The communities are part of the post's request to the node,** which keeps them before the post is out. So none is lost if the node stops in between, and a video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+**The communities are part of the post's request to the node.** The post, its place in what followers get, the communities it waits for and what became of its upload are kept in one step, or none of them is. So a node that stops can't publish it twice, lose a community, or hold a post that nobody gets. A video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+
+**A community she has left isn't posted in later.** If she unsubscribes while a post is on its way, it's left out there, she's told, and nothing of it waits for her to come back.
 
 **Read where the requirements left room:**
 
 - **A post goes to at most 20 communities at once** (provisional).
 - **The list has every community she subscribes to.** One she can't post in is switched off and says why.
 - **She's told once what goes along:** where her profile goes already, because she posted there or said yes for her replies, nothing is asked.
-- **Three more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), and a node that's still checking what she may do there.
+- **Four more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), a node that's still checking what she may do there, and one that has no room for her own post.
+- **Deleting says what happens in each community:** it goes from the ones it's in, from a paused one once she resumes it, and isn't posted where it was still waiting.
+- **After a refusal she can change the post,** its communities as well, and post it again. One that lost contact stays as it was, since her node may have it.
+- **"Post discarded" is said when her node has answered.** If it didn't, she reads that it may have the post already. Her node takes nothing more of a post she discarded, whatever still arrives of it.
+- **"Your node is preparing your post" is said once her node has all of it,** and not when the phone has handed it to its own network.
 - **The line of a post on its way follows by itself.** One that's there and not confirmed yet changes when the list is read again.
 - **Right after posting she reads where it waits,** if it does.
 - **What the node refuses afterwards** is said in the node's own words.

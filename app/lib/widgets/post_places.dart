@@ -56,9 +56,20 @@ class _PostPlacesState extends State<PostPlaces> {
       // Her node signed it while she said not to.
       final late =
           p.state == PostInState.waiting &&
-          now != null &&
-          now.state != PostInState.waiting;
-      say(late ? tooLateWords(p.name) : describeError(refused));
+          (now?.state == PostInState.unconfirmed ||
+              now?.state == PostInState.confirmed);
+      // What she asked for is so, and only the answer got lost.
+      final done = switch (p.state) {
+        PostInState.waiting => now?.state != PostInState.waiting,
+        PostInState.unconfirmed ||
+        PostInState.confirmed => now?.state == PostInState.takenOut,
+        _ => now != null && now.state != p.state,
+      };
+      if (late) {
+        say(tooLateWords(p.name));
+      } else if (!done) {
+        say(describeError(refused));
+      }
     } catch (e) {
       say("Couldn't reach your node: ${describeError(e)}");
     } finally {

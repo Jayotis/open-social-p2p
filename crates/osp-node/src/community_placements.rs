@@ -45,13 +45,16 @@ use osp_proto::{
     closing::{ClosingKind, ThreadClosure, ThreadReopening},
     community::{CommunityDelete, CommunityId, CommunityMedia, thread_id},
     placement::{self, Placement, PlacementWithdrawal, Receipt},
-    rpc::{PlacementInfo, PlacementWaiting, PostState, SubscriptionState},
+    rpc::{NotPlacedYet, PlacementInfo, PlacementWaiting, PostState, SubscriptionState},
 };
 use tracing::{debug, info};
 
 use crate::{
     community::NO_ROOM_FOR_OWN,
-    db::{community::Received, community_placements::Placing, community_threads, now_ms},
+    db::{
+        community::Received, community_placements::Placing, community_posting::NotPlaced,
+        community_threads, now_ms,
+    },
     node::Core,
 };
 
@@ -222,6 +225,11 @@ impl Core {
             });
             let (signed, media, placing) = match checked {
                 Ok(checked) => checked,
+                // It's there, as when it was asked for twice: nothing waits.
+                Err(e) if NotPlaced::why(&e) == Some(NotPlacedYet::There) => {
+                    self.db.forget_placing(community, &post)?;
+                    continue;
+                }
                 Err(e) => {
                     debug!(%community, post = %post.fmt_short(), "a placement still waits: {e:#}");
                     continue;
@@ -239,6 +247,8 @@ impl Core {
                     placed.push((post, id));
                 }
                 Err(e) => {
+                    let no_room = NotPlaced::why(&e) == Some(NotPlacedYet::NoRoom);
+                    self.db.note_placing_room(community, &post, no_room)?;
                     debug!(%community, post = %post.fmt_short(), "a placement wasn't signed: {e:#}")
                 }
             }
@@ -267,7 +277,9 @@ impl Core {
         let beside = crate::db::community::Came::Post(signed.clone());
         match self.receive_community_beside(&obj, Some(&beside), None, None)? {
             Received::Stored { .. } | Received::Had => {}
-            Received::NoRoom { .. } => anyhow::bail!(NO_ROOM_FOR_OWN),
+            Received::NoRoom { .. } => {
+                anyhow::bail!(NotPlaced::new(NotPlacedYet::NoRoom, NO_ROOM_FOR_OWN))
+            }
             other => anyhow::bail!("the placement wasn't stored: {other:?}"),
         }
         info!(%community, post = %post.fmt_short(), "placed a post");
@@ -279,8 +291,9 @@ impl Core {
     /// serving the post there; the thread and what was said in it stay.
     /// A new placement puts it back. Returns the withdrawal.
     ///
-    /// Signed at once: taking something out needs no witness, and a
-    /// request for a placement that isn't signed yet is taken back with
+    /// Signed at once: taking something out needs no witness. A request for
+    /// it to be placed there again goes with it, or the next round would put
+    /// it back. One for a post that isn't there yet is taken back with
     /// `cancel_placing`, not this.
     pub(crate) fn withdraw_placement(
         &self,
@@ -296,6 +309,7 @@ impl Core {
             community,
             CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement }),
         )?;
+        self.db.forget_placing(community, post)?;
         info!(%community, post = %post.fmt_short(), "withdrew a post");
         self.let_go_unused(community)?;
         Ok(withdrawal)

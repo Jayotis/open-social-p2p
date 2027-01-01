@@ -627,12 +627,25 @@ pub enum ClientRequest {
         upload: UploadId,
         content: String,
         uploads: Vec<Upload>,
-        /// As in `PostIn`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// The owner has read why it failed, and tries again: one that did
+        /// starts over.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
+    /// `ResumeUpload`, for an upload that began with `PostIn`. A request of
+    /// its own for the same reason: a node from before it says so, and
+    /// doesn't post without the communities.
+    ResumePostIn {
         communities: Vec<crate::community::CommunityId>,
+        upload: UploadId,
+        content: String,
+        uploads: Vec<Upload>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
     },
     /// Drop an unfinished upload and the bytes the node holds of it
-    /// (`osp/client/0` only).
+    /// (`osp/client/0` only). What comes of it after this is refused, also
+    /// if this node hadn't heard of it: what was sent before may come after.
     CancelUpload {
         upload: UploadId,
     },
@@ -2268,6 +2281,10 @@ pub struct PlacedIn {
     /// milliseconds. In the past, it isn't any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<i64>,
+    /// The community is paused here: what the owner does about the post goes
+    /// there once it's resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2303,6 +2320,8 @@ pub enum NotPlacedYet {
     Settling,
     /// They need a sponsor for it, and have none.
     NeedsSponsor,
+    /// This node has no room there for its owner's own post.
+    NoRoom,
     /// It was placed there less than a day ago.
     TooSoon,
     /// It's there already.

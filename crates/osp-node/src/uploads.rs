@@ -38,7 +38,7 @@ use tracing::{debug, info, warn};
 use crate::{
     client::IDLE_TIMEOUT,
     control,
-    db::{UploadRow, UploadState, now_ms},
+    db::{DISCARDED, UploadRow, UploadState, now_ms},
     node::Core,
     store::Reservation,
 };
@@ -172,27 +172,36 @@ impl Core {
         }
     }
 
-    /// Answers `ResumeUpload`: carries on with an upload from the last byte
-    /// this node has, or starts it if this node doesn't know it. Writes the
-    /// `Resume` reply itself, then returns the final reply.
+    /// Answers `ResumeUpload` and `ResumePostIn`: carries on with an upload
+    /// from the last byte this node has, or starts it if this node doesn't
+    /// know it. Writes the `Resume` reply itself, then returns the final
+    /// reply. `again`: one that failed starts over, as its owner has read
+    /// why.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resume_upload(
         self: &Arc<Self>,
         device: EndpointId,
         id: UploadId,
         post: NewPost,
         files: &[Upload],
+        again: bool,
         send: &mut SendStream,
         recv: &mut RecvStream,
     ) -> Result<ClientResponse> {
         check_upload(&post.content, files)?;
         let key = (device, id);
         let live = self.live_upload(&key);
+        if again
+            && let Some(row) = self.db.upload(&device, &id)?
+            && matches!(&row.state, UploadState::Failed(why) if why != DISCARDED)
+        {
+            self.db.remove_upload(&device, &id)?;
+        }
         // Finished, or being prepared: nothing to receive.
-        if let Some(row) = self.db.upload(&device, &id)? {
-            check_same_files(&row, files)?;
-            if row.state != UploadState::Receiving {
-                return self.upload_outcome(&row, send).await;
-            }
+        if let Some(row) = self.db.upload(&device, &id)?
+            && row.state != UploadState::Receiving
+        {
+            return self.upload_outcome(&row, files, send).await;
         }
         let _slot = self.slot_for(files)?;
         let mine = live.take_turn();
@@ -206,7 +215,7 @@ impl Core {
             }
             Some(row) => {
                 drop(guard);
-                return self.upload_outcome(&row, send).await;
+                return self.upload_outcome(&row, files, send).await;
             }
         };
         let total = total_size(files);
@@ -241,9 +250,17 @@ impl Core {
     }
 
     /// Answers `CancelUpload`: stops the stream receiving the upload, if
-    /// any, and drops the upload with its files. Cancelling one this node
-    /// doesn't know is fine; one being prepared or published is refused.
+    /// any, and drops the upload with its files. One being prepared or
+    /// published is refused. One this node doesn't know may still be on its
+    /// way: a phone's requests can overtake each other. So each that's
+    /// cancelled is kept as that, and nothing comes of it later.
     pub(crate) async fn cancel_upload(&self, device: EndpointId, id: &UploadId) -> Result<()> {
+        self.stop_upload(device, id, true).await
+    }
+
+    /// `cancel_upload`, or without `for_good` for one that gives way to
+    /// others: its device may start it over.
+    async fn stop_upload(&self, device: EndpointId, id: &UploadId, for_good: bool) -> Result<()> {
         let key = (device, *id);
         let live = self.live_upload(&key);
         live.take_turn();
@@ -253,8 +270,12 @@ impl Core {
                 bail!("your home node is already preparing this post")
             }
             Some(UploadState::Posted(_)) => bail!("this post was published already"),
-            _ => self.drop_upload(&key),
+            _ => self.drop_upload(&key)?,
         }
+        if for_good {
+            self.db.discard_upload(&key.0, &key.1, now_ms())?;
+        }
+        Ok(())
     }
 
     /// At start, before devices can connect: clears away old uploads and
@@ -368,7 +389,7 @@ impl Core {
         let excess = (unfinished.len() + 1).saturating_sub(MAX_UNFINISHED_PER_DEVICE);
         for old in &unfinished[..excess] {
             debug!(upload = %old.id.fmt_short(), "dropping a device's oldest unfinished upload");
-            if let Err(e) = self.cancel_upload(old.device, &old.id).await {
+            if let Err(e) = self.stop_upload(old.device, &old.id, false).await {
                 debug!("couldn't drop an old upload: {e:#}");
             }
         }
@@ -437,16 +458,16 @@ impl Core {
             .enumerate()
             .map(|(i, file)| dir.join(file_name(i, &file.name)))
             .collect();
+        // Published, the upload says so from the same moment.
         let outcome = self
-            .publish_post(post.content, &paths, &post.communities)
+            .publish_post(post.content, &paths, &post.communities, Some(key))
             .await
             .map_err(|e| format!("{e:#}"));
-        let state = match &outcome {
-            Ok(id) => UploadState::Posted(*id),
-            Err(reason) => UploadState::Failed(reason.clone()),
-        };
-        if let Err(e) = self.db.set_upload_state(&key.0, &key.1, &state, now_ms()) {
-            warn!("couldn't record how an upload went: {e:#}");
+        if let Err(reason) = &outcome {
+            let failed = UploadState::Failed(reason.clone());
+            if let Err(e) = self.db.set_upload_state(&key.0, &key.1, &failed, now_ms()) {
+                warn!("couldn't record that an upload failed: {e:#}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
         outcome
@@ -476,9 +497,13 @@ impl Core {
     async fn upload_outcome(
         &self,
         row: &UploadRow,
+        files: &[Upload],
         send: &mut SendStream,
     ) -> Result<ClientResponse> {
         let mut state = row.state.clone();
+        if !matches!(state, UploadState::Failed(_)) {
+            check_same_files(row, files)?;
+        }
         if state == UploadState::Preparing {
             let received = total_size(&row.files);
             write_frame(send, &ClientResponse::Resume { received }).await?;

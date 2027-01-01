@@ -195,7 +195,7 @@ fn resumed_at(seen: &[PostProgress]) -> Option<u64> {
     let waiting = seen.iter().position(|p| *p == PostProgress::Waiting)?;
     seen[waiting..].iter().find_map(|p| match p {
         PostProgress::Sending { sent, .. } => Some(*sent),
-        PostProgress::Waiting => None,
+        PostProgress::Received | PostProgress::Waiting => None,
     })
 }
 
@@ -288,10 +288,10 @@ async fn a_post_carries_on_where_it_stopped_after_the_connection_drops() {
         from > photo_size && from < total,
         "carried on at {from} of {total}"
     );
-    assert_eq!(
-        seen.last(),
-        Some(&PostProgress::Sending { sent: total, total })
-    );
+    let last = seen
+        .iter()
+        .rfind(|p| matches!(p, PostProgress::Sending { .. }));
+    assert_eq!(last, Some(&PostProgress::Sending { sent: total, total }));
 
     // Published once, with both files, and nothing left over.
     assert_eq!(posts_saying(&node, "carried on").await, 1);
@@ -789,14 +789,20 @@ async fn a_post_without_files_is_carried_on_too_and_published_once() {
     assert_eq!(phone.continue_post(|_| {}).await.unwrap(), id);
     assert_eq!(posts_saying(&node, "Only words").await, 1);
 
-    // The home computer is off as she posts, and comes back later.
+    // The home computer is off as she posts, and comes back later. She's
+    // never told that it has the post.
     node.shutdown().await.unwrap();
     phone.disconnect().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
     let err = phone
-        .post_with("While away".into(), &[], |_| {})
+        .post_with("While away".into(), &[], move |p| {
+            record.lock().unwrap().push(p);
+        })
         .await
         .unwrap_err();
     assert!(err.downcast_ref::<NoContact>().is_some(), "{err:#}");
+    assert!(!seen.lock().unwrap().contains(&PostProgress::Received));
     phone.shutdown().await;
     let node = restart(&home, &phone_dir).await;
     let phone = Client::open(&phone_dir, options()).await.unwrap();
@@ -804,6 +810,91 @@ async fn a_post_without_files_is_carried_on_too_and_published_once() {
     assert!(phone.pending_post().is_none());
     assert_eq!(posts_saying(&node, "While away").await, 1);
 
+    phone.shutdown().await;
+    node.shutdown().await.unwrap();
+}
+
+/// A phone discards a post while what it sent of it is still on its way: the
+/// node, which hears of the discarding first, doesn't publish what comes
+/// after. The phone is told whether the node heard.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_comes_of_a_discarded_post_that_arrives_later() {
+    init_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let node = start_node(&dir.path().join("alice"), "Alice").await;
+    let options = ClientOptions {
+        post_give_up: Duration::from_secs(1),
+        ..ClientOptions::local_test()
+    };
+    let phone = paired_phone_with(&node, &dir.path().join("phone"), options).await;
+    let upload = UploadId::from_bytes([7; 32]);
+    let cancel = ClientRequest::CancelUpload { upload };
+    let said = phone.request(&cancel).await.unwrap();
+    assert!(matches!(said, ClientResponse::Ok), "{said:?}");
+    for again in [false, true] {
+        let late = ClientRequest::ResumeUpload {
+            upload,
+            content: "Too late".into(),
+            uploads: Vec::new(),
+            again,
+        };
+        let refused = phone.request(&late).await.unwrap_err();
+        assert!(refused.to_string().contains("discarded"), "{refused:#}");
+    }
+    assert_eq!(posts_saying(&node, "Too late").await, 0);
+
+    // With nobody to hear it she's told that, and it's gone here.
+    node.shutdown().await.unwrap();
+    phone.disconnect().await;
+    phone
+        .post_with("While away".into(), &[], |_| {})
+        .await
+        .unwrap_err();
+    assert!(!phone.discard_post().await.unwrap());
+    assert!(phone.pending_post().is_none());
+    phone.shutdown().await;
+}
+
+/// The node couldn't publish a post, and its owner has read why. Trying
+/// again starts over, rather than hearing the same once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_that_failed_starts_over_when_its_tried_again() {
+    init_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let node = start_node(&dir.path().join("alice"), "Alice").await;
+    let phone = paired_phone(&node, &dir.path().join("phone")).await;
+    let not_a_photo = dir.path().join("photo.png");
+    std::fs::write(&not_a_photo, vec![7; 300_000]).unwrap();
+
+    phone
+        .post_with(
+            "No photo".into(),
+            std::slice::from_ref(&not_a_photo),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+    assert!(phone.pending_post().expect("kept").refused);
+    let failed = phone.pending_post_status().await.unwrap();
+    assert!(
+        matches!(failed, Some(UploadStatus::Failed { .. })),
+        "{failed:?}"
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    phone
+        .continue_post(move |p| record.lock().unwrap().push(p))
+        .await
+        .unwrap_err();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.first(),
+        Some(&PostProgress::Sending {
+            sent: 0,
+            total: 300_000
+        }),
+        "from the start: {seen:?}"
+    );
     phone.shutdown().await;
     node.shutdown().await.unwrap();
 }
@@ -890,7 +981,7 @@ async fn uploads_belong_to_their_device_and_keep_their_files() {
 
     // Resuming it with other files is refused.
     let resume = |files: Vec<Upload>| ClientRequest::ResumeUpload {
-        communities: Vec::new(),
+        again: false,
         upload: UploadId::from_bytes([1; 32]),
         content: "raw".into(),
         uploads: files,

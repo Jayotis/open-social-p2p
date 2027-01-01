@@ -61,7 +61,10 @@ class _SearchScreenState extends State<SearchScreen> {
   void _search() {
     final words = _words.text.trim();
     if (words.isEmpty) return;
-    final found = widget.node.app.search(words: words, limit: 50);
+    final found = widget.node.app.search(words: words, limit: 50).then((f) {
+      widget.node.readNow(f.posts);
+      return f;
+    });
     // FutureBuilder listens from the next frame, and shows an error that came
     // before it, so that isn't an unhandled one.
     found.then<void>(

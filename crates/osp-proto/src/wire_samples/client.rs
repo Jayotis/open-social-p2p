@@ -810,7 +810,17 @@ fn requests() -> Vec<Sample> {
                 upload: upload_id(),
                 content: "Tomatoes are in".into(),
                 uploads: vec![upload()],
-                communities: Vec::new(),
+                again: false,
+            },
+        ),
+        sent(
+            "App ResumePostIn, tried again after it failed",
+            &Q::ResumePostIn {
+                communities: vec![c],
+                upload: upload_id(),
+                content: "Tomatoes are in".into(),
+                uploads: vec![upload()],
+                again: true,
             },
         ),
         sent(
@@ -1364,6 +1374,7 @@ fn answers() -> Vec<Sample> {
                             state: crate::rpc::PlacedState::Waiting,
                             why: Some(crate::rpc::NotPlacedYet::NobodyRead),
                             until_ms: None,
+                            paused: false,
                         },
                         crate::rpc::PlacedIn {
                             community: c,
@@ -1371,6 +1382,7 @@ fn answers() -> Vec<Sample> {
                             state: crate::rpc::PlacedState::TooFew,
                             why: None,
                             until_ms: Some(1_767_225_600_000),
+                            paused: false,
                         },
                     ],
                     ..feed_item_bare()

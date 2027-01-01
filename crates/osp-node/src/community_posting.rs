@@ -23,6 +23,7 @@ use tracing::debug;
 use crate::{
     db::{community_posting::NotPlaced, community_threads::PostState, now_ms},
     node::Core,
+    uploads::UploadKey,
 };
 
 impl Core {
@@ -50,27 +51,23 @@ impl Core {
     }
 
     /// Signs and stores `payload`, a new post, and asks for it to be placed
-    /// in `communities`. Returns its ID.
-    ///
-    /// The requests are kept before the post is, in the owner's turn for
-    /// placements: a round can't look at them in between, a node that stops
-    /// there has a request for a post that never came, which the next round
-    /// forgets, and none of a post that's out is ever lost. Each is signed
-    /// at once where nothing is in its way.
+    /// in `communities`, as one step with what became of the `upload` it
+    /// came as (`Db::publish_post`). Each placement is signed at once where
+    /// nothing is in its way; the others wait. Returns the post's ID and its
+    /// place in the outbox.
     pub(crate) fn store_post(
         &self,
         payload: &Payload,
         communities: &[CommunityId],
+        upload: Option<&UploadKey>,
     ) -> Result<(ObjectId, u64)> {
         let obj = self.signer.sign(payload)?;
         let id = obj.id();
         let turn = self.placing_turn();
         let now = now_ms();
-        for community in communities {
-            self.db.ask_placing(community, &id, now)?;
-        }
-        self.db.insert_object(&obj, payload)?;
-        let seq = self.db.append_outbox(&id)?;
+        let seq = self
+            .db
+            .publish_post(&obj, payload, communities, upload, now)?;
         for community in communities {
             // It waits if it can't go yet, and `places_of` says why.
             if let Err(e) = self.sign_waiting_in(&turn, community, now) {
@@ -94,7 +91,9 @@ impl Core {
             }
             let community = sub.community;
             let may = match (post, self.not_placed_yet(&community, post, now)?) {
-                (_, NotPlacedYet::NobodyRead | NotPlacedYet::NextRound) => MayPost::Yes,
+                (_, NotPlacedYet::NobodyRead | NotPlacedYet::NextRound | NotPlacedYet::NoRoom) => {
+                    MayPost::Yes
+                }
                 (_, NotPlacedYet::Paused) => MayPost::Paused,
                 (_, NotPlacedYet::Settling) => MayPost::Settling,
                 (_, NotPlacedYet::NeedsSponsor) => MayPost::NeedsSponsor,
@@ -134,25 +133,26 @@ impl Core {
         let refused = match post {
             Some(post) => match self.db.check_place(community, &me, post, now) {
                 Ok(_) => None,
-                Err(e) => Some(
-                    e.downcast_ref::<NotPlaced>()
-                        .map_or(NotPlacedYet::Unknown, |n| n.why),
-                ),
+                Err(e) => Some(NotPlaced::why(&e).unwrap_or(NotPlacedYet::Unknown)),
             },
             None => {
                 let standing = self.db.owner_standing_now(community, &me, now)?;
                 (!sponsorship::may_sponsor(&standing)).then_some(NotPlacedYet::NeedsSponsor)
             }
         };
-        Ok(match refused {
-            Some(why) => why,
-            None if self
-                .db
-                .list_served_since(community, now - placement::LIST_READ_WITHIN_MS)? =>
-            {
-                NotPlacedYet::NextRound
-            }
-            None => NotPlacedYet::NobodyRead,
+        if let Some(why) = refused {
+            return Ok(why);
+        }
+        if !self
+            .db
+            .list_served_since(community, now - placement::LIST_READ_WITHIN_MS)?
+        {
+            return Ok(NotPlacedYet::NobodyRead);
+        }
+        // Each round tries again.
+        Ok(match post {
+            Some(post) if self.db.placing_has_no_room(community, post)? => NotPlacedYet::NoRoom,
+            _ => NotPlacedYet::NextRound,
         })
     }
 
@@ -162,30 +162,36 @@ impl Core {
         let me = self.signer.identity();
         let now = now_ms();
         let mut all = Vec::new();
-        for sub in self.db.subscriptions()? {
-            let community = sub.community;
-            let asked = self.db.placing_asked_at(&community, post)?;
-            let stands = self.db.stands_in(&community, post, &me)?;
-            let (state, why, until_ms) = match (asked, stands) {
-                (Some(_), _) => (
+        for community in self.db.communities_of(post)? {
+            let paused = !self.db.subscription_active(&community)?;
+            let (state, until_ms) = match self.db.stands_in(&community, post, &me)? {
+                Some(s) if s.state == PostState::Deleted => continue,
+                Some(s) if s.state == PostState::Withdrawn => (PlacedState::TakenOut, None),
+                Some(s) if s.confirmed => (PlacedState::Confirmed, None),
+                Some(s)
+                    if s.state == PostState::Shown
+                        && now <= s.placed_ms + placement::WITNESS_WITHIN_MS =>
+                {
+                    (PlacedState::Unconfirmed, None)
+                }
+                Some(s) => (
+                    PlacedState::TooFew,
+                    Some(s.placed_ms + placement::UNCONFIRMED_FOR_MS),
+                ),
+                None => (PlacedState::Waiting, None),
+            };
+            // One that's there doesn't wait, whatever was asked besides.
+            let there = matches!(state, PlacedState::Confirmed | PlacedState::Unconfirmed);
+            let asked = !there && self.db.placing_asked_at(&community, post)?.is_some();
+            let (state, why, until_ms) = match (asked, state) {
+                (true, _) => (
                     PlacedState::Waiting,
                     Some(self.not_placed_yet(&community, Some(post), now)?),
                     None,
                 ),
-                (None, None) => continue,
-                (None, Some(s)) => match s.state {
-                    PostState::Deleted => continue,
-                    PostState::Withdrawn => (PlacedState::TakenOut, None, None),
-                    _ if s.confirmed => (PlacedState::Confirmed, None, None),
-                    PostState::Shown if now <= s.placed_ms + placement::WITNESS_WITHIN_MS => {
-                        (PlacedState::Unconfirmed, None, None)
-                    }
-                    _ => (
-                        PlacedState::TooFew,
-                        None,
-                        Some(s.placed_ms + placement::UNCONFIRMED_FOR_MS),
-                    ),
-                },
+                // Somebody else's placement of it, which the thread has too.
+                (false, PlacedState::Waiting) => continue,
+                (false, state) => (state, None, until_ms),
             };
             all.push(PlacedIn {
                 name: self.community_name(&community)?,
@@ -193,6 +199,7 @@ impl Core {
                 state,
                 why,
                 until_ms,
+                paused,
             });
         }
         all.sort_by(|a, b| {

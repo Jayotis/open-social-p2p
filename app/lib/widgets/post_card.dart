@@ -78,13 +78,19 @@ class PostCard extends StatelessWidget {
     if (to == null) return;
     try {
       await node.app.communityPlace(id: to.id, post: post.id);
-      await node.readPlaces(post.id);
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(
           content: Text("Couldn't post it in ${to.name}: ${describeError(e)}"),
         ),
       );
+      return;
+    }
+    try {
+      await node.readPlaces(post.id);
+    } catch (e) {
+      // It's asked for. The next look at her posts says how it stands.
+      debugPrint("Couldn't ask where a post stands: $e");
     }
   }
 
@@ -95,28 +101,27 @@ class PostCard extends StatelessWidget {
     final what = reshare ? 'your reshare' : 'your post';
     final sure = await showModalBottomSheet<bool>(
       context: context,
+      // With large letters, and a post in communities, it's a long text.
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: Text('Delete $what'),
-              subtitle: Text(
-                reshare
-                    ? 'It goes from the feeds of those who follow you, and '
-                          "your node stops hosting the post's media."
-                    : [
-                        'Nodes running this software drop it, and its photos '
-                            'and videos, as they hear: within minutes for '
-                            'those online. Copies people saved stay. It '
-                            "can't be undone once sent.",
-                        ?deleteTakesOutWords(node.placesOf(post)),
-                      ].join(' '),
-              ),
-              onTap: () => Navigator.pop(context, true),
+        child: SingleChildScrollView(
+          child: ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: Text('Delete $what'),
+            subtitle: Text(
+              reshare
+                  ? 'It goes from the feeds of those who follow you, and '
+                        "your node stops hosting the post's media."
+                  : [
+                      'Nodes running this software drop it, and its photos '
+                          'and videos, as they hear: within minutes for '
+                          'those online. Copies people saved stay. It '
+                          "can't be undone once sent.",
+                      ?deleteTakesOutWords(node.placesOf(post)),
+                    ].join(' '),
             ),
-          ],
+            onTap: () => Navigator.pop(context, true),
+          ),
         ),
       ),
     );
@@ -244,7 +249,8 @@ class PostCard extends StatelessWidget {
                         contentPadding: EdgeInsets.zero,
                       ),
                     ),
-                    if (post.authorIdentity == node.paired?.identity)
+                    if (node.frontPage &&
+                        post.authorIdentity == node.paired?.identity)
                       PopupMenuItem(
                         value: 'place',
                         enabled: online,
@@ -314,7 +320,8 @@ class PostCard extends StatelessWidget {
             ),
           for (final media in post.media)
             MediaTile(node: node, post: post, media: media),
-          if (post.authorIdentity == node.paired?.identity)
+          // With the Front Page switched off nothing of communities shows.
+          if (node.frontPage && post.authorIdentity == node.paired?.identity)
             PostPlaces(node: node, post: post),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.xs, 0, Space.xs, Space.xs),

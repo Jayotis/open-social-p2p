@@ -313,7 +313,7 @@ abstract class RustLibApi extends BaseApi {
 
   String crateApiOspOspAppDeviceId({required OspApp that});
 
-  Future<void> crateApiOspOspAppDiscardPost({required OspApp that});
+  Future<bool> crateApiOspOspAppDiscardPost({required OspApp that});
 
   Future<void> crateApiOspOspAppDisconnect({required OspApp that});
 
@@ -2294,7 +2294,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "OspApp_device_id", argNames: ["that"]);
 
   @override
-  Future<void> crateApiOspOspAppDiscardPost({required OspApp that}) {
+  Future<bool> crateApiOspOspAppDiscardPost({required OspApp that}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -2311,7 +2311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_bool,
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiOspOspAppDiscardPostConstMeta,
@@ -6336,14 +6336,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PostInCommunity dco_decode_post_in_community(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return PostInCommunity(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
       state: dco_decode_post_in_state(arr[2]),
       why: dco_decode_opt_box_autoadd_post_waits_for(arr[3]),
       untilMs: dco_decode_opt_box_autoadd_i_64(arr[4]),
+      paused: dco_decode_bool(arr[5]),
     );
   }
 
@@ -8969,12 +8970,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_state = sse_decode_post_in_state(deserializer);
     var var_why = sse_decode_opt_box_autoadd_post_waits_for(deserializer);
     var var_untilMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_paused = sse_decode_bool(deserializer);
     return PostInCommunity(
       id: var_id,
       name: var_name,
       state: var_state,
       why: var_why,
       untilMs: var_untilMs,
+      paused: var_paused,
     );
   }
 
@@ -11344,6 +11347,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_post_in_state(self.state, serializer);
     sse_encode_opt_box_autoadd_post_waits_for(self.why, serializer);
     sse_encode_opt_box_autoadd_i_64(self.untilMs, serializer);
+    sse_encode_bool(self.paused, serializer);
   }
 
   @protected
@@ -12091,9 +12095,10 @@ class OspAppImpl extends RustOpaque implements OspApp {
       RustLib.instance.api.crateApiOspOspAppDeviceId(that: this);
 
   /// Stops the post being sent, if any, and discards the pending post on
-  /// the phone and the node. Fails with the node's reason if it's too
-  /// late: the node is preparing the post, or published it.
-  Future<void> discardPost() =>
+  /// the phone and the node. Whether the node answered: if it didn't, and
+  /// has all of the post, it publishes it. Fails with the node's reason if
+  /// it's too late: the node is preparing the post, or published it.
+  Future<bool> discardPost() =>
       RustLib.instance.api.crateApiOspOspAppDiscardPost(that: this);
 
   /// Closes the connection while the app is in the background.

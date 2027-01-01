@@ -156,6 +156,24 @@ pub(super) const PLACEMENTS_STEP: &str = "
     ALTER TABLE community_pending ADD COLUMN beside TEXT;
 ";
 
+/// Keeps the owner's request for `post` to be placed in `community`, if they
+/// subscribe to it: one made as they left would wait until they came back,
+/// and be done then without being asked for.
+pub(super) fn ask_placing(
+    conn: &Connection,
+    community: &CommunityId,
+    post: &ObjectId,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO community_placing (community, post, requested_ms)
+         SELECT ?1, ?2, ?3
+         WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)",
+        params![community.to_string(), post.to_string(), now],
+    )?;
+    Ok(())
+}
+
 /// The scopes a placement's authority is read from (6.1): a witness has
 /// read a peer's list to its end in each, in the last hour. Sponsorships
 /// and their withdrawals are in content.
@@ -655,12 +673,7 @@ impl Db {
         post: &ObjectId,
         now: i64,
     ) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO community_placing (community, post, requested_ms)
-             VALUES (?1, ?2, ?3)",
-            params![community.to_string(), post.to_string(), now],
-        )?;
-        Ok(())
+        ask_placing(&self.conn(), community, post, now)
     }
 
     /// The posts the owner asked to be placed in `community` whose
