@@ -92,6 +92,11 @@ async fn found(node: &Node, founders: Vec<PublicKey>, members: Vec<PublicKey>) -
     id
 }
 
+/// A file no post anywhere names.
+fn bulbs_of_nobody() -> BlobHash {
+    BlobHash::from_bytes([9; 32])
+}
+
 async fn call(node: &Node, req: ClientRequest) -> ClientResponse {
     match node.handle(req).await {
         ClientResponse::Error { message } => panic!("{message}"),
@@ -382,9 +387,64 @@ async fn opening_a_communitys_file_asks_nobody_its_owner_follows() {
             .count()
     };
     net.record_senders();
-    let got = kim.open_blob(&file.blob).await;
+    let got = kim.open_blob_in(&community, &file.blob).await;
     assert_eq!(asked_dan(), 0, "Dan's node was asked about it");
     assert_eq!(got.unwrap(), 64 << 10);
+
+    // Opened anywhere else, no post names it: a community's file is opened
+    // in the community.
+    assert!(kim.open_blob(&bulbs_of_nobody()).await.is_err());
+
+    // Kim follows Alice too, whose post with a photo is on her profile as
+    // well as in Gardeners. Bob's node carries Gardeners and has the photo,
+    // Kim's let it go, and Alice's is off. Opened in Gardeners it comes from
+    // Bob's, and Dan's hears nothing. The ordinary way would ask his.
+    let bob = start(dir.path(), &net, "Bob").await;
+    bob.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    let contact = ClientRequest::CommunityContact {
+        community,
+        endpoint: media(&bob).await,
+    };
+    call(&kim, contact).await;
+    let ClientResponse::Ticket { ticket } = call(&alice, ClientRequest::Invite).await else {
+        panic!("no ticket");
+    };
+    call(&kim, ClientRequest::Follow { ticket }).await;
+    let tomatoes = post_photo(&alice, dir.path(), "Tomatoes").await;
+    let place = ClientRequest::CommunityPlace {
+        community,
+        post: tomatoes,
+    };
+    call(&alice, place).await;
+    call(&kim, ClientRequest::Sync).await;
+    pull(&[&bob, &alice, &bob, &kim, &bob, &kim]).await;
+    let listed = posts(&kim, Some(community)).await;
+    let item = listed[0].item.as_ref().expect("her post is shown");
+    let photo = item.attachments[0].attachment.blob;
+    assert!(bob.community_file(&photo).await.unwrap().0);
+    let let_go = async |blob: &BlobHash| {
+        kim.let_go_of_blob(blob).await.unwrap();
+        let gone = async {
+            while kim.community_file(blob).await.unwrap().0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(SURE, gone)
+            .await
+            .expect("the collector didn't take the photo off the disk");
+    };
+    let_go(&photo).await;
+    alice.shutdown().await.unwrap();
+    net.record_senders();
+    kim.open_blob_in(&community, &photo).await.unwrap();
+    assert_eq!(asked_dan(), 0, "Dan's node was asked about it");
+    let_go(&photo).await;
+    let _ = kim.open_blob(&photo).await;
+    assert!(asked_dan() > 0, "the test wouldn't have seen it");
+    let alice = restart(dir.path(), &net, "Alice").await;
+    net.record_senders();
 
     // Paused, it isn't asked for anywhere, and not of Dan either.
     let other = dir.path().join("bulbs");
@@ -399,7 +459,7 @@ async fn opening_a_communitys_file_asks_nobody_its_owner_follows() {
     let note = alice.community_record(&note).unwrap().unwrap();
     kim.receive_community(&note, None).unwrap();
     call(&kim, ClientRequest::CommunityPause { community }).await;
-    let why = kim.open_blob(&bulbs.blob).await.unwrap_err();
+    let why = kim.open_blob_in(&community, &bulbs.blob).await.unwrap_err();
     assert!(why.to_string().contains("paused"), "{why:#}");
     assert_eq!(asked_dan(), 0, "Dan's node was asked about it");
 
@@ -409,18 +469,10 @@ async fn opening_a_communitys_file_asks_nobody_its_owner_follows() {
         panic!("Dan's post isn't here");
     };
     let photo: BlobHash = item.attachments[0].attachment.blob;
-    kim.let_go_of_blob(&photo).await.unwrap();
-    let gone = async {
-        while kim.community_file(&photo).await.unwrap().0 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(SURE, gone)
-        .await
-        .expect("the collector didn't take the photo off the disk");
+    let_go(&photo).await;
     kim.open_blob(&photo).await.unwrap();
     assert!(asked_dan() > 0, "the test wouldn't have seen it");
-    for node in [alice, kim, dan] {
+    for node in [alice, bob, kim, dan] {
         node.shutdown().await.unwrap();
     }
 }

@@ -1522,14 +1522,33 @@ impl Core {
         community: &CommunityId,
         budget: &mut crate::community_copies::Budget,
     ) -> Result<()> {
+        self.fetch_files(community, budget, None).await
+    }
+
+    /// `fetch_community_files`, or with `only` that one file, which the
+    /// owner opened and waits for. That one comes beside a round: files are
+    /// picked one pick at a time, and then each goes its own way, so a round
+    /// never waits for the owner's file, nor the owner for a round's.
+    pub(crate) async fn fetch_files(
+        &self,
+        community: &CommunityId,
+        budget: &mut crate::community_copies::Budget,
+        only: Option<&osp_proto::BlobHash>,
+    ) -> Result<()> {
         if !self.db.subscription_active(community)? {
             return Ok(());
         }
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
+        let picking = self.picking_files.lock().await;
         for (f, room_for) in self
-            .files_to_distribute(community, budget, MAX_FILES_AT_ONCE)
+            .files_to_distribute(
+                community,
+                budget,
+                only.map_or(MAX_FILES_AT_ONCE, |_| 1),
+                only,
+            )
             .await?
         {
             let (blob, size) = (f.blob, f.size);
@@ -1650,7 +1669,9 @@ impl Core {
             // Copies go for it only as its checked bytes come (ADR 0047,
             // amended 2026-12-11: when copies go).
             let making = room_for.map(std::sync::Mutex::new);
+            let coming = self.on_the_way.begins(community, &blob, size);
             fetches.push(async move {
+                let _coming = coming;
                 let watch = |added: u64| {
                     making.as_ref().is_none_or(|m| {
                         let mut room = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1760,6 +1781,7 @@ impl Core {
                 }
             });
         }
+        drop(picking);
         n0_future::join_all(fetches).await;
         // What went for the fetches' room, off the disk now.
         let freed = std::mem::take(

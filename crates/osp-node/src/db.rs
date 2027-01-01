@@ -5137,10 +5137,7 @@ impl Db {
             None => conn.query_row(
                 "SELECT COALESCE(
                      (SELECT MAX(size) FROM found_blobs WHERE blob = ?1),
-                     (SELECT MAX(size) FROM icons WHERE blob = ?1),
-                     (SELECT MAX(m.size) FROM community_subscriptions s
-                      JOIN community_media m ON m.community = s.community AND m.blob = ?1
-                      WHERE s.state != 'checking'))",
+                     (SELECT MAX(size) FROM icons WHERE blob = ?1))",
                 params![blob.to_string()],
                 |row| row.get(0),
             )?,

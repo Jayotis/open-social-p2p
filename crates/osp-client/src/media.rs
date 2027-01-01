@@ -26,7 +26,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use osp_proto::BlobHash;
+use osp_proto::{BlobHash, CommunityId};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -40,6 +40,8 @@ use crate::Client;
 /// Longest request head accepted.
 const MAX_HEAD: usize = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// What a URL says before the community its blob is opened in.
+const IN: &str = "in=";
 
 pub(crate) struct MediaServer {
     /// Can change when the socket is replaced.
@@ -75,14 +77,25 @@ impl MediaServer {
         })
     }
 
-    pub fn url(&self, blob: &BlobHash, media_type: &str) -> String {
+    /// With a `community`, the node gets the blob from that community's
+    /// nodes, as it's opened in a post there.
+    pub fn url(
+        &self,
+        community: Option<&CommunityId>,
+        blob: &BlobHash,
+        media_type: &str,
+    ) -> String {
         let ext = match media_type {
             "video/mp4" => "mp4",
             "image/webp" => "webp",
             _ => "bin",
         };
         let port = self.port.load(Ordering::Relaxed);
-        format!("http://127.0.0.1:{port}/{}/{blob}.{ext}", self.token)
+        let within = community.map_or_else(String::new, |c| format!("?{IN}{c}"));
+        format!(
+            "http://127.0.0.1:{port}/{}/{blob}.{ext}{within}",
+            self.token
+        )
     }
 
     /// Replaces the listening socket, for when the app comes back to the
@@ -164,15 +177,16 @@ async fn replace(old: TcpListener, port: &AtomicU16) -> TcpListener {
 struct MediaRequest {
     head_only: bool,
     blob: BlobHash,
+    community: Option<CommunityId>,
     content_type: &'static str,
     /// First byte and, optionally, last byte (inclusive), from `Range`.
     range: Option<(u64, Option<u64>)>,
 }
 
 async fn handle(stream: TcpStream, client: &Weak<Client>, token: &str) -> Result<()> {
-    respond(stream, token, async |blob, offset, len| {
+    respond(stream, token, async |community, blob, offset, len| {
         let client = client.upgrade()?;
-        Some(client.read_blob(&blob, offset, len).await)
+        Some(client.read_blob(community, &blob, offset, len).await)
     })
     .await
 }
@@ -183,7 +197,7 @@ async fn handle(stream: TcpStream, client: &Weak<Client>, token: &str) -> Result
 async fn respond<B: AsyncRead + Unpin>(
     stream: TcpStream,
     token: &str,
-    read: impl AsyncFnOnce(BlobHash, u64, Option<u64>) -> Option<Result<(u64, B)>>,
+    read: impl AsyncFnOnce(Option<CommunityId>, BlobHash, u64, Option<u64>) -> Option<Result<(u64, B)>>,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader).take(MAX_HEAD as u64);
@@ -210,7 +224,7 @@ async fn respond<B: AsyncRead + Unpin>(
     // The node may be waiting for bytes still on their way to it. A player
     // that seeks elsewhere meanwhile hangs up, and the node can stop.
     let found = tokio::select! {
-        found = read(req.blob, offset, len) => found,
+        found = read(req.community, req.blob, offset, len) => found,
         () = hung_up(&mut reader) => return Ok(()),
     };
     let (size, body) = match found {
@@ -294,8 +308,9 @@ fn parse(head: &str, token: &str) -> Result<MediaRequest, &'static str> {
         _ => return Err("405 Method Not Allowed"),
     };
 
-    // /<token>/<blob hash>.<ext>
-    let mut parts = target.trim_start_matches('/').splitn(2, '/');
+    // /<token>/<blob hash>.<ext>, and ?in=<community> if it's opened in one
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let given = parts.next().unwrap_or("");
     // Compare hashes, which takes the same time however much of the token matches.
     if blake3::hash(given.as_bytes()) != blake3::hash(token.as_bytes()) {
@@ -304,6 +319,16 @@ fn parse(head: &str, token: &str) -> Result<MediaRequest, &'static str> {
     let file = parts.next().unwrap_or("");
     let (hash, ext) = file.split_once('.').unwrap_or((file, ""));
     let blob: BlobHash = hash.parse().map_err(|_| "404 Not Found")?;
+    // One that can't be read is refused: without it, the node would go and
+    // ask others than the community's nodes.
+    let community = match query {
+        "" => None,
+        q => Some(
+            q.strip_prefix(IN)
+                .and_then(|c| c.parse().ok())
+                .ok_or("404 Not Found")?,
+        ),
+    };
     let content_type = match ext {
         "mp4" => "video/mp4",
         "webp" => "image/webp",
@@ -317,6 +342,7 @@ fn parse(head: &str, token: &str) -> Result<MediaRequest, &'static str> {
     Ok(MediaRequest {
         head_only,
         blob,
+        community,
         content_type,
         range,
     })
@@ -367,6 +393,7 @@ mod tests {
             MediaRequest {
                 head_only: false,
                 blob: blob(),
+                community: None,
                 content_type: "video/mp4",
                 range: Some((100, None)),
             }
@@ -376,6 +403,26 @@ mod tests {
         assert!(req.head_only);
         assert_eq!(req.content_type, "image/webp");
         assert_eq!(req.range, None);
+    }
+
+    /// A blob opened in a community says so in its URL, and one that names
+    /// no community anyone could read is refused, not opened as any other.
+    #[tokio::test]
+    async fn a_url_says_the_community_a_blob_is_opened_in() {
+        let server = MediaServer::start(Weak::new()).await.unwrap();
+        let community = CommunityId::from_bytes([3; 32]);
+        let asked = |url: String| {
+            let path = url.splitn(4, '/').nth(3).unwrap().to_string();
+            parse(&format!("GET /{path} HTTP/1.1\r\n\r\n"), &server.token)
+        };
+        let req = asked(server.url(Some(&community), &blob(), "video/mp4")).unwrap();
+        assert_eq!((req.blob, req.community), (blob(), Some(community)));
+        assert_eq!(req.content_type, "video/mp4");
+        let plain = server.url(None, &blob(), "video/mp4");
+        assert_eq!(asked(plain.clone()).unwrap().community, None);
+        for wrong in ["?in=", "?in=gardeners", "?c=3"] {
+            assert_eq!(asked(format!("{plain}{wrong}")), Err("404 Not Found"));
+        }
     }
 
     #[test]
@@ -418,19 +465,24 @@ mod tests {
         // No client: every request gets a 503, which is enough to show
         // the socket is served.
         let server = MediaServer::start(Weak::new()).await.unwrap();
-        let url = server.url(&blob(), "video/mp4");
+        let url = server.url(None, &blob(), "video/mp4");
         assert!(status_line(&url).await.unwrap().contains("503"));
 
         server.reopen();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(server.url(&blob(), "video/mp4"), url);
+        assert_eq!(server.url(None, &blob(), "video/mp4"), url);
         assert!(status_line(&url).await.unwrap().contains("503"));
     }
 
     /// A player that sent its request for a video, and the server's side
     /// of the connection answering it with `read`, to be run alongside.
     async fn player<B: AsyncRead + Unpin>(
-        read: impl AsyncFnOnce(BlobHash, u64, Option<u64>) -> Option<Result<(u64, B)>>,
+        read: impl AsyncFnOnce(
+            Option<CommunityId>,
+            BlobHash,
+            u64,
+            Option<u64>,
+        ) -> Option<Result<(u64, B)>>,
     ) -> (TcpStream, impl Future<Output = Result<()>>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let mut player = TcpStream::connect(listener.local_addr().unwrap())
@@ -451,7 +503,7 @@ mod tests {
     #[tokio::test]
     async fn a_player_hanging_up_before_the_bytes_come_stops_the_read() {
         let (held, dropped) = tokio::sync::oneshot::channel::<()>();
-        let (player, server) = player(async move |_, _, _| {
+        let (player, server) = player(async move |_, _, _, _| {
             // The node hasn't got the bytes yet, and never does here.
             let _held = held;
             std::future::pending::<Option<Result<(u64, tokio::io::Empty)>>>().await
@@ -477,7 +529,8 @@ mod tests {
     async fn a_player_hanging_up_partway_stops_the_stream() {
         let (mut node, body) = tokio::io::duplex(64 * 1024);
         node.write_all(b"the first bytes").await.unwrap();
-        let (mut player, server) = player(async move |_, _, _| Some(Ok((1_000_000, body)))).await;
+        let (mut player, server) =
+            player(async move |_, _, _, _| Some(Ok((1_000_000, body)))).await;
         let watching = async {
             let mut got = Vec::new();
             let mut buf = [0u8; 1024];

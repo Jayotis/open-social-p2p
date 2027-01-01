@@ -131,19 +131,91 @@ pub(crate) struct RoomFor {
     pub made: u64,
 }
 
+/// Communities' files on their way, each with its community and its size:
+/// picked, and their fetch not over. A round fetches, and beside it a file
+/// the owner waits for, so nothing on its way is picked again, and its room
+/// is counted in every budget that didn't pick it.
+#[derive(Default)]
+pub(crate) struct OnTheWay {
+    files: std::sync::Mutex<std::collections::HashMap<BlobHash, (CommunityId, u64)>>,
+    /// Files the owner waited for, ever: a round that counted its budget
+    /// before the last of them counts it again.
+    opened: std::sync::atomic::AtomicU64,
+}
+
+impl OnTheWay {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<BlobHash, (CommunityId, u64)>> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn opened(&self) -> u64 {
+        self.opened.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn has(&self, blob: &BlobHash) -> bool {
+        self.lock().contains_key(blob)
+    }
+
+    fn all(&self) -> Vec<(BlobHash, CommunityId, u64)> {
+        self.lock().iter().map(|(b, (c, s))| (*b, *c, *s)).collect()
+    }
+
+    /// Notes `blob`, until what's returned is dropped.
+    pub(crate) fn begins(&self, community: &CommunityId, blob: &BlobHash, size: u64) -> Coming<'_> {
+        self.lock().insert(*blob, (*community, size));
+        Coming(self, *blob)
+    }
+}
+
+/// A file on its way, as long as this is held.
+pub(crate) struct Coming<'a>(&'a OnTheWay, BlobHash);
+
+impl Drop for Coming<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(&self.1);
+    }
+}
+
+/// One the owner waits for, counted when it's over.
+pub(crate) struct ForTheOwner<'a>(pub(crate) &'a OnTheWay);
+
+impl Drop for ForTheOwner<'_> {
+    fn drop(&mut self) {
+        self.0
+            .opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Core {
     /// The files `community` fetches now, at most `at_most`, the share taken
     /// for each, with the copies that may go for it as its bytes come, used
     /// least lately first. A wanted file that can't get room is passed over,
-    /// and the owner told.
+    /// and the owner told. With `only`, that file the owner opened and no
+    /// other. One on its way already is never among them.
     pub(crate) async fn files_to_distribute(
         &self,
         community: &CommunityId,
         budget: &mut Budget,
         at_most: usize,
+        only: Option<&BlobHash>,
     ) -> Result<Vec<(File, Option<RoomFor>)>> {
         if self.community_room.under_floor() {
             return Ok(Vec::new());
+        }
+        // What came for the owner since the budget was counted, and what's
+        // on its way for another pick, have their room first.
+        if only.is_none() && self.on_the_way.opened() != budget.opened {
+            *budget = self.community_budget(now_ms())?;
+        }
+        for (blob, c, size) in self.on_the_way.all() {
+            if budget.picked.insert(blob) {
+                budget.take(&c, size);
+            }
         }
         let now = now_ms();
         let since = now - self.sim.community_new_for.as_millis() as i64;
@@ -153,9 +225,14 @@ impl Core {
             .unwrap_or_else(|e| e.into_inner())
             .get(community)
             .copied();
-        let wanted =
-            self.db
-                .distribution_wanted(community, since, WANTED_LOOKAHEAD, after.as_ref())?;
+        let mut wanted = match only {
+            Some(_) => self.db.opened_wants(community, usize::MAX >> 1)?,
+            None => {
+                self.db
+                    .distribution_wanted(community, since, WANTED_LOOKAHEAD, after.as_ref())?
+            }
+        };
+        wanted.retain(|w| only.is_none_or(|b| *b == w.blob) && !self.on_the_way.has(&w.blob));
         let ready = self.db.reachable_ready(community, now)?;
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
@@ -352,6 +429,7 @@ impl Core {
             if w.author.is_some() {
                 last_turn = w.author;
             }
+            budget.picked.insert(w.blob);
             fetch.push((
                 File {
                     blob: w.blob,
@@ -369,6 +447,9 @@ impl Core {
         }
         if guard && !guarded {
             self.community_diag.failures(FailureCount::GuardNone, 1);
+        }
+        if only.is_some() {
+            return Ok(fetch);
         }
         // Then a newcomer's first fill, in the room left.
         let left = at_most - fetch.len();
