@@ -867,7 +867,9 @@ class _SubscribeBar extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(Space.m),
           child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
+            alignment: words == null
+                ? WrapAlignment.center
+                : WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: Space.m,
             children: [

@@ -661,14 +661,18 @@ impl Db {
         Ok(())
     }
 
-    /// The caches begun more than `keeps_ms` before `now` go, whole.
-    /// Returns how many communities' caches went.
+    /// The caches begun more than `keeps_ms` before `now` go, whole, and so
+    /// do those of communities the owner subscribes to by now: they're read
+    /// from the node's own store. Returns how many communities' caches went.
     pub(crate) fn expire_visits(&self, keeps_ms: i64, now: i64) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let past: Vec<String> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT community FROM visited_communities WHERE began_ms + ?1 <= ?2",
+                "SELECT community FROM visited_communities
+                 WHERE began_ms + ?1 <= ?2
+                    OR community IN (SELECT community FROM community_subscriptions
+                                     WHERE state <> 'checking')",
             )?;
             stmt.query_map(params![keeps_ms, now], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
@@ -685,7 +689,7 @@ impl Db {
 mod tests {
     use super::*;
     use crate::db::community_placements::tests::{HOUR, World, at, place, post, world, writer};
-    use crate::db::community_walk::tests::key;
+    use crate::db::community_walk::tests::{key, subscribed};
 
     const DAY: i64 = 24 * HOUR;
     /// Room nothing here comes near.
@@ -1021,5 +1025,23 @@ mod tests {
         assert!(db.visited(&bread.id()).unwrap().is_some(), "an hour left");
         assert_eq!(db.expire_visits(DAY, began + DAY + HOUR).unwrap(), 1);
         assert_eq!(db.visit_cache().unwrap(), Default::default());
+    }
+
+    /// Lee looks at Gardeners and subscribes: what the visit read goes, and
+    /// what he read of another community stays its day.
+    #[test]
+    fn a_visits_cache_goes_once_he_subscribes() {
+        let w = world();
+        let (_dir, db) = open();
+        let (gardeners, bakers) = (w.c, CommunityId::from_bytes([9; 32]));
+        let (from, began) = (key(98).public(), at(3));
+        for c in [gardeners, bakers] {
+            assert!(db.visit_began(&c, &w.found, from, began, ROOMY).unwrap());
+        }
+        assert_eq!(db.expire_visits(DAY, began).unwrap(), 0);
+        subscribed(&db, &w.found, &gardeners);
+        assert_eq!(db.expire_visits(DAY, began).unwrap(), 1);
+        assert!(db.visit_source(&gardeners).unwrap().is_none());
+        assert!(db.visit_source(&bakers).unwrap().is_some());
     }
 }
