@@ -1612,7 +1612,11 @@ impl OspApp {
                 BlockedThing {
                     kind: kind.into(),
                     id,
-                    name: b.name,
+                    // By their ID, as they're shown in a community.
+                    name: match b.target {
+                        BlockTarget::Account { actor } => b.name.or_else(|| Some(no_name(&actor))),
+                        _ => b.name,
+                    },
                     since: b.since,
                 }
             })
@@ -3749,7 +3753,8 @@ fn found_person(p: osp_client::osp_proto::rpc::PersonInfo) -> FoundPerson {
 pub struct BlockedThing {
     pub kind: String,
     pub id: String,
-    /// A person's name, if known when they were blocked.
+    /// A person's name, if known when they were blocked, or the start of
+    /// their ID.
     pub name: Option<String>,
     /// When, as RFC 3339.
     pub since: String,

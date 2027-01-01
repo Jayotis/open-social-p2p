@@ -497,6 +497,25 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _unheard = unheard;
       _refused = kept && !unheard;
     });
+    if (_refused) _sayWhichLeft(error);
+  }
+
+  /// A post goes to all its communities or isn't taken. If that's because
+  /// she left one meanwhile, it says which, for her to take off.
+  Future<void> _sayWhichLeft(String error) async {
+    if (_communities.isEmpty) return;
+    try {
+      final all = await widget.node.app.communityDestinations();
+      final left = [
+        for (final MapEntry(key: id, value: name) in _communities.entries)
+          if (!all.any((d) => d.id == id)) name,
+      ];
+      if (left.isEmpty || !mounted || _error != error) return;
+      setState(() => _error = leftWhileWritingWords(left));
+    } catch (e) {
+      // What her node said stays.
+      debugPrint("Couldn't ask which communities are left: $e");
+    }
   }
 
   /// Stops the post and discards it, on the phone and the node.

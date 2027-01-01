@@ -430,8 +430,20 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Post'));
       await tester.pump();
       expect((app.continued, app.discards), (1, 0));
+      // It's Birds that she left meanwhile, which her node doesn't say.
+      app.destinations = [
+        to('Gardeners', profile: CommunityShowsProfile.posted),
+      ];
       refused();
       await tester.pumpAndSettle();
+      expect(
+        find.text(
+          "Couldn't post: you don't subscribe to Birds any more. Take it off, "
+          'and post again.',
+        ),
+        findsOneWidget,
+      );
+      expectPlainWords(tester);
 
       // Without Birds, and with other words, it's another one.
       await tester.tap(find.byTooltip('Not in Birds'));

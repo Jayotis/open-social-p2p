@@ -513,6 +513,18 @@ void main() {
       expect(find.text('Just now').hitTestable(), findsOneWidget);
     });
 
+    testWidgets('the first replies come by themselves', (tester) async {
+      var rows = <CommunityReplyItem>[];
+      app.replies = (_, _) => view(rows);
+      await thread(tester);
+      expect(find.text('No replies yet'), findsOneWidget);
+      rows = [said('first', text: 'The very first')];
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('The very first'), findsOneWidget);
+      expect(find.text('Show new replies'), findsNothing);
+    });
+
     testWidgets('it says what the node has of it, and looks for more', (
       tester,
     ) async {

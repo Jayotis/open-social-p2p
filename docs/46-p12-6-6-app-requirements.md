@@ -446,6 +446,7 @@ Asking from a post's menu, the line under the post, *Posts to sponsor* for the o
 
 - **No answer about a thread holds more than 100 replies.** A page about one reply also has those it stands under, and they came on top: 104 rows were seen, and 200 were possible. They're counted in now, and take half at most.
 - **What's further up than that has a button,** *Show the replies above*, to a page about the first of those shown. Until now there was only "…".
+- **Three smaller ones:** a blocked person's name under You → Blocked, which community a refused post was for, and the first replies to a thread, which come by themselves ([the check](testing/p12-6-6-device-checklist.md#corrected-on-the-way)).
 
 ## Not in 6.6
 

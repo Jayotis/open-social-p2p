@@ -30,8 +30,8 @@ class _BlockedScreenState extends State<BlockedScreen> {
       SnackBar(
         content: Text(
           b.kind == 'account'
-              ? '${shownName(b.name ?? '')} is unblocked. Follow them again '
-                    'to see their posts.'
+              ? '${shownName(b.name ?? '')} is unblocked. To have their posts '
+                    'in Home, follow them again.'
               : 'Unblocked. It comes back as your node finds it again.',
         ),
       ),

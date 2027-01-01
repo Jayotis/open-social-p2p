@@ -326,6 +326,8 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       return;
     }
     if (!mounted || !identical(rows, _rows)) return;
+    // The first ones come by themselves: nothing is there to be moved.
+    if (rows.isEmpty && view.replies.isNotEmpty) return _load();
     setState(() {
       _seenAt = DateTime.now();
       _stale =

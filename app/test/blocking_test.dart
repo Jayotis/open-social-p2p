@@ -204,7 +204,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.unblocked, [('account', 'id-Kim')]);
     expect(find.text('Kim'), findsNothing);
-    expect(find.textContaining('Kim is unblocked'), findsOne);
+    expect(
+      find.text(
+        'Kim is unblocked. To have their posts in Home, follow them again.',
+      ),
+      findsOne,
+    );
   });
 
   testWidgets("not hiding a person's posts asks first, then tells the node", (
