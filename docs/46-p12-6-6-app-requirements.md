@@ -1,6 +1,6 @@
 # P12 stage 6.6: app requirements
 
-**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work).
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). [Step 1 is built](#as-built).
 
 This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. Doc 45 is stage 5.7's, in [a draft of its own](https://github.com/Jayotis/open-social-p2p/pull/619).
 
@@ -310,6 +310,25 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 | 5. Sponsors | The request between nodes | Asking, deciding, his sponsorships | Step 3 |
 
 Each step is one or two pull requests. **The first three come first** (the maintainer, 2027-01-01): with them, members can read, reply and post on their phones. Steps 4 and 5 follow.
+
+## As built
+
+### Step 1: reading (2027-01-01)
+
+Joined, a community's page and a thread, with their photos and videos. On the node: `crates/osp-node/src/community_lists.rs` for the answers and `db/community_lists.rs` for what's read. In the app: `community_post_list.dart`, `community_screen.dart`, `community_thread_screen.dart`, and every sentence in `community_words.dart`.
+
+**Read where the requirements left room:**
+
+- **When a post was placed** is the date of its first placement there. Posting it again there, after taking it out, doesn't bring it up as new.
+- **"New" goes by when a reply came to her node,** not by its date. A reply written on Monday that arrives on Wednesday is new on Wednesday.
+- **A reply that isn't shown and has nothing under it is left out.** A line that stands in for it is there for what people answered.
+- **A blocked or listed person's reactions aren't counted.**
+- **Counting stops at 1,000:** "1000+ replies". A thread somebody filled costs a page no more than that.
+- **An empty list fills by itself.** The button for what's new is there so that nothing moves under her finger, and there nothing can.
+- **On a page about one reply** the post is a line that opens the whole thread, and only the reply it goes on from stands at the top. The ones above it show when she asks.
+- **Opening a photo or video asks the nodes that carry the community,** and takes turns with the round's pulls. If only communities' posts name a file, the ordinary way never asks for it. A test on real nodes has a followed person's node stand by, which would notice.
+
+**Seen on two phones,** one on Android 16 and one on Android 12, with four temporary nodes on one computer: a photo and a video placed in a community came to the others in the next round and opened there; 24 replies, read a page at a time; a branch six deep, gone on with on a page of its own; someone new reacted, and was refused text.
 
 ## Not in 6.6
 

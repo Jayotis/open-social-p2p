@@ -132,6 +132,16 @@ class _CommunityPostListState extends State<CommunityPostList> {
       return;
     }
     if (!mounted || !identical(shown, _posts)) return;
+    if (shown.isEmpty) {
+      // Nothing is there that could move.
+      setState(() {
+        _posts = page.posts;
+        _next = page.next;
+        _waiting = null;
+        _error = null;
+      });
+      return;
+    }
     final now = {for (final p in page.posts) _key(p): p};
     final same =
         page.posts.length <= shown.length &&

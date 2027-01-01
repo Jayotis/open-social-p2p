@@ -46,6 +46,15 @@ pub enum ClientRequest {
         name: String,
         members: Vec<PublicKey>,
     },
+    /// `CommunityFixture` with founders, each one of its members: they may
+    /// recognize Writers (ADR 0048 §5.4), which nobody may in a community
+    /// made without them. For checking the app on lab nodes.
+    #[cfg(feature = "community-fixtures")]
+    CommunityFixtureFounded {
+        name: String,
+        members: Vec<PublicKey>,
+        founders: Vec<PublicKey>,
+    },
     /// Signs a test-only note in a community the node carries, as its
     /// owner, with the file at `attach` on the node's machine if given (an
     /// absolute path). Only in a build with `community-fixtures`, for
