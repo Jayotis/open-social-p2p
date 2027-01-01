@@ -10,7 +10,9 @@
 //! an author's profile go to its participating nodes (the maintainer,
 //! 2026-12-10), so a profile is given only for someone with a live post
 //! there, and one whose posts have all gone is dropped. What counts as one
-//! is [`POST`]: nothing that a node signs by itself does.
+//! is [`POST`]: nothing that a node signs by itself does. Somebody with no
+//! post there has their profile passed on only if their newest reply says
+//! yes to it (`community_writing`).
 //!
 //! `community_author_asks` says when each author lacking a profile, or
 //! whose node didn't answer where the profile said (stale), is due to be
@@ -141,6 +143,17 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Somebody handed over something new of `actor`'s, whose profile this
+    /// node lacks: they're asked about in the next round, whatever wait an
+    /// ask in vain left.
+    pub(crate) fn author_due_again(&self, actor: &PublicKey) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM community_author_asks WHERE actor = ?1 AND stale = 0",
+            params![actor.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// `actor`'s node answered where their profile said: it isn't stale.
     pub(crate) fn author_reached(&self, actor: &PublicKey) -> Result<()> {
         self.conn().execute(
@@ -260,20 +273,52 @@ impl Db {
             .collect()
     }
 
-    /// Drops the profiles passed on, and the asks, of authors with no live
-    /// post here any more. Returns how many profiles went.
+    /// Drops the profiles passed on, and the asks, of people with no live
+    /// post here any more, and none of whose newest replies says yes (ADR
+    /// 0047, amended 2027-01-01: `community_writing`). Returns how many
+    /// profiles went.
     pub(crate) fn prune_community_authors(&self) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let none_left = |table: &str| {
-            format!(
-                "DELETE FROM {table} WHERE NOT EXISTS (
-                     SELECT 1 FROM community_live l INDEXED BY community_live_posts_by_actor
-                     WHERE l.actor = {table}.actor AND {POST})"
-            )
-        };
-        let gone = tx.execute(&none_left("community_authors"), [])?;
-        tx.execute(&none_left("community_author_asks"), [])?;
+        let mut gone = 0;
+        // Who replied matters only where somebody has no post.
+        let mut repliers: Option<std::collections::HashSet<String>> = None;
+        for table in ["community_authors", "community_author_asks"] {
+            let without: Vec<String> = tx
+                .prepare_cached(&format!(
+                    "SELECT t.actor FROM {table} t WHERE NOT EXISTS (
+                         SELECT 1 FROM community_live l INDEXED BY community_live_posts_by_actor
+                         WHERE l.actor = t.actor AND {POST})"
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if without.is_empty() {
+                continue;
+            }
+            let repliers = match &repliers {
+                Some(known) => known,
+                None => {
+                    let communities: Vec<String> = tx
+                        .prepare_cached("SELECT community FROM community_subscriptions")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let mut all = std::collections::HashSet::new();
+                    for c in communities {
+                        all.extend(super::community_writing::repliers(&tx, &c)?);
+                    }
+                    repliers.insert(all)
+                }
+            };
+            for actor in without.iter().filter(|a| !repliers.contains(*a)) {
+                let went = tx.execute(
+                    &format!("DELETE FROM {table} WHERE actor = ?1"),
+                    params![actor],
+                )?;
+                if table == "community_authors" {
+                    gone += went;
+                }
+            }
+        }
         tx.commit()?;
         Ok(gone)
     }

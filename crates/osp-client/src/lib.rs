@@ -1432,6 +1432,14 @@ pub fn new_device_key() -> String {
     device_key_to_hex(&SecretKey::generate())
 }
 
+/// Random bytes for a reply in a community, in hexadecimal: its salt, by
+/// which the home node knows the same reply when it's sent again.
+pub fn new_reply_salt() -> Result<String> {
+    let mut salt = [0u8; osp_proto::reply::SALT_BYTES];
+    getrandom::fill(&mut salt).map_err(|e| anyhow!("no secure random numbers available: {e}"))?;
+    Ok(data_encoding::HEXLOWER.encode(&salt))
+}
+
 /// Reads a device key written as 64 hex digits.
 pub fn device_key_from_hex(text: &str) -> Result<SecretKey> {
     let bytes = data_encoding::HEXLOWER

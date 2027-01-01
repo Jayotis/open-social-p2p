@@ -630,20 +630,22 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
-            if from.is_some() {
-                self.author_heard(obj)?;
+            if let Some(from) = from {
+                self.author_heard(obj, from)?;
             }
         }
         Ok(received)
     }
 
-    /// The record `obj` of an author's came from a peer and is stored:
-    /// she's back (part F).
-    pub(crate) fn author_heard(&self, obj: &SignedObject) -> Result<()> {
-        if let Ok(Payload::Community(record)) = obj.stored_payload()
-            && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
-        {
-            self.author_back(&record.actor, back)?;
+    /// The record `obj` of an author's came from the peer `from` and is
+    /// stored: she's back (part F), and `from` is whom to ask about her if
+    /// this node lacks her profile.
+    pub(crate) fn author_heard(&self, obj: &SignedObject, from: EndpointId) -> Result<()> {
+        if let Ok(Payload::Community(record)) = obj.stored_payload() {
+            self.note_profile_lead(&record.community_of(obj.id()), &record, from)?;
+            if let Some(back) = osp_proto::parse_rfc3339_ms(&record.published) {
+                self.author_back(&record.actor, back)?;
+            }
         }
         Ok(())
     }
@@ -892,6 +894,15 @@ impl Core {
                 )?;
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
+                // How far some node was given this one's list of replies:
+                // the owner is told that a new one waits until then (Doc
+                // 46, R3). Nothing of who asked, or when.
+                if *scope == Scope::Discussion
+                    && let Some(last) = records.last()
+                    && let Err(e) = self.db.talk_read(community, last.seq)
+                {
+                    debug!("noting a read of the list of replies: {e:#}");
+                }
                 // Some node has read this one's list of the community's
                 // posts to its end: an author's node signs a placement
                 // only where a witness could see it (ADR 0049, 6.1). The

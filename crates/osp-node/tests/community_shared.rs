@@ -81,6 +81,18 @@ fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
     SignedObject::sign(by, &payload).unwrap()
 }
 
+/// Gives `node` the word of `who`, who shares it, that its media endpoint is
+/// theirs: its answers to `worker` carry that (ADR 0048, 5.1).
+async fn gives_word(node: &Node, who: &SecretKey) {
+    let theirs = osp_proto::types::Serves {
+        actor: who.public(),
+        endpoint: media(node).await,
+        published: osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64),
+    };
+    let word = SignedObject::sign(who, &Payload::Serves(theirs)).unwrap();
+    node.keep_worker_word(word).unwrap();
+}
+
 /// Sam's profile, binding every node and media endpoint the profiles of
 /// `nodes` bind: a household sharing one node, or Sam at two.
 fn sams_profile(sam: &SecretKey, nodes: &[SignedObject]) -> SignedObject {
@@ -166,6 +178,7 @@ async fn a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught() {
     let sams = sams_profile(&sam, &[kims_node.profile()]);
     kims_node.keep_profile(&sams).unwrap();
     alices_node.keep_profile(&sams).unwrap();
+    gives_word(&kims_node, &sam).await;
     kims_node.set_day_worker_candidates(gardeners, vec![sam.public()]);
     assert_eq!(kims_node.day_worker_now(&gardeners, today).unwrap(), kim);
     assert_eq!(
@@ -202,6 +215,7 @@ async fn a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught() {
         false,
     )
     .await;
+    gives_word(&kims_node, &sam).await;
     for (day, worker) in [(today, kim), (today + 1, kim), (today + 2, sam.public())] {
         assert_eq!(
             kims_node.day_worker_now(&gardeners, day).unwrap(),
@@ -395,6 +409,9 @@ async fn a_caught_conflict_takes_only_the_shared_endpoints_days_at_the_one_recei
     let sams = sams_profile(&sam, &[kims_node.profile(), sams_node.profile()]);
     for node in [&alices_node, &kims_node, &sams_node, &bobs_node] {
         node.keep_profile(&sams).unwrap();
+    }
+    for node in [&kims_node, &sams_node] {
+        gives_word(node, &sam).await;
     }
     kims_node.set_day_worker_candidates(gardeners, vec![sam.public()]);
     assert_eq!(

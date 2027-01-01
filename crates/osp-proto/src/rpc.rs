@@ -277,13 +277,33 @@ pub enum ClientRequest {
     /// (ADR 0049, 6.2): the post itself, or the reply `parent`. Anyone
     /// subscribed may, in emoji. Text opens once a member's node has
     /// vouched for the owner's, and the node names that by itself.
-    /// Answered with `Replied`.
+    /// Answered with `Replied`. A reaction the owner has there already isn't
+    /// signed twice: the answer names that one.
     CommunityReply {
         community: crate::community::CommunityId,
         post: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<ObjectId>,
         text: String,
+        /// Say why not by name, with `NotReplied`, instead of in words: the
+        /// app has its own.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        named: bool,
+        /// The reply's salt, which the phone picked at random: `SALT_BYTES`
+        /// of them in hexadecimal. The same request again, when its answer
+        /// was lost on the way, is the same reply, and the answer names the
+        /// one that was signed. Without it the node picks one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        salt: Option<String>,
+    },
+    /// Whether the owner's profile may go to this community's nodes for
+    /// what they reply or react there (ADR 0047, amended 2027-01-01): asked
+    /// of them by the app, which says first what a profile holds. It's in
+    /// what they sign from then on, and this node gives their profile out
+    /// by it. Answered with `Ok`.
+    CommunityShowProfile {
+        community: crate::community::CommunityId,
+        show: bool,
     },
     /// The owner takes back a reply of theirs: its text goes on every node
     /// that hears of it, and the reply stays as a deleted one, with what
@@ -1056,6 +1076,14 @@ pub enum ClientResponse {
     /// A reply just signed.
     Replied {
         reply: ObjectId,
+    },
+    /// The reply wasn't signed, and why, by name.
+    NotReplied {
+        why: NoReply,
+        /// For a day that's used up, when the next begins, in Unix
+        /// milliseconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again_ms: Option<i64>,
     },
     /// The replies this node holds in a community's thread, oldest
     /// first, and what it keeps of the thread (ADR 0049, 6.0h).
@@ -2608,6 +2636,71 @@ pub struct CommunityThreadPage {
     pub reading: ThreadReading,
     /// What `CommunityThreadLooked` says once the owner has looked.
     pub upto: u64,
+    /// What the owner may write here now.
+    #[serde(default)]
+    pub may: MayReply,
+}
+
+/// What the owner may write in a community's thread now, by what their node
+/// holds. The node checks again when they do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MayReply {
+    /// The subscription is active here: a paused one sends nothing.
+    pub active: bool,
+    /// Text. Without it, emoji: until a member's node has vouched for the
+    /// owner's (ADR 0049, 6.2).
+    pub text: bool,
+    /// Replies and reactions left today.
+    pub left: u32,
+    /// How many a day has, for the owner now.
+    pub a_day: u32,
+    /// When the day ends, in Unix milliseconds: days are UTC's.
+    pub day_ends_ms: i64,
+    /// The owner may close and reopen threads.
+    pub close: bool,
+    /// Whether their profile goes with what they write.
+    pub profile: ShowsProfile,
+}
+
+/// Whether the owner's profile may go to a community's nodes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowsProfile {
+    /// They were never asked: it doesn't.
+    #[default]
+    NotAsked,
+    Yes,
+    No,
+    /// They have a post there, which takes it along.
+    Posted,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a reply wasn't signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoReply {
+    /// The owner isn't subscribed there, or the subscription is paused.
+    NotActive,
+    /// This node doesn't show the post it's under.
+    NoPost,
+    /// The reply it answers isn't on this node any more.
+    NoParent,
+    /// A moderator closed the thread.
+    Closed,
+    /// The day's replies are used up.
+    DayFull,
+    /// Text isn't open to the owner yet.
+    EmojiOnly,
+    /// It's empty, or longer than a reply can be.
+    Length,
+    /// The community's room here doesn't hold it.
+    NoRoom,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A reply as it's shown in a thread.
@@ -2637,6 +2730,10 @@ pub struct CommunityReply {
     /// It came since the owner last looked.
     #[serde(default)]
     pub is_new: bool,
+    /// The owner's own, and no other node has read this one's replies since
+    /// they wrote it.
+    #[serde(default)]
+    pub waiting: bool,
     /// How deep it is in this page: 0 answers what the page is about.
     pub depth: u32,
     /// Answers to it that are shown, reactions left out.
@@ -2687,6 +2784,9 @@ pub struct CommunityAboutInfo {
     /// Since when this node keeps replies, once it has listed them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<DiscussionKept>,
+    /// Whether the owner's profile goes with what they write here.
+    #[serde(default)]
+    pub profile: ShowsProfile,
 }
 
 /// Someone in a community, with their name where the node has it.

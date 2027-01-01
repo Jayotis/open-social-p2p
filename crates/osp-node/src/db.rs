@@ -56,6 +56,7 @@ pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
 pub(crate) mod community_writer;
+pub(crate) mod community_writing;
 #[cfg(feature = "sim")]
 pub(crate) mod discussion_gone;
 pub(crate) mod evidence;
@@ -2106,6 +2107,9 @@ const MIGRATIONS: &[&str] = &[
     // What the app lists of communities' posts and threads (Doc 46): how
     // far the owner had seen a thread, and replies read in order of date.
     community_lists::LISTS_STEP,
+    // What goes with a reply written in the app (Doc 46): whether its
+    // author's profile does, and whether a node has read it.
+    community_writing::WRITING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2774,6 +2778,11 @@ impl Db {
         ensure!(
             !matches!(payload, Payload::Like(_) | Payload::Undo(_)),
             "a like isn't kept among objects"
+        );
+        // Said to one node at a time, and kept by none (ADR 0048, 5.1).
+        ensure!(
+            !matches!(payload, Payload::Serves(_)),
+            "whose an endpoint is isn't kept among objects"
         );
         // Kept in the community store (ADR 0045), never among objects.
         ensure!(
@@ -9860,7 +9869,8 @@ pub(crate) mod tests {
                      DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
-                     DROP TABLE community_looked;
+                     DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     DROP TABLE community_said_no;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

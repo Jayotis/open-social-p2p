@@ -10,217 +10,8 @@ import 'package:osp_app/screens/front_page_tab.dart';
 import 'package:osp_app/src/rust/api/osp.dart';
 import 'package:osp_app/uploads.dart';
 
+import 'community_fixture.dart';
 import 'plain_words.dart';
-import 'shell_test.dart' show nodeStatus;
-
-/// The node, as far as reading communities goes (Doc 46, R1 to R3).
-class FakeApp implements OspApp {
-  /// What a page of posts is, by where it begins.
-  CommunityPostsPage Function(String? id, bool newest, CommunityPostPlace?)
-  posts = (_, _, _) => const CommunityPostsPage(posts: []);
-
-  /// What a page of a thread is, by what it's under and where it begins.
-  CommunityThreadView Function(String? under, CommunityReplyPlace?) replies =
-      (_, _) => view([]);
-  final threadsAsked = <(String?, String?)>[];
-  final looked = <(String, int)>[];
-  CommunityLookedFor? found;
-  CommunityAboutView about = const CommunityAboutView(
-    founders: [],
-    rules: '',
-    noLongerFits: false,
-  );
-  List<CommunitySub> subs = [];
-
-  @override
-  Future<CommunityPostsPage> communityPosts({
-    String? id,
-    required bool newest,
-    CommunityPostPlace? after,
-    required int limit,
-  }) async => posts(id, newest, after);
-
-  @override
-  Future<CommunityThreadView> communityThread({
-    required String id,
-    required String post,
-    String? under,
-    required bool newest,
-    CommunityReplyPlace? after,
-  }) async {
-    threadsAsked.add((under, after?.reply));
-    return replies(under, after);
-  }
-
-  @override
-  Future<void> communityThreadLooked({
-    required String id,
-    required String post,
-    required int upto,
-  }) async => looked.add((post, upto));
-
-  @override
-  Future<CommunityLookedFor> communityLookForMore({
-    required String id,
-    required String post,
-  }) async => found!;
-
-  @override
-  Future<CommunityAboutView> communityAbout({required String id}) async =>
-      about;
-
-  @override
-  Future<List<CommunitySub>> communitySubscriptions() async => subs;
-
-  /// The files asked for, each with the community it was opened in.
-  final opened = <(String?, String)>[];
-
-  @override
-  Future<String> mediaUrl({
-    required String blob,
-    required String mediaType,
-  }) async {
-    opened.add((null, blob));
-    throw Exception('no files here');
-  }
-
-  @override
-  Future<String> communityMediaUrl({
-    required String id,
-    required String blob,
-    required String mediaType,
-  }) async {
-    opened.add((id, blob));
-    throw Exception('no files here');
-  }
-
-  @override
-  Future<void> block({required String kind, required String id}) async {}
-
-  @override
-  SavedFeed? savedFeed() => null;
-
-  @override
-  Future<CommunityBudgetState> communityBudget() async =>
-      const CommunityBudgetState(
-        budgetMb: 1,
-        countedBytes: 0,
-        underFloor: false,
-      );
-
-  @override
-  Future<NodeStatus> status() async => nodeStatus();
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw UnimplementedError('${invocation.memberName}');
-}
-
-const day = Duration(days: 1);
-final start = DateTime(2026, 12, 1, 12).millisecondsSinceEpoch;
-
-Post ordinary(
-  String id,
-  String author,
-  String text, [
-  List<Media> media = const [],
-]) => Post(
-  regions: const [],
-  id: id,
-  author: author,
-  authorIdentity: 'id-$author',
-  published: '2026-12-01T00:00:00Z',
-  text: text,
-  media: media,
-  resharerHosts: false,
-  liked: false,
-  opened: false,
-);
-
-CommunityPostItem posted(
-  String id, {
-  String author = 'Alice',
-  String text = 'Tomatoes are in',
-  int replies = 0,
-  int? fresh,
-  bool mayLack = false,
-  int? closedMs,
-  bool paused = false,
-  List<Media> media = const [],
-  CommunityNotShown? gone,
-}) => CommunityPostItem(
-  community: 'gardeners',
-  communityName: 'Gardeners',
-  id: id,
-  authorIdentity: 'id-$author',
-  author: author,
-  placedMs: start,
-  post: gone == null ? ordinary(id, author, text, media) : null,
-  notShown: gone,
-  confirmed: true,
-  paused: paused,
-  closedMs: closedMs,
-  replies: replies,
-  newReplies: fresh,
-  mayLack: mayLack,
-);
-
-CommunityReplyItem said(
-  String id, {
-  String? under,
-  String author = 'Bob',
-  String? text,
-  int depth = 0,
-  int answers = 0,
-  int left = 0,
-  bool fresh = false,
-  CommunityNotShown? gone,
-  List<CommunityReaction> reactions = const [],
-}) => CommunityReplyItem(
-  id: id,
-  parent: under,
-  authorIdentity: 'id-$author',
-  author: author,
-  own: false,
-  publishedMs: start + id.hashCode % 1000,
-  text: gone == null ? (text ?? 'reply $id') : null,
-  notShown: gone,
-  isNew: fresh,
-  depth: depth,
-  answers: answers,
-  answersLeft: left,
-  reactions: reactions,
-  otherReactions: 0,
-);
-
-const quiet = CommunityThreadReading(
-  missing: 0,
-  earlier: false,
-  found: 0,
-  membersUncertain: false,
-  newcomersUncertain: false,
-  lookForMore: false,
-);
-
-CommunityThreadView view(
-  List<CommunityReplyItem> replies, {
-  CommunityPostItem? post,
-  List<CommunityReaction> reactions = const [],
-  List<CommunityReplyItem> above = const [],
-  CommunityReplyPlace? next,
-  CommunityThreadReading reading = quiet,
-  int upto = 7,
-}) => CommunityThreadView(
-  post: post ?? posted('tomatoes', replies: replies.length),
-  reactions: reactions,
-  otherReactions: 0,
-  above: above,
-  aboveMore: false,
-  replies: replies,
-  next: next,
-  reading: reading,
-  upto: upto,
-);
 
 void main() {
   late Directory root;
@@ -250,6 +41,7 @@ void main() {
   });
 
   Future<void> show(WidgetTester tester, Widget screen) async {
+    phoneSized(tester);
     await tester.pumpWidget(MaterialApp(home: screen));
     await tester.pumpAndSettle();
   }
@@ -339,6 +131,40 @@ void main() {
         lessThan(tester.getTopLeft(find.text('First')).dy),
       );
       expect(find.text("Show what's new"), findsNothing);
+    });
+
+    testWidgets("the button for what's new covers nothing at the top, and "
+        'stays in sight further down', (tester) async {
+      phoneSized(tester);
+      // Large letters, as on many phones.
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var list = [for (var i = 0; i < 30; i++) posted('$i', text: 'Post $i')];
+      app.posts = (_, _, _) => CommunityPostsPage(posts: list);
+      await joined(tester);
+      final first = tester.getTopLeft(find.text('Post 0'));
+      list = [posted('new', text: 'The newest'), ...list];
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(FilledButton, "Show what's new");
+      expect(button, findsOneWidget);
+      expect(tester.getTopLeft(find.text('Post 0')), first, reason: 'it moved');
+      final shown = tester.getRect(button);
+      for (final other in ['Joined', 'Discover', 'Latest talk', 'Post 0']) {
+        expect(
+          shown.overlaps(tester.getRect(find.text(other))),
+          false,
+          reason: 'it covers $other',
+        );
+      }
+
+      await tester.drag(find.byType(ListView), const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(find.text('Joined'), findsNothing);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('The newest'), findsOneWidget);
+      expect(button, findsNothing);
     });
 
     testWidgets('asks for no file but a still that is on her node', (
@@ -722,6 +548,7 @@ void main() {
       rules: 'Be kind.\nNo peat.',
       repliesSinceMs: start,
       noLongerFits: true,
+      profile: CommunityShowsProfile.no,
     );
     await show(
       tester,

@@ -7,7 +7,9 @@ import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
+import '../widgets/while_seen.dart';
 import 'subscriptions_screen.dart';
 
 /// A community's page (Doc 46, R2): its posts, what it says of itself, and
@@ -53,6 +55,52 @@ class _CommunityScreenState extends State<CommunityScreen> {
     }
   }
 
+  String get _me => widget.node.paired?.identity ?? '';
+
+  /// Shows her profile with what she writes here, or stops that.
+  Future<void> _changeProfile(CommunityAboutView about) async {
+    final bool? show;
+    if (about.profile == CommunityShowsProfile.yes) {
+      final stop = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Stop showing your profile here?'),
+          content: const Text(stopShowingWords),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Stop showing it'),
+            ),
+          ],
+        ),
+      );
+      show = stop == true ? false : null;
+    } else {
+      show = await askShowProfile(
+        context,
+        community: about.name ?? widget.name,
+        identity: _me,
+      );
+    }
+    if (show == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.node.app.communityShowProfile(id: widget.id, shown: show);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't reach your node: ${describeError(e)}"),
+        ),
+      );
+      return;
+    }
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) => DefaultTabController(
     length: 3,
@@ -69,21 +117,26 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ),
         ),
       ),
-      body: TabBarView(
-        children: [
-          CommunityPostList(
-            node: widget.node,
-            community: widget.id,
-            empty: const EmptyState(
-              icon: Icons.forum_outlined,
-              message:
-                  'No posts of this community on your node yet. They show '
-                  'here as they come.',
+      // What she answered in a thread meanwhile shows on About.
+      body: WhileSeen(
+        read: _load,
+        every: const Duration(minutes: 1),
+        child: TabBarView(
+          children: [
+            CommunityPostList(
+              node: widget.node,
+              community: widget.id,
+              empty: const EmptyState(
+                icon: Icons.forum_outlined,
+                message:
+                    'No posts of this community on your node yet. They show '
+                    'here as they come.',
+              ),
             ),
-          ),
-          _page(_aboutLines),
-          _page(_ruleLines),
-        ],
+            _page(_aboutLines),
+            _page(_ruleLines),
+          ],
+        ),
       ),
     ),
   );
@@ -131,6 +184,19 @@ class _CommunityScreenState extends State<CommunityScreen> {
           child: Text(line),
         ),
       const SizedBox(height: Space.s),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.badge_outlined),
+        title: const Text('Your profile here'),
+        subtitle: Text(profileHereWords(about.profile, _me)),
+        trailing: about.profile == CommunityShowsProfile.posted
+            ? null
+            : const Icon(Icons.chevron_right),
+        // A post there took it along, and there's no taking that back.
+        onTap: about.profile == CommunityShowsProfile.posted
+            ? null
+            : () => _changeProfile(about),
+      ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.dns_outlined),

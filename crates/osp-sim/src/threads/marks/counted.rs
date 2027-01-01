@@ -750,6 +750,7 @@ mod tests {
                     vouchers: vec![id(voucher("Kim", "Pam"))],
                 }),
                 text: ReplyText::new([5; SALT_BYTES], "hello").hash().unwrap(),
+                profile: false,
             }),
         };
         SignedObject::sign_certified(&key, &Payload::Community(record)).unwrap()

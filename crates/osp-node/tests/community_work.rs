@@ -297,12 +297,13 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
                 worker,
                 taken_as,
                 assignment,
-                profile,
+                word,
                 ..
             } => {
                 assert_eq!((*endpoint, *worker), (kims_endpoint, kim.identity()));
-                // The signed evidence: the assignment, and the profile it
-                // came with, logged as evidence by its ID.
+                // The signed evidence: the assignment, and Kim's word it
+                // came with, logged as evidence by its ID. That names her
+                // and the endpoint, and nothing else of her.
                 assert_eq!(
                     (assignment.endpoint, assignment.identity, assignment.day),
                     (kims_endpoint, kim.identity(), *day)
@@ -310,7 +311,8 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
                 assert!(
                     log.iter()
                         .any(|e| matches!(e, StandingEvent::Evidence { id, object }
-                    if id == profile && object.signer() == kim.identity()))
+                    if id == word && object.signer() == kim.identity()
+                        && matches!(object.verify(), Ok(Payload::Serves(s)) if s.endpoint == kims_endpoint)))
                 );
                 Some((*day, *taken_as))
             }

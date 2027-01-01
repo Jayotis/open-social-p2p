@@ -1255,6 +1255,8 @@ async fn main() -> Result<()> {
             post,
             parent: under,
             text,
+            named: false,
+            salt: None,
         },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unreply { community, reply }) => {
@@ -2965,6 +2967,8 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Replied: {reply}. To take it back: osp community unreply <community> {reply}"
             );
         }
+        // Only an app asks for the reason by name.
+        ClientResponse::NotReplied { why, .. } => println!("Your reply wasn't signed: {why:?}"),
         ClientResponse::CommunityVisited {
             name,
             threads,

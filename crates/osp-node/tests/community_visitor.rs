@@ -246,6 +246,7 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
             declaration: ObjectId::from_bytes([8; 32]),
             basis,
             text: committed.hash().unwrap(),
+            profile: false,
         });
         let sent = ReplyText::new([7; osp_proto::reply::SALT_BYTES], sends);
         (sign(&mallory, Some(community), body, now()), sent)

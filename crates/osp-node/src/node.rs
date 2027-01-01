@@ -592,6 +592,9 @@ pub(crate) struct Core {
     /// never both: a round chooses the requests to sign and signs them in
     /// one turn, and the owner's cancel waits for it.
     pub(crate) placing: std::sync::Mutex<()>,
+    /// Whom to ask about people whose profiles this node lacks (ADR 0047,
+    /// amended 2027-01-01).
+    pub(crate) profile_leads: crate::community_authors::ProfileLeads,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -644,6 +647,10 @@ pub(crate) struct Core {
     /// owner's own: set only by `osp-sim`, for a shared node (ADR 0048
     /// §5.6). Empty: the owner alone.
     pub day_worker_candidates: Mutex<HashMap<osp_proto::CommunityId, Vec<iroh::PublicKey>>>,
+    /// The words of those identities that this node's endpoint is theirs,
+    /// by who gave each (ADR 0048, 5.1). The owner's own isn't here: it's
+    /// signed as it's asked for.
+    pub day_worker_words: Mutex<HashMap<iroh::PublicKey, osp_proto::SignedObject>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -1071,6 +1078,7 @@ impl Node {
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
             placing: std::sync::Mutex::new(()),
+            profile_leads: Default::default(),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
@@ -1090,6 +1098,7 @@ impl Node {
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
             day_worker_candidates: Default::default(),
+            day_worker_words: Default::default(),
             atlas: Default::default(),
         });
 

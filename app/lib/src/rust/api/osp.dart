@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_post_item`, `community_replies`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_post_item`, `community_replies`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -103,10 +103,28 @@ abstract class OspApp implements RustOpaqueInterface {
   /// knows of no check. An older node refuses the question.
   Future<CommunityCheckState?> communityCheck({required String id});
 
+  /// Closes a thread to new replies, as a founder, or opens it again.
+  Future<void> communityCloseThread({
+    required String id,
+    required String post,
+    required bool closed,
+  });
+
   /// Reads a community's code: its ID, then the media endpoints of up to 8
   /// nodes to reach it through, apart by spaces, one named twice counted
   /// once. Nothing is sent. It fails with what's wrong with the code.
   Future<CommunityCode> communityCode({required String code});
+
+  /// Takes back a reply or a reaction of the owner's.
+  Future<void> communityDeleteReply({
+    required String id,
+    required String reply,
+  });
+
+  /// Whether `text` may go as a reply before text is open to the owner:
+  /// emoji and spacing, by the table every node uses, and not too much of
+  /// it. Nobody is asked.
+  bool communityEmojiReply({required String text});
 
   /// *Look for more*: the node asks others for replies of the thread it
   /// doesn't hold, once (ADR 0049, 6.4). It can take a minute.
@@ -122,6 +140,12 @@ abstract class OspApp implements RustOpaqueInterface {
     required String blob,
     required String mediaType,
   });
+
+  /// A new salt for `community_reply`.
+  String communityNewSalt();
+
+  /// Whether `text` is one emoji, which is drawn as a reaction.
+  bool communityOneEmoji({required String text});
 
   Future<void> communityPause({required String id});
 
@@ -144,6 +168,19 @@ abstract class OspApp implements RustOpaqueInterface {
     required String endpoint,
   });
 
+  /// Writes a reply, or a reaction, in a community's thread: to the post,
+  /// or to the reply `parent`. Refused, the answer says why by name, and
+  /// nothing was signed. With a `salt` used before for the same words, as
+  /// after an answer that was lost, it's the same reply and isn't signed
+  /// twice.
+  Future<CommunityReplySent> communityReply({
+    required String id,
+    required String post,
+    String? parent,
+    required String text,
+    required String salt,
+  });
+
   Future<void> communityResume({required String id});
 
   /// Sets the community budget: applied at once on the node, which lets
@@ -152,6 +189,11 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// The owner's cap on one community, in megabytes; none takes it away.
   Future<void> communitySetLimit({required String id, int? mb});
+
+  /// The owner's answer to whether their profile goes to this community's
+  /// nodes with what they write there, given after they were told what it
+  /// holds.
+  Future<void> communityShowProfile({required String id, required bool shown});
 
   /// Subscribes from a community's code, as `community_code` reads it. The
   /// node asks the nodes it names for the founding record in that order.
@@ -844,6 +886,7 @@ class CommunityAboutView {
   /// A founder's node that keeps the whole discussion for others, and
   /// can't any more.
   final bool noLongerFits;
+  final CommunityShowsProfile profile;
 
   const CommunityAboutView({
     this.name,
@@ -852,6 +895,7 @@ class CommunityAboutView {
     required this.rules,
     this.repliesSinceMs,
     required this.noLongerFits,
+    required this.profile,
   });
 
   @override
@@ -861,7 +905,8 @@ class CommunityAboutView {
       founders.hashCode ^
       rules.hashCode ^
       repliesSinceMs.hashCode ^
-      noLongerFits.hashCode;
+      noLongerFits.hashCode ^
+      profile.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -873,7 +918,8 @@ class CommunityAboutView {
           founders == other.founders &&
           rules == other.rules &&
           repliesSinceMs == other.repliesSinceMs &&
-          noLongerFits == other.noLongerFits;
+          noLongerFits == other.noLongerFits &&
+          profile == other.profile;
 }
 
 /// The community budget (Doc 44, R3): counted figures, not disk use.
@@ -1091,6 +1137,72 @@ class CommunityLookedFor {
           reading == other.reading;
 }
 
+/// What the owner may write in a thread now, as the node has it. The node
+/// checks again when they do.
+class CommunityMayReply {
+  /// The subscription is active: a paused one sends nothing.
+  final bool active;
+
+  /// Text, or only emoji until a member's node has vouched for theirs.
+  final bool text;
+
+  /// Replies and reactions left today, and how many a day has.
+  final int left;
+  final int aDay;
+  final PlatformInt64 dayEndsMs;
+
+  /// They may close and reopen the thread.
+  final bool close;
+  final CommunityShowsProfile profile;
+
+  const CommunityMayReply({
+    required this.active,
+    required this.text,
+    required this.left,
+    required this.aDay,
+    required this.dayEndsMs,
+    required this.close,
+    required this.profile,
+  });
+
+  @override
+  int get hashCode =>
+      active.hashCode ^
+      text.hashCode ^
+      left.hashCode ^
+      aDay.hashCode ^
+      dayEndsMs.hashCode ^
+      close.hashCode ^
+      profile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityMayReply &&
+          runtimeType == other.runtimeType &&
+          active == other.active &&
+          text == other.text &&
+          left == other.left &&
+          aDay == other.aDay &&
+          dayEndsMs == other.dayEndsMs &&
+          close == other.close &&
+          profile == other.profile;
+}
+
+enum CommunityNoReply {
+  notActive,
+  noPost,
+  noParent,
+  closed,
+  dayFull,
+  emojiOnly,
+  length,
+  noRoom,
+
+  /// Something a newer node tells of.
+  unknown,
+}
+
 /// Why something isn't shown where it stands.
 enum CommunityNotShown {
   deleted,
@@ -1295,6 +1407,9 @@ class CommunityReplyItem {
   final CommunityNotShown? notShown;
   final bool isNew;
 
+  /// The owner's own, which no other node has read yet.
+  final bool waiting;
+
   /// How deep it is in the page: 0 answers what the page is about.
   final int depth;
 
@@ -1317,6 +1432,7 @@ class CommunityReplyItem {
     this.text,
     this.notShown,
     required this.isNew,
+    required this.waiting,
     required this.depth,
     required this.answers,
     required this.answersLeft,
@@ -1336,6 +1452,7 @@ class CommunityReplyItem {
       text.hashCode ^
       notShown.hashCode ^
       isNew.hashCode ^
+      waiting.hashCode ^
       depth.hashCode ^
       answers.hashCode ^
       answersLeft.hashCode ^
@@ -1357,6 +1474,7 @@ class CommunityReplyItem {
           text == other.text &&
           notShown == other.notShown &&
           isNew == other.isNew &&
+          waiting == other.waiting &&
           depth == other.depth &&
           answers == other.answers &&
           answersLeft == other.answersLeft &&
@@ -1381,6 +1499,32 @@ class CommunityReplyPlace {
           runtimeType == other.runtimeType &&
           ms == other.ms &&
           reply == other.reply;
+}
+
+/// What became of a reply.
+class CommunityReplySent {
+  /// The reply, signed and on the node.
+  final String? id;
+
+  /// Or why it wasn't.
+  final CommunityNoReply? whyNot;
+
+  /// For a day that's used up, when the next begins.
+  final PlatformInt64? againMs;
+
+  const CommunityReplySent({this.id, this.whyNot, this.againMs});
+
+  @override
+  int get hashCode => id.hashCode ^ whyNot.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityReplySent &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          whyNot == other.whyNot &&
+          againMs == other.againMs;
 }
 
 /// What a node with no node to pull a community from, or one, saw. How many
@@ -1413,6 +1557,17 @@ class CommunityShortOfNodes {
           nodes == other.nodes &&
           forMs == other.forMs &&
           tried == other.tried;
+}
+
+/// Whether the owner's profile goes with what they write in a community.
+enum CommunityShowsProfile {
+  /// They weren't asked yet: it doesn't.
+  notAsked,
+  yes,
+  no,
+
+  /// They have a post there, which takes it along.
+  posted,
 }
 
 /// What a subscription's node does for its community (ADR 0047 §4.1).
@@ -1574,6 +1729,7 @@ class CommunityThreadView {
 
   /// For `community_thread_looked`.
   final PlatformInt64 upto;
+  final CommunityMayReply may;
 
   const CommunityThreadView({
     required this.post,
@@ -1585,6 +1741,7 @@ class CommunityThreadView {
     this.next,
     required this.reading,
     required this.upto,
+    required this.may,
   });
 
   @override
@@ -1597,7 +1754,8 @@ class CommunityThreadView {
       replies.hashCode ^
       next.hashCode ^
       reading.hashCode ^
-      upto.hashCode;
+      upto.hashCode ^
+      may.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1612,7 +1770,8 @@ class CommunityThreadView {
           replies == other.replies &&
           next == other.next &&
           reading == other.reading &&
-          upto == other.upto;
+          upto == other.upto &&
+          may == other.may;
 }
 
 class ConnectedPerson {

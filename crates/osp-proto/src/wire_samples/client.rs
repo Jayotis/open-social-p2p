@@ -525,6 +525,24 @@ fn requests() -> Vec<Sample> {
             &Q::CommunityVisitForget { community: c },
         ),
         sent(
+            "App CommunityReply, reasons by name",
+            &Q::CommunityReply {
+                community: c,
+                post: id(49),
+                parent: Some(id(50)),
+                text: "Mine too".into(),
+                named: true,
+                salt: Some("00112233445566778899aabbccddeeff".into()),
+            },
+        ),
+        sent(
+            "App CommunityShowProfile",
+            &Q::CommunityShowProfile {
+                community: c,
+                show: true,
+            },
+        ),
+        sent(
             "App CommunityPosts, the first page of every community",
             &Q::CommunityPosts {
                 community: None,
@@ -1133,6 +1151,13 @@ fn answers() -> Vec<Sample> {
             },
         ),
         sent(
+            "App answer NotReplied",
+            &A::NotReplied {
+                why: crate::rpc::NoReply::DayFull,
+                again_ms: Some(1_767_312_000_000),
+            },
+        ),
+        sent(
             "App answer CommunityPosts",
             &A::CommunityPosts {
                 posts: vec![
@@ -1224,6 +1249,7 @@ fn answers() -> Vec<Sample> {
                         text: Some("Mine too".into()),
                         not_shown: None,
                         is_new: false,
+                        waiting: true,
                         depth: 0,
                         answers: 5,
                         answers_left: 4,
@@ -1240,6 +1266,7 @@ fn answers() -> Vec<Sample> {
                         text: None,
                         not_shown: Some(crate::rpc::NotShown::Blocked),
                         is_new: true,
+                        waiting: false,
                         depth: 1,
                         answers: 1,
                         answers_left: 1,
@@ -1252,6 +1279,15 @@ fn answers() -> Vec<Sample> {
                 }),
                 reading: crate::rpc::ThreadReading::default(),
                 upto: 812,
+                may: crate::rpc::MayReply {
+                    active: true,
+                    text: true,
+                    left: 97,
+                    a_day: 100,
+                    day_ends_ms: 1_767_312_000_000,
+                    close: false,
+                    profile: crate::rpc::ShowsProfile::Yes,
+                },
             })),
         ),
         sent(
@@ -1275,6 +1311,7 @@ fn answers() -> Vec<Sample> {
                     since_ms: Some(1_764_633_600_000),
                     no_longer_fits: false,
                 }),
+                profile: crate::rpc::ShowsProfile::No,
             })),
         ),
         sent(

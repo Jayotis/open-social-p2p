@@ -125,6 +125,7 @@ async fn a_visitor_is_shown_one_nodes_view_and_what_was_taken_back_stays_out() {
                 vouchers: vec![ObjectId::from_bytes([9; 32])],
             }),
             text: seeds.hash().unwrap(),
+            profile: false,
         }),
         now(),
     );

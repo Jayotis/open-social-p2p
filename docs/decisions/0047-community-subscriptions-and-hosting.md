@@ -56,7 +56,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2027-01-01): a profile goes with a reply only if its author said so
 
-**Decided by the maintainer on 2027-01-01,** in the review of [Doc 46](../46-p12-6-6-app-requirements.md): "explicit consent to distribute a profile, with disclosure of what the profile contains. Reacting alone must not silently authorize distribution." It extends the rule of 2026-12-10 ([reaching the author](#amendment-2026-12-10-ordinary-distribution-now-preservation-later), item 5), by which only people with a post in a community have their profile passed on there. That rule stays: posting is consent, and the app says what goes along before someone's first post in a community. Not built yet.
+**Decided by the maintainer on 2027-01-01,** in the review of [Doc 46](../46-p12-6-6-app-requirements.md): "explicit consent to distribute a profile, with disclosure of what the profile contains. Reacting alone must not silently authorize distribution." It extends the rule of 2026-12-10 ([reaching the author](#amendment-2026-12-10-ordinary-distribution-now-preservation-later), item 5), by which only people with a post in a community have their profile passed on there. That rule stays: posting is consent, and the app says what goes along before someone's first post in a community. [Built](#as-built-2027-01-01) for replies and reactions on the same day.
 
 **What a profile holds,** and what the app names before it asks: the name and picture, the text and links its owner put on it, the home nodes it names, and how those are reached (ADRs 0024 and 0032).
 
@@ -65,16 +65,28 @@ The table says what holds today of each part. *In force* means the code on main 
 | What a node holds of someone in the community | May it pass their profile on there? |
 | --- | --- |
 | A live post | Yes, as before |
-| No live post, and their newest live reply says yes | Yes |
-| No live post, and their newest live reply doesn't | No |
+| No live post. Their newest reply says yes, and one that says yes is live | Yes |
+| No live post, and their newest reply doesn't say yes | No |
 | Nothing live | No |
 
-- **The newest** is the one with the latest signed date, then the highest ID. Live is held, and not taken back by its author.
+- **Live** is held, and not taken back by its author.
+- **The newest** is the one with the latest signed date, and of two with the same date one that doesn't say yes. It counts when its author has taken it back, too: taking back a no isn't a yes. And it counts when the node let it go for room while it still holds an older yes (corrected on 2027-01-01, before any of it was merged: at first only live replies counted, so somebody who turned it off, reacted, and took the reaction back was passed on again).
 - **Asking, answering and checking** are as in item 5: from the community's media endpoint with its binding, 16 people to a question, kept apart from followed people's profiles and out of every list and search. Authors of posts come first in a question, since files are reached through their profiles.
-- **A node keeps at most 500 repliers' profiles for a community** (provisional), those who wrote last. Free identities can each have a profile, and none of them may push out an author's.
+- **A node keeps at most 500 repliers' profiles for a community** (provisional): members' first, then those a member's node vouched for, then newcomers', and in each group those who wrote last. Free identities can each have a profile, and none of them may push out an author's or a member's.
 - **The profile goes when its last reason does.**
 
-**Taking it back.** The owner can change the answer at any time. Their node then gives the profile to nobody there on account of a reply, and what they write from then on doesn't carry the yes. Another node stops passing it on, and drops its copy, once it holds something they wrote since, or nothing of theirs that said yes.
+**Taking it back.** The owner can change the answer at any time. Their node then gives the profile to nobody there on account of a reply, and what they write from then on doesn't carry the yes. It gives it only while their answer there is yes: an owner who left and came back hasn't given one, though their old replies came back with them. Another node stops passing it on, and drops its copy, once it holds something they wrote since, or nothing of theirs that said yes.
+
+#### As built (2027-01-01)
+
+`db/community_writing.rs` has the rule, `community_authors.rs` the questions and answers. Three things were settled on the way:
+
+- **The peer that's asked is the one that handed over the reply, or the post.** Before, it was one picked at random, and after an ask in vain the next was an hour away. On the first lab community, of four nodes, all three readers' nodes asked somebody who didn't have Kim's profile, and nobody asked hers. The one that handed something over asked the node it had it from in its turn, back to the writer's own, so it has the profile as a rule. It costs no more questions than before. Which peer it was is kept in memory: after a restart it's one at random again. Of several people due at once the first decides, in the order they're asked about: authors, then members, then the rest. Going by who handed over the most would let a node that brings new identities every round be asked every time.
+- **A reply is dated after its author's last one there,** so that what they said last is the newest. It could be older: an answer to a reply dated nine minutes ahead is dated ahead with it.
+- **A profile of more than 16 KB isn't kept** (provisional). One with all its parts takes a few thousand bytes. An object may be 128 KB, and 500 free identities could fill 64 MB for each community.
+- **The owner's "no" counts on their own node at once,** whatever their last reply still says.
+- **Another node stops passing the profile on, and showing the name, with the reply** that no longer says yes. Its copy goes in the next round.
+- **A name is shown only in the community that gave it.** Somebody who posted in Night Sky and only reacts in Gardeners is their ID in Gardeners, also to a node that has their profile from Night Sky. Whoever follows or found them knows the name anyway and sees it. The app's question says so: "People who know you already, as those who follow you, see your name either way."
 
 **Corrected on 2027-01-01: a post is one that stands.** Since stage 6.1 the rule of 2026-12-10 was carried out too widely. A node took everything in the `content` part of a community's records for a post of whoever signed it. That part has receipts, by which a member's node says that it saw somebody else's post and which it signs by itself, and it has sponsorships. So the profile of a member who had never posted could be passed on there. It also went on being passed on after its owner took the last post out. Now only a post counts that is placed there and still kept beside its placement ([ADR 0049, 6.3](0049-community-threads-and-replies.md#63-deletion-withdrawal-and-closing)). A profile that came any other way goes in the next round. No release has communities, so nobody's profile went anywhere by it. A test of stage 6.6's lists found it: Kim, who had only answered, had her name on Jimmy's node.
 

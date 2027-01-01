@@ -52,6 +52,118 @@ String? replyGoneWords(CommunityReplyItem r) => switch (r.notShown) {
 String closedWords(int ms) =>
     "Closed on ${formatDate(at(ms))}. New replies aren't taken.";
 
+/// How she's shown to those who don't have her profile: the start of her ID,
+/// as anyone is whose name hasn't come.
+String shortId(String identity) =>
+    identity.length <= 10 ? identity : identity.substring(0, 10);
+
+/// Before text is open to her (ADR 0049, 6.2).
+const emojiOnlyWords =
+    'You can reply with emoji here. Text opens by itself once a '
+    "member's node has vouched for yours, and that comes from your node "
+    'helping others.';
+
+/// The day's replies are used up.
+String dayFullWords(int aDay, int? againMs) =>
+    "That's your $aDay replies here for today."
+    '${againMs == null ? '' : ' You can write again at '
+              '${formatClock(at(againMs))}.'}';
+
+/// What takes the place of the field for a reply, if she can't write one
+/// now. Null if she can.
+String? noFieldWords(CommunityPostItem post, CommunityMayReply may) {
+  if (post.closedMs != null) return closedWords(post.closedMs!);
+  if (post.notShown == CommunityNotShown.unconfirmed) {
+    return refusedWords(
+      CommunityNoReply.noPost,
+      community: post.communityName,
+      aDay: may.aDay,
+    );
+  }
+  if (!may.active) {
+    return refusedWords(
+      CommunityNoReply.notActive,
+      community: post.communityName,
+      aDay: may.aDay,
+    );
+  }
+  return may.left == 0 ? dayFullWords(may.aDay, may.dayEndsMs) : null;
+}
+
+/// Why her node didn't take a reply. What she wrote is still in the field.
+String refusedWords(
+  CommunityNoReply why, {
+  required String community,
+  required int aDay,
+  int? againMs,
+}) => switch (why) {
+  CommunityNoReply.notActive =>
+    'Your subscription to $community is paused. Resume it to reply.',
+  CommunityNoReply.noPost =>
+    "This post isn't shown in $community now, so it takes no replies.",
+  CommunityNoReply.noParent =>
+    "The reply you're answering isn't on your node any more.",
+  CommunityNoReply.closed => 'This thread is closed.',
+  CommunityNoReply.dayFull => dayFullWords(aDay, againMs),
+  CommunityNoReply.emojiOnly => emojiOnlyWords,
+  CommunityNoReply.length => 'This is too long for a reply.',
+  CommunityNoReply.noRoom =>
+    'Your node has no room for your own reply here. You can give this '
+        'community more.',
+  CommunityNoReply.unknown =>
+    "Your node didn't take it. A newer app can say why.",
+};
+
+/// A reply of hers that no other node has read yet.
+const waitingWords = 'Waiting for another node to pick it up.';
+
+/// While her node can't be reached.
+const notNowWords =
+    "Your node can't be reached now. What you write stays here until you can "
+    'send it.';
+
+const deleteReplyWords =
+    'Its text goes from every node that hears of it. What people answered '
+    'stays.';
+
+const closeThreadWords =
+    "New replies aren't taken from now on. What was said stays, and you can "
+    'open it again.';
+
+const reopenThreadWords = 'New replies are taken again.';
+
+/// Asked before her first written reply in a community, and from its page
+/// (Doc 46, "Whether her profile goes with it").
+List<String> showProfileWords(String community, String identity) => [
+  'What you write here is public, and signed with your ID, '
+      '${shortId(identity)}. If you delete it, its text goes from every node '
+      'that hears of it. Copies people made stay.',
+  "If you show who you are, this community's nodes also get your profile, "
+      'and pass it on among themselves. It holds your name and picture, the '
+      'text and links you put on it, and which home node is yours and how to '
+      'reach it.',
+  'People who know you already, as those who follow you, see your name '
+      'either way.',
+];
+
+/// Once under her first reaction.
+String seenAsWords(String identity) =>
+    "People who don't know you see ${shortId(identity)}.";
+
+const stopShowingWords =
+    'Your node stops giving your profile out here. Other nodes drop it once '
+    'they get something you write after this.';
+
+/// Her profile in a community, on its page.
+String profileHereWords(CommunityShowsProfile shows, String identity) =>
+    switch (shows) {
+      CommunityShowsProfile.notAsked || CommunityShowsProfile.no =>
+        "Not shown with what you write. People who don't know you see "
+            '${shortId(identity)}.',
+      CommunityShowsProfile.yes => 'Shown with what you write',
+      CommunityShowsProfile.posted => 'Shown: your post here took it along',
+    };
+
 /// What her node has of a thread, one line each. Empty if there's nothing
 /// to say, which doesn't mean that the thread is complete.
 List<String> readingWords(CommunityThreadReading r) => [

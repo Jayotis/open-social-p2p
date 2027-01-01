@@ -59,7 +59,7 @@ const NOT_HERE_NOW: &str = "no node that has this file could send it just now";
 
 /// People's names and pictures, each looked up once a page.
 #[derive(Default)]
-struct Names(HashMap<PublicKey, (Option<String>, Option<BlobHash>)>);
+struct Names(HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>);
 
 /// A post as it's kept beside its placement, and whether that's confirmed.
 type Placed = (SignedObject, bool);
@@ -175,7 +175,7 @@ impl Core {
                     .await?
                     .context("what was placed isn't a post")?;
                 if shown.actor_name.is_none() {
-                    shown.actor_name = self.shown_name(&head.author, names).await?.0;
+                    shown.actor_name = self.shown_name(community, &head.author, names).await?.0;
                 }
                 for a in &mut shown.attachments {
                     a.still = match &a.attachment.thumbnail {
@@ -282,7 +282,10 @@ impl Core {
 
         let mut replies = Vec::with_capacity(lines.len());
         for line in lines {
-            replies.push(self.community_reply_shown(line, looked, &mut names).await?);
+            replies.push(
+                self.community_reply_shown(community, line, looked, &mut names)
+                    .await?,
+            );
         }
         let mut stands_under = Vec::with_capacity(above.len());
         for (depth, row) in above.into_iter().enumerate() {
@@ -293,7 +296,10 @@ impl Core {
                 answers,
                 left: 0,
             };
-            stands_under.push(self.community_reply_shown(line, looked, &mut names).await?);
+            stands_under.push(
+                self.community_reply_shown(community, line, looked, &mut names)
+                    .await?,
+            );
         }
         Ok(CommunityThreadPage {
             reactions: match shown.not_shown {
@@ -307,6 +313,7 @@ impl Core {
             next,
             reading: self.thread_reading(community, &thread)?,
             upto: upto.max(0) as u64,
+            may: self.may_reply(community)?,
         })
     }
 
@@ -349,6 +356,7 @@ impl Core {
 
     async fn community_reply_shown(
         &self,
+        community: &CommunityId,
         line: Line,
         looked: Option<i64>,
         names: &mut Names,
@@ -360,10 +368,11 @@ impl Core {
             left,
         } = line;
         let own = row.author == self.signer.identity();
+        let waiting = own && row.not_shown.is_none() && self.db.nobody_read(community, &row.id)?;
         // Nothing says who wrote what somebody took back, or who it is that
         // the owner doesn't want to read.
         let (author_name, author_picture) = match row.not_shown {
-            None => self.shown_name(&row.author, names).await?,
+            None => self.shown_name(community, &row.author, names).await?,
             Some(_) => (None, None),
         };
         Ok(CommunityReply {
@@ -381,35 +390,50 @@ impl Core {
             text: row.text,
             not_shown: row.not_shown,
             is_new: !own && looked.is_some_and(|seen| row.seq > seen),
+            waiting,
             depth,
             answers,
             answers_left: left,
         })
     }
 
-    /// `actor`'s name and picture, where this node has them.
+    /// The name and picture `actor` is shown by in `community`.
     async fn shown_name(
         &self,
+        community: &CommunityId,
         actor: &PublicKey,
         names: &mut Names,
     ) -> Result<(Option<String>, Option<BlobHash>)> {
-        if let Some(known) = names.0.get(actor) {
+        let key = (*community, *actor);
+        if let Some(known) = names.0.get(&key) {
             return Ok(known.clone());
         }
-        let name = self.community_person_name(actor)?;
+        let name = self.community_person_name(community, actor)?;
         let picture = match self.db.icon_of(actor)? {
-            Some((blob, _)) if self.store.has(&blob).await? => Some(blob),
+            Some((blob, _)) if name.is_some() && self.store.has(&blob).await? => Some(blob),
             _ => None,
         };
-        names.0.insert(*actor, (name.clone(), picture));
+        names.0.insert(key, (name.clone(), picture));
         Ok((name, picture))
     }
 
     /// The name `actor` gives themselves, from the newest profile this node
-    /// holds of them: one passed on in a community they posted in, or that
-    /// of someone the owner follows or found. Not checked.
-    fn community_person_name(&self, actor: &PublicKey) -> Result<Option<String>> {
-        if self.db.account_blocked(actor)? {
+    /// holds of them: of someone the owner follows or found, or one that was
+    /// passed on in a community. Not checked.
+    ///
+    /// What was passed on in another community doesn't name them here. Who
+    /// they show themselves to is a community's matter (ADR 0047, amended
+    /// 2027-01-01): somebody who posted in Night Sky and only reacts in
+    /// Gardeners was told there that others see their ID.
+    fn community_person_name(
+        &self,
+        community: &CommunityId,
+        actor: &PublicKey,
+    ) -> Result<Option<String>> {
+        let known = self.db.profile(actor)?.is_some();
+        if self.db.account_blocked(actor)?
+            || !(known || self.db.profile_may_go(community, actor)?)
+        {
             return Ok(None);
         }
         Ok(self
@@ -451,13 +475,14 @@ impl Core {
                 .into_iter()
                 .map(|actor| {
                     Ok(CommunityPerson {
-                        name: self.community_person_name(&actor)?,
+                        name: self.community_person_name(community, &actor)?,
                         actor,
                     })
                 })
                 .collect::<Result<_>>()?,
             rules,
             discussion: self.discussion_kept(community)?,
+            profile: self.db.shows_profile(community, &self.signer.identity())?,
         })
     }
 
