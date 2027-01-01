@@ -1,9 +1,9 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). The correction is reviewed and merged, and **the round began again from the first world the same day, on build a09eaca** ([below](#the-round-on-build-a09eaca-begun-again-2026-12-31)).
+**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). The correction is reviewed and merged. **The round began again from the first world the same day, on build a09eaca, and stopped there too:** [the nodes were right, and the harness's judge had counted wrong](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31).
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Running:** the formal round on build a09eaca. The maintainer authorized all eleven worlds, on the conditions that were frozen.
+- **Stopped:** the formal round, on its first world. The judge's correction is brought forward for the maintainer's review. Once it's merged, the round begins again from the first world, on a build that has it.
 - **Not authorized yet:** the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
@@ -672,14 +672,14 @@ So the newcomers pass their tenth in free room on the crowd's day, the room fill
 
 **The question.** A newcomer's reply that gave way is still on the lists of the node's peers, and a full node fetched it again from the next one ([above](#world-c-with-less-room)). The maintainer approved the aim of ending that while the room is as it was, and its design. The rules are in [ADR 0049](../decisions/0049-community-threads-and-replies.md#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).
 
-**What the judge does.** It follows each newcomer's reply through each node's log: what came, what was stored, what went and for what (`threads/again.rs`). Who held how much is added up from what came, what the node's owner wrote, what left, and the register's sizes, and isn't taken from the node. Two things are kept apart.
+**What the judge does.** It follows each newcomer's reply through each node's log: what came, what was stored, what went and for what (`threads/again.rs`). Who held how much is added up from what came, what the node's owner wrote and what left, and isn't taken from the node. What each reply counts as in it, a member's or a newcomer's and how many bytes, is read from the reply's own signed record ([corrected on 2026-12-31](#the-four-as-reported-and-as-read-again)). Two things are kept apart.
 
 - **An integrity mark,** `newcomers_not_stored_again_without_room`: no newcomer's reply that a node let go for room is stored on that node again while the room there is as it was. As the maintainer amended it, a list read again for room excuses nothing by itself. What excuses is where the reply found its room: room that was free; room that had come free since it went and that others had taken, in the order the rules give; a look of the owner's; or a reply under it that was stored with it.
 - **Traffic, which no mark judges:** what came to a node again. *Recovery* is a reply that came as context or by a look, or was stored once the node had room again, by the measure it reads lists again by. It was *fetched for nothing* if it was refused, or stored in another's place without room. *Room left over* lies between the two: enough for that one reply, and less than room again, as an exchange of two replies of different sizes leaves.
 
 A reply that a node kept in memory first and stored in the same exchange is followed to its end by every judge, the one of [credited work](#credited-work-verified) as well: it counts from when it was stored.
 
-In the small hostile world's check with less room, the mark is asserted met, and shown to notice, in copies of the run's files, a reply stored again in another's place right after it went, the same with a list read again between the two, and one the run stored in free room where the files are made to say that the room was taken.
+In the small hostile world's check with less room, the mark is asserted met, and shown to notice, in copies of the run's files, a reply stored again in another's place right after it went, the same with a list read again between the two, one the run stored in free room where the files are made to say that the room was taken, and, since 2026-12-31, one said to have taken the place of a person's who held less.
 
 **Measured before and after.** The hostile small world with 1 MiB a node, for its three test days and a tenth of each flood: 1,800 reactions listed, 1.6 MiB, more than the room (`a_tenth_of_the_flood_in_one_mebibyte_a_node`, run by hand). Same seed, same harness, same judge; the first with the node as it was, the second with the amendment as built. Each cell is before → after, for one receiving node over the three days.
 
@@ -696,7 +696,7 @@ In the small hostile world's check with less room, the mark is asserted met, and
 
 Before, 601 of the replies that came again were here already or went to wait, which is none of the three.
 
-- **The mark was missed and is met.** Of the 24,175 times a newcomer's reply went for room, 5,417 were followed by the node storing it again with the room as it was. Now it's none of 6,263.
+- **The mark was missed and is met.** Of the 24,175 times a newcomer's reply went for room, 5,417 were followed by the node storing it again with the room as it was. Now it's none of 6,263. (Read again since the judge was corrected on 2026-12-31: [5,410, and none](#what-the-corrected-judge-says-of-other-runs).)
 - **A node fetched 1,341 replies for nothing and now fetches 244,** on average over the three days: 1.2 MiB, and 0.2.
 - **Recovery fell as well,** since less goes that has to come back, and nobody lost by it. At the end a node held 602 of the flood's replies where it was 566, of 151 identities on every node where it was 106 to 161, and at most seven of one where it was ten. The flood has 171 identities, and the other 20 wrote the chain (below).
 - **A node received 6.4 MiB in all where it was 11.2.** Answers with records fell from 37 MiB to 17 for the seven together, and discussion's lists and paths from 29 to 16. Most of what's left are the lists a node reads every round, whether or not anything is new.
@@ -1173,7 +1173,7 @@ For the maintainer's review. No target is relaxed: every threshold in the plan s
 
 ## The formal round (frozen 2026-12-31)
 
-The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **What has run of it** is below: [the round on build 2c2770d](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31), which stopped, and [the one on a09eaca](#the-round-on-build-a09eaca-begun-again-2026-12-31).
+The maintainer accepted the proposed criteria on 2026-12-31 and asked for them to be frozen with no threshold relaxed. This section is what a formal acceptance reads. The [proposal](#proposed-for-the-formal-round) above stays as the reasons for it. **What has run of it** is below: [the round on build 2c2770d](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31), and [the one on a09eaca](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31). Each stopped on its first world.
 
 ### What acceptance takes
 
@@ -1387,7 +1387,7 @@ The correction keeps what each newcomer holds as the rows change, and changes no
 
 **The one case:** Kim, a member, takes back an answer, and a full node then stores it together with a reply under it. Build 2c2770d followed what newcomers hold by hand from one reply of such a path to the next, and after Kim's it was wrong. Somebody who held less could give before whoever held the most. Now whoever holds the most gives. What went was a newcomer's reply past their tenth either way. A test of its own holds it (`a_line_with_an_answer_taken_back_takes_from_whoever_holds_the_most`).
 
-### The round on build a09eaca: begun again (2026-12-31)
+### The round on build a09eaca: stopped on its first world (2026-12-31)
 
 The maintainer approved the correction on 2026-12-31 ([#660](https://github.com/Jayotis/open-social-p2p/pull/660)), the one decision it changes included: that restores the rule ADR 0049 has. The round began again that day from the first world, with seed 2027.
 
@@ -1395,7 +1395,61 @@ The maintainer approved the correction on 2026-12-31 ([#660](https://github.com/
 - **Everything else is as [frozen](#the-formal-round-frozen-2026-12-31):** the criteria, the order of the worlds, the seeds, the guards, the stop conditions and the archives that are checked before anything leaves the disk.
 - **Nothing is carried over.** The world that ran on 2c2770d stays that build's result, and its files are kept apart.
 
-The results are written here when the round has ended, or stopped.
+**World C with less room missed an integrity mark: 4 of the 67,886 newcomers' replies that went for room were reported as stored again without any.** The round stopped there, as its conditions say. That verdict stands as given. Read to its cause, it is the judge's error: all four nodes did what the rules say.
+
+**The correction the build was made for held.** The longest round on the day of the flood of 5,000 took 55 s, where 205 s was too long. No pull timed out, the register is whole, and all 2,420 credited days are verified. 30 marks were met and 5 had nothing to judge.
+
+**One delivery mark was missed as well:** of 2,061 members' replies, 65 weren't on 95% of the subscribers within the hour. All 65 were signed on the first day by five founding members whose nodes no other node listed yet, which is [the miss to expect](#misses-to-expect).
+
+The world's files are kept whole, on two disks, apart from those of the first round.
+
+#### The four, as reported and as read again
+
+A full node may store a reply again in another newcomer's place once room has come free since it went, if whoever gives holds more than the reply's author would with it. In each of the four, one of the flood's reactions came back and a person's reply went for it.
+
+| Node | Came back | Went for it | The flood's author held, with it | The one who gave held, as reported | By their replies' own records |
+| --- | --- | --- | ---: | ---: | ---: |
+| Alice's | 60ba3bec, day 5, 00:57 | one of Pam's | 8,523 bytes | 2,168 | **9,333** |
+| Hal's | 6767d84f, day 5, 00:51 | one of Pam's | 7,576 | 1,588 | **7,894** |
+| Sol's | 9ef62c1d, day 6, 04:39 | one of Oto's | 7,576 | 2,824 | **10,299** |
+| Tess's | 26db418c, day 5, 00:45 | one of Pam's | 7,576 | 1,588 | **7,894** |
+
+As reported, each of them held less and shouldn't have given. They held more, so the nodes were right.
+
+**The judge took two things about a person's reply wrongly.** Neither touches the flood's own identities, who name no vouchers and whose sizes come from the harness's list of the flood. Nearly every exchange is between two of those, so it went unnoticed.
+
+1. **Whose it is.** A reply that named any basis was taken for a member's. One that names vouchers from a single issuer is a vouched newcomer's: it carries words, and it counts with the newcomers' (ADR 0049, 6.0d). Part of what Pam and Oto held was that.
+2. **What it takes.** A record was counted by the bytes of its payload, 544 for a reaction to a reply. A node counts the whole signed record as it keeps it, with the signature and the certificate of the key that signed it: 1,403.
+
+**Both are read from the reply itself now** (`threads/marks/counted.rs`), and still from nothing a node says of it:
+
+- **Whose it is:** what its own basis shows, by the protocol's rules and through the register, as [credited work](#credited-work-verified) reads it.
+- **What it takes:** the register measures each signed record as it enters it. For a run from before, the judge measures the same signed records in the homes the run left.
+- **What a run's files don't say isn't guessed.** An exchange that rests on it is inconclusive, and the mark isn't met. No saved run has a reply like that.
+
+The node, the mark, its rule and every threshold are as they were frozen.
+
+**The first of the two errors also hid something.** A vouched newcomer's reply that went and was stored again was never looked at, since a member's isn't. It's judged now as any newcomer's, and it's in the counts of what came again, which no mark judges.
+
+#### What the corrected judge says of other runs
+
+Both readings are of the same saved files, the first by the judge as the round had it.
+
+| Run | Stored again without room, by the judge as it was | As corrected |
+| --- | ---: | ---: |
+| **The formal world on a09eaca** | 4 of 67,886: missed | 0: met |
+| The formal world on 2c2770d | 0 of 68,632 | 0 |
+| The node before [the refetch design](#what-comes-again-to-a-full-node-2026-12-30), three days | 5,417 of 24,175: missed | **5,410: missed** |
+| The same, its second run | 4,422 of 23,127: missed | **4,420: missed** |
+| The same, two days with less room, twice | 132 of 635 and 190 of 713: missed | **132 and 190: missed** |
+| The node with that design, three days, six runs | 0 of 5,532 to 7,025 | 0 |
+| The same, two days with less room, six runs | 0 of 400 to 470 | 0 |
+
+No other mark reads otherwise in either formal world.
+
+- **It adds up what the nodes themselves count.** At the end of each formal world, what the judge has each identity holding on each node equals what that node's own rows come to, to the byte: 30,140 of 30,140, in both. By the former reading all six newcomers were wrong on all twenty nodes. The small worlds in CI hold the judge to this from now on.
+- **It finds the real misses.** Of the two runs before the design, 7 and 7 are no misses any more: in each a person gave who did hold more. In the second run it finds 5 that had been overlooked: a vouched reply of Gail's stored again on four nodes and a reaction of Faye's on one, with no room come free for them. A separate count from the nodes' own rows agrees on all 19.
+- **It finds planted ones.** In copies of both formal worlds' files, 280 exchanges that were right were changed so that somebody else gave, who held less than the author of what came, or exactly as much. In 112 a person gave, and in 32 it was a person's reply that came. It finds all 280, with the figures reckoned from the nodes' rows beforehand.
 
 ## Order of work
 
@@ -1407,7 +1461,7 @@ Not authorized yet, each waiting for the maintainer's word:
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
    Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
-5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, begun the same day ([above](#the-round-on-build-a09eaca-begun-again-2026-12-31)).
+5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, and stopped there the same day by an error of the harness's judge ([above](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31)). It begins again once the judge's correction is merged.
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.
 

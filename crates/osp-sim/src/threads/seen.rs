@@ -79,6 +79,19 @@ pub struct Rec {
     pub carried: bool,
     /// The record's signed bytes.
     pub bytes: u32,
+    /// What it takes of a node's room by itself, without a text or a post
+    /// beside it ([`room_bytes`]). None in a register from before
+    /// 2026-12-31.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_bytes: Option<u32>,
+}
+
+/// What the record `obj` takes of a node's room by itself: all of it
+/// written out as it's kept and sent, with its signature and the
+/// certificate of the key that signed it. Measured from the record, and
+/// never asked of a node.
+pub(super) fn room_bytes(obj: &SignedObject) -> Result<u32> {
+    Ok(serde_json::to_string(obj)?.len() as u32)
 }
 
 /// Every record a node of the run stored, by ID, and the post each
@@ -172,7 +185,7 @@ impl Register {
 
     /// Writes the community record `obj` to the register, if it's new
     /// there.
-    fn enter(&mut self, id: &ObjectId, obj: &SignedObject) -> Result<()> {
+    pub(super) fn enter(&mut self, id: &ObjectId, obj: &SignedObject) -> Result<()> {
         if !self.by_id.contains_key(id) {
             let Ok(Payload::Community(record)) = obj.stored_payload() else {
                 return Ok(());
@@ -188,6 +201,7 @@ impl Register {
                 author: record.actor.to_string(),
                 published_ms: osp_proto::parse_rfc3339_ms(&record.published).unwrap_or(0),
                 bytes: obj.payload_bytes().len() as u32,
+                room_bytes: Some(room_bytes(obj)?),
                 ..Rec::default()
             };
             let basis = |rec: &mut Rec, basis: &IssuerBasis| {

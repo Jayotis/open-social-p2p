@@ -66,7 +66,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -611,12 +611,32 @@ fn authors_of(w: &Described) -> HashMap<String, iroh::PublicKey> {
     authors
 }
 
-/// A node's table of credited days and their sources, read from the home
-/// the run left: (community, subject, day) to its endpoints. Opened so
-/// that nothing is written beside the file, a saved run's included: as
-/// a file nothing changes, which holds for a stopped node's database
-/// with no write-ahead log beside it.
-fn table_of(db: &Path) -> Result<judge::Table> {
+/// The database in the home the run at `dir` left of the node `name`. A
+/// world of this stage keeps its homes beside its files; world D, which
+/// lays talk over stage 4.6's, keeps its files in a folder `threads` beside
+/// that world's homes.
+pub(super) fn home_of(dir: &Path, name: &str) -> Option<PathBuf> {
+    let home = Path::new("homes").join(name.to_lowercase()).join("osp.db");
+    let over = dir.file_name().is_some_and(|name| name == "threads");
+    let above = dir.parent().filter(|_| over);
+    std::iter::once(dir)
+        .chain(above)
+        .map(|dir| dir.join(&home))
+        .find(|db| db.exists())
+}
+
+/// Whether a write-ahead log beside the database at `db` holds what the
+/// file doesn't yet: it's left unread then.
+pub(super) fn waits_beside(db: &Path) -> bool {
+    let wal = db.with_file_name("osp.db-wal");
+    wal.metadata().is_ok_and(|m| m.len() > 0)
+}
+
+/// The database at `db` as a run left it, opened so that nothing is written
+/// beside the file, a saved run's included: as a file nothing changes,
+/// which holds for a stopped node's database with no write-ahead log
+/// beside it ([`waits_beside`]).
+pub(super) fn opened_as_left(db: &Path) -> Result<Connection> {
     let path = db.to_string_lossy();
     let uri = format!(
         "file:{}?immutable=1",
@@ -624,11 +644,17 @@ fn table_of(db: &Path) -> Result<judge::Table> {
             .replace('?', "%3f")
             .replace('#', "%23")
     );
-    let conn = Connection::open_with_flags(
+    Connection::open_with_flags(
         &uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .with_context(|| db.display().to_string())?;
+    .with_context(|| db.display().to_string())
+}
+
+/// A node's table of credited days and their sources, read from the home
+/// the run left: (community, subject, day) to its endpoints.
+fn table_of(db: &Path) -> Result<judge::Table> {
+    let conn = opened_as_left(db)?;
     let mut table = judge::Table::new();
     let mut days = conn.prepare("SELECT community, subject, day FROM community_work_days")?;
     for row in days.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
@@ -651,7 +677,7 @@ fn table_of(db: &Path) -> Result<judge::Table> {
 /// session the world's node started after it was kept. None if the world
 /// has no such log, or it shows no session begun at or after `start_ms`:
 /// nothing then says where the copy took over.
-fn log_before(from: &Path, name: &str, start_ms: i64) -> Result<Option<Vec<Logged>>> {
+pub(super) fn log_before(from: &Path, name: &str, start_ms: i64) -> Result<Option<Vec<Logged>>> {
     let path = from
         .join("nodes")
         .join(name.to_lowercase())
@@ -874,23 +900,11 @@ pub fn verify(w: &Described) -> Result<Verified> {
     // so: it is compared as any other.
     let nothing = judge::Table::new();
     for (x, n) in w.nodes.iter().enumerate() {
-        // A world of this stage keeps its homes beside its files; world
-        // D, which lays talk over stage 4.6's, keeps its files in a
-        // folder `threads` beside that world's homes.
-        let home = Path::new("homes")
-            .join(n.name.to_lowercase())
-            .join("osp.db");
-        let over = w.dir.file_name().is_some_and(|name| name == "threads");
-        let db = match (w.dir.join(&home), w.dir.parent()) {
-            (db, _) if db.exists() => db,
-            (_, Some(up)) if over && up.join(&home).exists() => up.join(&home),
-            _ => {
-                out.homes_absent += 1;
-                continue;
-            }
+        let Some(db) = home_of(w.dir, &n.name) else {
+            out.homes_absent += 1;
+            continue;
         };
-        let wal = db.with_file_name("osp.db-wal");
-        if wal.metadata().is_ok_and(|m| m.len() > 0) {
+        if waits_beside(&db) {
             out.tables_unread += 1;
             continue;
         }
@@ -955,8 +969,6 @@ pub fn verify(w: &Described) -> Result<Verified> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use iroh::{EndpointId, SecretKey};
     use osp_node::community::{CameAs, TakenAs};
     use osp_proto::{

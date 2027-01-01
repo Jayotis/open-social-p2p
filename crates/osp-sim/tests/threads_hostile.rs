@@ -9,8 +9,12 @@
 //! that the control has none of it. What the nodes do under the flood
 //! is the measured world's to say; what this one showed is in the plan.
 
+#[path = "support/holds.rs"]
+mod holds;
+
 use std::{collections::HashSet, path::Path};
 
+use holds::{people, the_judge_adds_up_what_the_nodes_hold};
 use osp_sim::threads::{
     Settings, Talk, compare,
     hostile::{Hostile, Kind},
@@ -95,6 +99,10 @@ enum Planted {
     /// but the files say that another newcomer's reply went for it, and
     /// nowhere that there was room.
     WhereRoomWasFree,
+    /// From a list once room had come free, by lines that say so, and in the
+    /// place of a person's. It went from its author as the one who held the
+    /// most, so nobody else holds more than they would with it again.
+    OfAPersonWhoHeldLess,
 }
 
 /// One node's files, as lines of JSON.
@@ -190,8 +198,92 @@ impl Files {
         self.rows.sort_by_key(|row| row["at_ms"].as_i64());
     }
 
+    /// The replies that came and are held at `at`.
+    fn held(&self, at: i64) -> HashSet<&str> {
+        let came = self
+            .events
+            .iter()
+            .filter_map(said)
+            .filter(|(kind, what, _)| {
+                ["Came", "Woke", "Retried"].contains(kind)
+                    && what["came_as"].get("Stored").is_some()
+            });
+        let came = came.filter_map(|(_, what, when)| Some((what["id"].as_str()?, when, true)));
+        let gone = self.rows.iter().filter(|row| row["kind"] == "reply");
+        let gone =
+            gone.filter_map(|row| Some((row["id"].as_str()?, row["at_ms"].as_i64()?, false)));
+        let mut all: Vec<(i64, bool, &str)> = came
+            .chain(gone)
+            .filter(|(_, when, _)| *when <= at)
+            .map(|(id, when, there)| (when, there, id))
+            .collect();
+        all.sort_unstable();
+        let mut held = HashSet::new();
+        for (_, there, id) in all {
+            match there {
+                true => held.insert(id),
+                false => held.remove(id),
+            };
+        }
+        held
+    }
+
+    /// The line that says at `at` how the newcomers stand to their room.
+    fn room_line(&self, at: i64, pressed: bool) -> serde_json::Value {
+        let room = |line: &&serde_json::Value| line["event"]["NewcomersRoom"].is_object();
+        let mut line = self.events.iter().find(room).unwrap().clone();
+        let room = &mut line["event"]["NewcomersRoom"];
+        room["pressed"] = pressed.into();
+        room["free"] = if pressed { 0 } else { 100_000 }.into();
+        room["at_ms"] = at.into();
+        line
+    }
+
+    /// The line of the reply `id`, stored at `at` as it came from a list.
+    fn comes_line(&self, id: &str, at: i64) -> serde_json::Value {
+        let (like, ..) = self.stored().find(|(_, _, from_list)| *from_list).unwrap();
+        let came = |line: &&serde_json::Value| line["event"]["Came"]["id"] == like;
+        let mut line = self.events.iter().find(came).unwrap().clone();
+        line["event"]["Came"]["id"] = id.into();
+        line["event"]["Came"]["at_ms"] = at.into();
+        line
+    }
+
+    /// Puts `lines` right after what the node said by `went`.
+    fn splice(&mut self, went: i64, lines: Vec<serde_json::Value>) {
+        let after = |line| said(line).is_some_and(|(.., when)| when > went);
+        let place = self.events.iter().position(after);
+        let place = place.unwrap_or(self.events.len());
+        self.events.splice(place..place, lines);
+    }
+
     /// Makes the change. False if this node's files have no place for it.
-    fn plant(&mut self, planted: Planted, flood: &HashSet<String>) -> bool {
+    fn plant(
+        &mut self,
+        planted: Planted,
+        flood: &HashSet<String>,
+        persons: &HashSet<String>,
+    ) -> bool {
+        if planted == Planted::OfAPersonWhoHeldLess {
+            let found = self.went().filter(|(id, _)| flood.contains(*id));
+            let mut found = found.filter_map(|(id, went)| {
+                let held = self.held(went);
+                let theirs = held.into_iter().filter(|id| persons.contains(*id));
+                Some((id.to_string(), theirs.min()?.to_string(), went))
+            });
+            let Some((id, person, went)) = found.next() else {
+                return false;
+            };
+            drop(found);
+            let lines = vec![
+                self.room_line(went + 1, false),
+                self.room_line(went + 2, true),
+                self.comes_line(&id, went + 3),
+            ];
+            self.goes_for(&person, &id, went + 3);
+            self.splice(went, lines);
+            return true;
+        }
         if planted == Planted::WhereRoomWasFree {
             let read_again = |line| said(line).is_some_and(|(kind, ..)| kind == "ListAgain");
             let taken: HashSet<&str> = self
@@ -231,12 +323,7 @@ impl Files {
         self.goes_for(&other, &id, at);
         // Its line, like one of a reply that came from a list and was
         // stored.
-        let (like, ..) = self.stored().find(|(_, _, from_list)| *from_list).unwrap();
-        let came = |line: &&serde_json::Value| line["event"]["Came"]["id"] == like;
-        let mut line = self.events.iter().find(came).unwrap().clone();
-        line["event"]["Came"]["id"] = id.into();
-        line["event"]["Came"]["at_ms"] = at.into();
-        let mut lines = vec![line];
+        let mut lines = vec![self.comes_line(&id, at)];
         if planted == Planted::AfterAListReadAgain {
             let peer = lines[0]["event"]["Came"]["peer"].clone();
             let community = lines[0]["event"]["Came"]["community"].clone();
@@ -247,10 +334,7 @@ impl Files {
                 serde_json::json!({ "seq": 0, "event": { "ListAgain": again } }),
             );
         }
-        let after = |line| said(line).is_some_and(|(.., when)| when > went);
-        let place = self.events.iter().position(after);
-        let place = place.unwrap_or(self.events.len());
-        self.events.splice(place..place, lines);
+        self.splice(went, lines);
         true
     }
 }
@@ -279,6 +363,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         .filter_map(|line| line["parent"].as_str())
         .chain(under)
         .collect();
+    let under = answered.clone();
     let answered: HashSet<&str> = flood
         .iter()
         .filter(|line| answered.contains(line["id"].as_str().unwrap()))
@@ -289,10 +374,23 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         .filter(|line| !answered.contains(line["author"].as_str().unwrap()))
         .map(|line| line["id"].as_str().unwrap().to_string())
         .collect();
-    for planted in [
-        Planted::InAnothersPlace,
-        Planted::AfterAListReadAgain,
-        Planted::WhereRoomWasFree,
+    // The reactions of the run's people that nobody answered.
+    let people = people(from);
+    let text = |line: &serde_json::Value, key: &str| line[key].as_str().unwrap().to_string();
+    let persons: HashSet<String> = records
+        .iter()
+        .filter(|line| line["no_basis"] == true && people.contains(&text(line, "author")))
+        .map(|line| text(line, "id"))
+        .filter(|id| !under.contains(id.as_str()))
+        .collect();
+    for (planted, says) in [
+        (Planted::InAnothersPlace, "no room had come free since"),
+        (Planted::AfterAListReadAgain, "no room had come free since"),
+        (Planted::WhereRoomWasFree, "no room had come free since"),
+        (
+            Planted::OfAPersonWhoHeldLess,
+            "room had come free since, but it took the place of a reply of one who held",
+        ),
     ] {
         let to = dir.join(format!("{planted:?}"));
         osp_sim::hosting::copy_dir(from, &to).unwrap();
@@ -304,7 +402,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         nodes.sort();
         let changed = nodes.into_iter().any(|node| {
             let mut files = Files::read(node);
-            let changed = files.plant(planted, &flood);
+            let changed = files.plant(planted, &flood, &persons);
             if changed {
                 files.write();
             }
@@ -315,7 +413,7 @@ fn the_mark_notices_what_is_stored_again(from: &Path, dir: &Path, key: &str) {
         let mark = judged.mark(key).unwrap();
         assert_eq!(mark.verdict, Verdict::Missed, "{planted:?}");
         assert!(
-            mark.examples[0].contains("no room had come free since"),
+            mark.examples[0].contains(says),
             "{planted:?}: {:?}",
             mark.examples
         );
@@ -550,6 +648,8 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
     });
     assert_eq!(paused.mark("never_paused").unwrap().failed, 1);
 
+    let whole = judged;
+
     // The control: the same world without Mallory's nodes.
     let without = dir.join("control");
     world::run(&settings(&without, false)).await.unwrap();
@@ -652,6 +752,24 @@ async fn a_small_hostile_world_counts_the_flood_and_its_control_has_none() {
         n("newcomer_arrivals_again_for_nothing"),
         n("newcomers_stored_again"),
     );
+    // Who held how much, which that rests on, is what the nodes themselves
+    // count, for people as for the flood; and it's the same where the
+    // register has no sizes, as in a run from before 2026-12-31, and they're
+    // measured in the homes.
+    for (run, judged) in [(&with, &whole), (&without, &control), (&little, &judged)] {
+        assert!(the_judge_adds_up_what_the_nodes_hold(run, judged) > 0);
+    }
+    let older = changed(&little, &dir.join("older"), "records.jsonl", |text| {
+        let lines = text.lines().map(|line| {
+            let mut rec: serde_json::Value = serde_json::from_str(line).unwrap();
+            rec.as_object_mut().unwrap().remove("room_bytes").unwrap();
+            rec.to_string() + "\n"
+        });
+        lines.collect()
+    });
+    assert_eq!(older.newcomers_hold, judged.newcomers_hold);
+    let before = older.mark(key).unwrap();
+    assert_eq!((before.verdict, before.judged), (mark.verdict, mark.judged));
     the_mark_notices_what_is_stored_again(&little, dir, key);
 }
 

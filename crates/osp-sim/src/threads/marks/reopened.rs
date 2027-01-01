@@ -498,7 +498,7 @@ impl Reopened {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::{HashMap, HashSet};
 
     use osp_node::GoneWhy;
@@ -522,7 +522,7 @@ mod tests {
 
     /// A run of `days` whose test clock begins at zero, with these nodes
     /// and records, numbered in their order.
-    fn run(files: u32, days: i64, nodes: Vec<NodeInfo>, mut recs: Vec<Rec>) -> Run {
+    pub fn run(files: u32, days: i64, nodes: Vec<NodeInfo>, mut recs: Vec<Rec>) -> Run {
         for (n, r) in recs.iter_mut().enumerate() {
             r.n = n as u32;
             r.community = COMMUNITY.into();
