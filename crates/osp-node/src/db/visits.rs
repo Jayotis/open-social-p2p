@@ -34,7 +34,12 @@
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, PublicKey};
-use osp_proto::{ObjectId, SignedObject, community::CommunityId, reply::ReplyText};
+use osp_proto::{
+    ObjectId, SignedObject,
+    community::CommunityId,
+    reply::ReplyText,
+    rpc::{NotShown, VisitInfo},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
@@ -612,6 +617,39 @@ impl Db {
             records: records.max(0) as u64,
             bytes: counted.max(0) as u64,
         })
+    }
+
+    /// Why the owner isn't shown a reply read on a visit: they blocked who
+    /// wrote it, or the project's hide list holds it.
+    pub(crate) fn visited_not_shown(&self, reply: &Visited) -> Result<Option<NotShown>> {
+        let obj: SignedObject =
+            serde_json::from_str(&reply.signed).context("corrupt cached record")?;
+        self.post_not_shown(&obj)
+    }
+
+    /// The communities with a cache, the one read most lately first, each
+    /// with when it goes, `keeps_ms` after it was begun. Their names are in
+    /// their founding records.
+    pub(crate) fn visits(&self, keeps_ms: i64) -> Result<Vec<VisitInfo>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT community, source, bytes, began_ms FROM visited_communities
+             ORDER BY read_ms DESC, community",
+        )?;
+        let rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(community, source, bytes, began_ms)| {
+                Ok(VisitInfo {
+                    community: community.parse().context("a stored community")?,
+                    name: None,
+                    from: source.parse().context("a stored endpoint")?,
+                    bytes: bytes.max(0) as u64,
+                    until_ms: began_ms + keeps_ms,
+                })
+            })
+            .collect()
     }
 
     /// Everything a visit of `community` cached goes.

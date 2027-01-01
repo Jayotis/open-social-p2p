@@ -1741,9 +1741,10 @@ impl OspApp {
 
     /// Reads a community's code: its ID, then the media endpoints of up to 8
     /// nodes to reach it through, apart by spaces, one named twice counted
-    /// once. Nothing is sent. It fails with what's wrong with the code.
+    /// once. Or a link to it, or to something in it (Doc 46, R6). Nothing is
+    /// sent. It fails with what's wrong with the code.
     pub async fn community_code(&self, code: String) -> Result<CommunityCode> {
-        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        let (community, nodes) = community_and_nodes(&code)?;
         Ok(CommunityCode {
             id: community.to_string(),
             nodes: nodes.iter().map(EndpointId::to_string).collect(),
@@ -1755,7 +1756,7 @@ impl OspApp {
     /// The answer is the subscription as it is once each has been asked, or
     /// after 20 seconds at most: the check goes on by itself for 10 minutes.
     pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
-        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        let (community, nodes) = community_and_nodes(&code)?;
         // The first as a node of before reads it, the rest after it.
         let mut nodes = nodes.into_iter();
         let ClientResponse::Subscription(sub) = self
@@ -3039,17 +3040,38 @@ pub fn is_follow_ticket(text: String) -> bool {
     text.trim().to_ascii_uppercase().starts_with("OSP1")
 }
 
-/// What an OSP code shares (ADR 0039 §4): a person, or a post and its
-/// author.
+/// What an OSP code shares (ADR 0039 §4): a person, a post and its author,
+/// or something in a community (Doc 46, R6).
 pub struct SharedCode {
     /// The code, written out in full.
     pub code: String,
-    /// The invite code inside it: the person's, or the post author's.
+    /// The invite code inside it: the person's, or the post author's. Empty
+    /// for a community, which is nobody's.
     pub invite: String,
-    /// The person, or the post's author.
+    /// The person, or the post's author. Empty for a community.
     pub actor: String,
     /// The post's ID, for a post code.
     pub post: Option<String>,
+    /// Instead of all those, for a community code.
+    pub community: Option<SharedCommunity>,
+}
+
+/// A community, or a thread or reply in it, and where to read it.
+pub struct SharedCommunity {
+    pub id: String,
+    pub post: Option<String>,
+    pub reply: Option<String>,
+    /// Nodes that carry it, by their media endpoints; at least one.
+    pub nodes: Vec<String>,
+}
+
+/// A community and the nodes to reach it through, from its code (4.7's) or
+/// from a link.
+fn community_and_nodes(text: &str) -> Result<(CommunityId, Vec<EndpointId>)> {
+    match OspCode::find_in(text) {
+        Some(OspCode::Community(code)) => Ok((code.community, code.from)),
+        _ => parse_code(text).map_err(|e| anyhow::anyhow!(e)),
+    }
 }
 
 /// Reads an OSP code, such as one pasted where an invite code goes. A
@@ -3069,11 +3091,20 @@ fn shared_code(code: OspCode) -> SharedCode {
     let ticket = code.ticket();
     SharedCode {
         code: code.to_string(),
-        invite: ticket.to_string(),
-        actor: ticket.actor.to_string(),
+        invite: ticket.map(ToString::to_string).unwrap_or_default(),
+        actor: ticket.map(|t| t.actor.to_string()).unwrap_or_default(),
         post: match &code {
             OspCode::Post { id, .. } => Some(id.to_string()),
-            OspCode::Person(_) => None,
+            OspCode::Person(_) | OspCode::Community(_) => None,
+        },
+        community: match &code {
+            OspCode::Community(c) => Some(SharedCommunity {
+                id: c.community.to_string(),
+                post: c.post.map(|id| id.to_string()),
+                reply: c.reply.map(|id| id.to_string()),
+                nodes: c.from.iter().map(ToString::to_string).collect(),
+            }),
+            OspCode::Person(_) | OspCode::Post { .. } => None,
         },
     }
 }

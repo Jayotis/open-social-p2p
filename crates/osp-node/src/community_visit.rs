@@ -73,7 +73,7 @@ use osp_proto::{
     },
     placement::{self, PlacementFacts, WithdrawalFacts},
     reply::{ReplyFacts, Standing},
-    rpc::{VisitedBasis, VisitedReply, VisitedThread},
+    rpc::{NotShown, VisitInfo, VisitedBasis, VisitedReply, VisitedThread},
     standing::IssuerBasis,
 };
 use tracing::{debug, warn};
@@ -363,13 +363,19 @@ impl Core {
                     Some("unchecked") => VisitedBasis::Unchecked,
                     _ => VisitedBasis::None,
                 };
+                let text = r.text()?.map(|t| t.text);
+                let not_shown = match &text {
+                    Some(_) => self.db.visited_not_shown(&r)?,
+                    None => Some(NotShown::Deleted),
+                };
                 Ok(VisitedReply {
                     reply: r.id,
                     parent: r.parent,
                     author: r.author,
                     published_ms: r.published_ms,
                     basis,
-                    text: r.text()?.map(|t| t.text),
+                    text: text.filter(|_| not_shown.is_none()),
+                    not_shown,
                 })
             })
             .collect::<Result<_>>()?;
@@ -379,6 +385,23 @@ impl Core {
     /// Lee's node forgets what it read of `community`.
     pub(crate) fn forget_visit(&self, community: &CommunityId) -> Result<()> {
         self.db.forget_visit(community)
+    }
+
+    /// The communities Lee looked at that his node still holds something of,
+    /// the one read most lately first.
+    pub(crate) fn visits(&self) -> Result<Vec<VisitInfo>> {
+        self.sweep_visits()?;
+        let mut all = Vec::new();
+        for mut visit in self.db.visits(VISIT_KEEPS_MS)? {
+            visit.name = self
+                .db
+                .visited_founding(&visit.community, VISIT_KEEPS_MS, now_ms())?
+                .as_ref()
+                .and_then(founding_fields)
+                .map(|(name, _)| name);
+            all.push(visit);
+        }
+        Ok(all)
     }
 
     /// A community the node subscribes to is read from its own store.
@@ -415,13 +438,18 @@ impl Core {
             let Ok(Payload::Note(note)) = post.stored_payload() else {
                 continue;
             };
+            let not_shown = self.db.post_not_shown(&post)?;
             threads.push(VisitedThread {
                 post: post.id(),
                 placement: row.id,
                 author: row.author,
                 published_ms: row.published_ms,
-                content: note.content,
+                content: match not_shown {
+                    None => note.content,
+                    Some(_) => String::new(),
+                },
                 files: note.attachment.len() as u32,
+                not_shown,
             });
         }
         Ok(VisitedCommunity {

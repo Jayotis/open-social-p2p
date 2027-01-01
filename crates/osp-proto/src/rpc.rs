@@ -392,6 +392,19 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// The owner opened a link to `reply` in the thread `post` starts in the
+    /// community (Doc 46, R6): if this node lacks it, it asks a few peers
+    /// for it and for what it answers, through viewing endpoints, and takes
+    /// them where there's room. Answered with `CommunityReplyHere`, or with
+    /// an error if no node answered.
+    CommunityReplyOpen {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        reply: ObjectId,
+    },
+    /// The communities looked at without subscribing that the node still
+    /// holds something of. Answered with `CommunityVisits`.
+    CommunityVisits,
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -1150,6 +1163,15 @@ pub enum ClientResponse {
         /// As `CommunityVisited`'s.
         #[serde(default)]
         full: bool,
+    },
+    /// Whether the reply a link named is on the node now.
+    CommunityReplyHere {
+        here: bool,
+    },
+    /// What the node holds of communities looked at without subscribing,
+    /// the one read most lately first.
+    CommunityVisits {
+        visits: Vec<VisitInfo>,
     },
     /// A page of an opened thread came (ADR 0049, 6.4).
     CommunityThreadOpened {
@@ -2925,6 +2947,24 @@ pub struct VisitedThread {
     pub content: String,
     /// How many files the post has. A visit fetches none.
     pub files: u32,
+    /// Blocked by the owner, or on the project's hide list: the text isn't
+    /// given then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
+}
+
+/// A community looked at without subscribing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitInfo {
+    pub community: crate::community::CommunityId,
+    /// From its founding record, which the node checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The node it's read from, by its media endpoint.
+    pub from: EndpointId,
+    pub bytes: u64,
+    /// When what's held of it goes, in Unix milliseconds.
+    pub until_ms: i64,
 }
 
 /// A reply as a visitor's node read it.
@@ -2936,9 +2976,13 @@ pub struct VisitedReply {
     pub author: PublicKey,
     pub published_ms: i64,
     pub basis: VisitedBasis,
-    /// Absent once its author took it back.
+    /// Absent once its author took it back, or if it's `not_shown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Deleted by its author, blocked by the owner, or on the project's
+    /// hide list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
 }
 
 /// What a reply a visitor's node read stands on, as far as that node

@@ -203,6 +203,93 @@ impl Core {
         Ok(page)
     }
 
+    /// The owner opened a link to `reply` in the thread `post` starts in
+    /// `community` (Doc 46, R6). If this node lacks it, it asks the peers a
+    /// look at the thread would ask, in that order, for it and for what's
+    /// above it, until one gives it. Whether it's here now, in that thread.
+    /// An error if this node doesn't hold the thread, or nobody answered.
+    pub(crate) async fn open_reply(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        reply: &ObjectId,
+    ) -> Result<bool> {
+        let thread = thread_id(community, post);
+        ensure!(
+            self.db.thread_began(community, &thread)?.is_some(),
+            "this node holds no placement of that post in the community"
+        );
+        if self.db.reply_in(&thread, reply)? {
+            return Ok(true);
+        }
+        let Some(run) = self.db.subscription_run(community)? else {
+            bail!("this node isn't pulling that community now");
+        };
+        let read = self.db.thread_read(community, &thread)?;
+        let ready = self.db.reachable_ready(community, now_ms())?;
+        let peers = look_order(&read, &ready);
+        ensure!(
+            !peers.is_empty(),
+            "this node knows no node to ask for that reply just now"
+        );
+        let mut answered = false;
+        let mut failed = None;
+        let asking = async {
+            for (peer, _) in peers {
+                match self.reply_from(community, reply, peer, run).await {
+                    Ok(true) => {
+                        answered = true;
+                        break;
+                    }
+                    Ok(false) => answered = true,
+                    Err(e) => {
+                        debug!(peer = %peer.fmt_short(), "no linked reply from it: {e:#}");
+                        failed = Some(e);
+                    }
+                }
+            }
+        };
+        if tokio::time::timeout(OPEN_TIME, asking).await.is_err() {
+            debug!(%community, "asking for a linked reply took too long");
+        }
+        // It may have come as a round's, or be another thread's: a link can
+        // say anything.
+        if self.db.reply_in(&thread, reply)? {
+            return Ok(true);
+        }
+        match (answered, failed) {
+            (true, _) => Ok(false),
+            (false, Some(e)) => Err(e.context("no node answered for that reply")),
+            (false, None) => bail!("no node answered for that reply in time"),
+        }
+    }
+
+    /// Whether `peer` gave `reply`, asked for through the viewing endpoint
+    /// for what the owner opened from it.
+    async fn reply_from(
+        &self,
+        community: &CommunityId,
+        reply: &ObjectId,
+        peer: EndpointId,
+        run: i64,
+    ) -> Result<bool> {
+        let (_lease, conn) = self
+            .connect_viewing_as(ViewingFor::Opened(peer), peer, ConnKind::Pull)
+            .await
+            .context("no connection to it")?;
+        let pull = Pull {
+            core: self,
+            conn: &conn,
+            community,
+            peer,
+            run,
+            looks: true,
+        };
+        let got = pull.one_reply(*reply, &mut Pulled::default()).await;
+        conn.close(0u32.into(), b"done");
+        got
+    }
+
     /// One page of `thread` from `peer`'s list after `after`, through the
     /// viewing endpoint for what the owner opened from it.
     async fn thread_page_from(

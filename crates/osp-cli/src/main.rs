@@ -686,11 +686,17 @@ enum CommunityCommand {
     },
     /// Forget what `visit` read of a community
     Unvisit { community: osp_proto::CommunityId },
+    /// The communities you looked at without subscribing that your node still
+    /// holds something of
+    Visits,
     /// Fetch a thread's earlier replies, 100 at a time: those older than
-    /// your node keeps. Run it again to read on
+    /// your node keeps. Run it again to read on. With --reply, only that one
+    /// and what it answers
     Open {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
+        #[arg(long)]
+        reply: Option<osp_proto::ObjectId>,
     },
     /// Take back a placement you asked for that your node hasn't signed
     /// yet
@@ -1314,9 +1320,20 @@ async fn main() -> Result<()> {
             ClientRequest::CommunityVisitForget { community }
         }
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Open { community, post }) => {
-            ClientRequest::CommunityThreadOpen { community, post }
-        }
+        Command::Community(CommunityCommand::Visits) => ClientRequest::CommunityVisits,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Open {
+            community,
+            post,
+            reply,
+        }) => match reply {
+            Some(reply) => ClientRequest::CommunityReplyOpen {
+                community,
+                post,
+                reply,
+            },
+            None => ClientRequest::CommunityThreadOpen { community, post },
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unplace { community, post }) => {
             ClientRequest::CommunityPlaceCancel { community, post }
@@ -3056,6 +3073,23 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 println!("{VISITS_FULL}");
             } else if more {
                 println!("There are more: run it again to read on.");
+            }
+        }
+        ClientResponse::CommunityReplyHere { here } => println!(
+            "{}",
+            match here {
+                true => "That reply is on your node.",
+                false => "That reply isn't here: no node asked gave it.",
+            }
+        ),
+        ClientResponse::CommunityVisits { visits } => {
+            if visits.is_empty() {
+                println!("Your node holds nothing of a community you only looked at.");
+            }
+            for v in visits {
+                let until = osp_proto::rfc3339_from_ms(v.until_ms.max(0) as u64);
+                let name = v.name.unwrap_or_else(|| v.community.to_string());
+                println!("{name}: {} bytes, until {until}", v.bytes);
             }
         }
         ClientResponse::CommunityThreadOpened {

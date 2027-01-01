@@ -857,6 +857,17 @@ impl Db {
             })?)
     }
 
+    /// Whether this node holds `reply` in `thread`, taken back by its author
+    /// or not.
+    pub(crate) fn reply_in(&self, thread: &ThreadId, reply: &ObjectId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM community_replies WHERE id = ?1 AND thread = ?2)",
+            )?
+            .query_row(params![reply.to_string(), thread.to_string()], |r| r.get(0))?)
+    }
+
     /// `community`'s horizon, if this node has listed its discussion:
     /// the date it keeps replies after, or none inside for a node that
     /// lists from the start. Unlike `discussion_since`, sets nothing.

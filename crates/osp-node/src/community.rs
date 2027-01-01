@@ -3853,6 +3853,37 @@ impl Pull<'_> {
         })
     }
 
+    /// The one reply `reply`, for an owner who opened a link to it (Doc 46,
+    /// R6): itself and the path above it, checked and taken as what an
+    /// opened thread's page brings is. Whether it's here now.
+    pub(crate) async fn one_reply(&self, reply: ObjectId, pulled: &mut Pulled) -> Result<bool> {
+        let record = HeldRecord::bare(0, reply, "reply");
+        let mut left = Unsettled::default();
+        let mut path_pages = MAX_PATH_PAGES;
+        let fetched = self
+            .fetch_talk(
+                AskedAs::Thread,
+                &[&record],
+                &HashMap::new(),
+                pulled,
+                &mut left,
+            )
+            .await;
+        let completed = match fetched {
+            Ok(()) => {
+                let asked = std::slice::from_ref(&record);
+                self.complete(asked, |_| false, &mut path_pages, pulled, &mut left)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = completed {
+            self.stopped(left);
+            return Err(e);
+        }
+        self.core.db.community_stored(&reply)
+    }
+
     /// Fetches the signed deletes this peer listed of records this node
     /// doesn't hold, each named with the record its entry said it
     /// deletes, and keeps a tombstone from each (ADR 0049, 6.0g; change

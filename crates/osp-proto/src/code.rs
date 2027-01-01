@@ -41,13 +41,13 @@ pub enum OspCode {
     /// A post, and how to reach its author to fetch it.
     Post { id: ObjectId, by: FollowTicket },
     /// A community, and where to read it.
-    Community(CommunityCode),
+    Community(CommunityLink),
 }
 
 /// A community, a thread in it or a reply under that, and the nodes it can
 /// be read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommunityCode {
+pub struct CommunityLink {
     pub community: CommunityId,
     pub post: Option<ObjectId>,
     /// Only with a post: the reply in its thread.
@@ -210,7 +210,7 @@ impl FromStr for OspCode {
     }
 }
 
-fn parse_community(code: &str) -> Result<CommunityCode, CodeError> {
+fn parse_community(code: &str) -> Result<CommunityLink, CodeError> {
     let (path, query) = code.split_once('?').ok_or(CodeError::MissingNode)?;
     if path.contains('#') || query.contains(['?', '&', '/', '#']) {
         return Err(CodeError::ExtraParts);
@@ -241,7 +241,7 @@ fn parse_community(code: &str) -> Result<CommunityCode, CodeError> {
     if from.len() > MAX_CODE_NODES {
         return Err(CodeError::ExtraParts);
     }
-    Ok(CommunityCode {
+    Ok(CommunityLink {
         community,
         post,
         reply,
@@ -294,7 +294,7 @@ mod tests {
     }
 
     fn community(post: bool, reply: bool, nodes: usize) -> OspCode {
-        OspCode::Community(CommunityCode {
+        OspCode::Community(CommunityLink {
             community: CommunityId::from_bytes([7; 32]),
             post: post.then(post_id),
             reply: reply.then(|| ObjectId::of(b"a reply")),
