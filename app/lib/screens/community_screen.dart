@@ -60,14 +60,20 @@ class _CommunityScreenState extends State<CommunityScreen> {
   Future<void> _newPost() async {
     final to = await pickThis(context, widget.node, widget.id);
     if (to == null || !mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final posted = await Navigator.of(context).push(
+      MaterialPageRoute<bool>(
         builder: (_) => ComposeScreen(node: widget.node, community: to),
       ),
     );
-    // Her profile goes along with it.
-    if (mounted) await _load();
+    if (!mounted) return;
+    if (posted ?? false) setState(() => _posted++);
+    // Her profile went along with it.
+    await _load();
   }
+
+  /// Her new posts from here. The list begins again with each, so that she
+  /// sees it in its place.
+  int _posted = 0;
 
   String get _me => widget.node.paired?.identity ?? '';
 
@@ -123,6 +129,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
         AppBar(
           title: Text(_about?.name ?? widget.name),
           bottom: const TabBar(
+            // Larger letters have room too.
+            labelPadding: EdgeInsets.symmetric(horizontal: Space.xs),
             tabs: [
               Tab(text: 'Discussions'),
               Tab(text: 'About'),
@@ -134,6 +142,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
       body: TabBarView(
         children: [
           CommunityPostList(
+            key: ValueKey(_posted),
             node: widget.node,
             community: widget.id,
             empty: const EmptyState(

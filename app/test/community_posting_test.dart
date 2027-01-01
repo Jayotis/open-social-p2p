@@ -161,6 +161,16 @@ PostInCommunity stands(
   untilMs: until,
 );
 
+/// The node has published it.
+PostProgress out(String id) => PostProgress(
+  stage: PostStage.done,
+  sent: 0,
+  total: 0,
+  message: id,
+  kept: false,
+  noContact: false,
+);
+
 void main() {
   late Directory root;
   late PostingNode app;
@@ -379,6 +389,36 @@ void main() {
       await send(tester, 'Tomatoes are in');
       expect(app.published.single.$1, 'Tomatoes are in');
       expect(app.published.single.$2, ['gardeners']);
+
+      // Once it's out she sees it in the list, with nothing to tap first.
+      app
+        ..posts = ((_, _, _) => CommunityPostsPage(posts: [posted('tomatoes')]))
+        ..places = [stands(PostInState.unconfirmed)]
+        ..sending.add(out('tomatoes'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeScreen), findsNothing);
+      expect(find.text('Posted.'), findsOneWidget);
+      expect(find.text('Tomatoes are in'), findsOneWidget);
+      expect(find.text("Show what's new"), findsNothing);
+    });
+
+    testWidgets('says where a post from there waits', (tester) async {
+      app.destinations = [
+        to('Gardeners', profile: CommunityShowsProfile.posted),
+      ];
+      await open(tester);
+      await send(tester, 'Tomatoes are in');
+      app
+        ..places = [stands(PostInState.waiting, why: PostWaitsFor.anotherNode)]
+        ..sending.add(out('tomatoes'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Posted. Waiting for another node of Gardeners. Your node posts it '
+          'there then.',
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('says why not where she cannot', (tester) async {

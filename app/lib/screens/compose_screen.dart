@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 
 import '../background_upload.dart';
+import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart';
@@ -333,7 +334,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         }
         switch (p.stage) {
           case PostStage.done:
-            _finish(null);
+            _finish(null, post: p.message);
           case PostStage.failed:
             _finish(_failure(p), kept: p.kept);
           case PostStage.waiting:
@@ -400,7 +401,27 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
   }
 
-  void _finish(String? error, {bool kept = false}) {
+  /// Says that it's out, and in which communities it isn't yet.
+  Future<void> _sayPosted(String? post) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var words = 'Posted.';
+    if (post != null && _communities.isNotEmpty) {
+      try {
+        final places = await widget.node.app.postPlaces(post: post);
+        words = [
+          words,
+          for (final p in places)
+            if (p.state == PostInState.waiting) placeWords(p),
+        ].join(' ');
+      } catch (e) {
+        debugPrint("Couldn't ask where a new post stands: $e");
+      }
+    }
+    messenger.showSnackBar(SnackBar(content: Text(words)));
+  }
+
+  /// [post] is the new post's ID, once it's out.
+  void _finish(String? error, {bool kept = false, String? post}) {
     widget.node.uploading = false;
     _background.stop(sent: error == null);
     _sending?.cancel();
@@ -409,11 +430,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
       widget.node.uploads.release([for (final f in _files) f.file.path]);
       widget.node.checkUnsent();
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Posted.')));
+      _sayPosted(post);
       widget.node.refresh();
-      _close();
+      _close(posted: true);
       return;
     }
     widget.node.checkUnsent();
@@ -453,12 +472,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   /// Closes this screen, and a dialog open on it, such as "Discard this
-  /// post?" when the post finishes first.
-  void _close() {
+  /// post?" when the post finishes first. Whoever opened it hears whether
+  /// the post is out.
+  void _close({bool posted = false}) {
     final route = ModalRoute.of(context);
     Navigator.of(context)
       ..popUntil((r) => r == route)
-      ..pop();
+      ..pop(posted);
   }
 
   Future<bool?> _ask({
