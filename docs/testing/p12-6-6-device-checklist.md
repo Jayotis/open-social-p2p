@@ -94,6 +94,7 @@ All 26 steps showed what they say. No screen ranks or scores anything, or counts
 - **An answer about a thread could hold up to 200 replies, and not 100:** those above the reply a page is about weren't counted in. Now they are, and take half of it at most. What's further up has a page of its own, with a button to it. Seen on a phone from the 250th reply of the chain: *Show the replies above* shows the nearest 49, and then leads to a page about the first of those, which has it again.
 - **Somebody blocked in a community was listed as "(no name)"** under You → Blocked, also if their name had been shown there. The name is kept now, or the start of their ID is shown.
 - **A post for two communities, one of which she had just left, was refused without saying which.** Now it says so: "you don't subscribe to Night Sky any more. Take it off, and post again."
+- **Why a post was refused stood behind the keyboard,** for everyday posts too. It looked as if *Post* did nothing. The keyboard goes now, and the reason is brought into view.
 - **The first reply under a post waited behind a button,** *Show new replies*. It comes by itself now, as nothing is there yet that it could move.
 
 ### What takes more taps than it should
