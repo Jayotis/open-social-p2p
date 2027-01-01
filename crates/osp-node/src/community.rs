@@ -449,6 +449,7 @@ impl Core {
         &self,
         name: String,
         members: Vec<iroh::PublicKey>,
+        founders: Vec<iroh::PublicKey>,
     ) -> Result<CommunityId> {
         use osp_proto::community::FixtureFounding;
         let founding = self.signer.sign(&Payload::Community(CommunityRecord {
@@ -459,7 +460,7 @@ impl Core {
                 name,
                 members,
                 rules: String::new(),
-                founders: Vec::new(),
+                founders,
                 writers: Vec::new(),
                 restricted: Vec::new(),
             }),

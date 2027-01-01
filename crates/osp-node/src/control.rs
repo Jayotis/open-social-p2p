@@ -91,7 +91,18 @@ impl Core {
             ClientRequest::CommunityFixture { name, members } => {
                 ensure!(local, "only the node's own `osp` makes a test community");
                 ClientResponse::Community {
-                    id: self.found_fixture(name, members)?,
+                    id: self.found_fixture(name, members, Vec::new())?,
+                }
+            }
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            } => {
+                ensure!(local, "only the node's own `osp` makes a test community");
+                ClientResponse::Community {
+                    id: self.found_fixture(name, members, founders)?,
                 }
             }
             #[cfg(feature = "community-fixtures")]

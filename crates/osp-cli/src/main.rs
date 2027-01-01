@@ -520,6 +520,11 @@ enum CommunityCommand {
         /// Identities that may post in it, one per `--member`
         #[arg(long = "member", required = true)]
         members: Vec<PublicKey>,
+        /// Its founders, each one of its members, one per `--founder`: they
+        /// may recognize Writers, which nobody may in a community made
+        /// without any
+        #[arg(long = "founder")]
+        founders: Vec<PublicKey>,
     },
     /// Post a test note in a community your node carries, as yourself, with
     /// a file from this machine if --attach names one. Only in a test build
@@ -1125,9 +1130,18 @@ async fn main() -> Result<()> {
         },
         Command::Carrier { change } => return carrier(&home, change, cli.json).await,
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Fixture { name, members }) => {
-            ClientRequest::CommunityFixture { name, members }
-        }
+        Command::Community(CommunityCommand::Fixture {
+            name,
+            members,
+            founders,
+        }) => match founders.is_empty() {
+            true => ClientRequest::CommunityFixture { name, members },
+            false => ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            },
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Note {
             community,
