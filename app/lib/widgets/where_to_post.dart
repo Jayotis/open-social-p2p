@@ -28,7 +28,8 @@ Future<CommunityDestination?> pickCommunity(
 }
 
 /// Before her [post] goes to a community that somebody sponsored it in: she
-/// reads what goes along, if it doesn't yet. Whether she goes on.
+/// reads what goes along, if it doesn't yet. Whether she goes on. If she
+/// couldn't be asked, as she left the page meanwhile, she doesn't.
 Future<bool> toldWhatGoesTo(
   BuildContext context,
   HomeNode node,
@@ -38,9 +39,15 @@ Future<bool> toldWhatGoesTo(
   final to = (await node.app.communityDestinations(
     post: post,
   )).where((d) => d.id == community).firstOrNull;
-  if (to == null || !context.mounted) return to != null;
-  return _toldWhatGoes(context, to);
+  if (to == null) return false;
+  if (_goesAlready(to)) return true;
+  return context.mounted && await _toldWhatGoes(context, to);
 }
+
+/// Her profile goes to that community's nodes with something of hers there.
+bool _goesAlready(CommunityDestination to) =>
+    to.profile == CommunityShowsProfile.yes ||
+    to.profile == CommunityShowsProfile.posted;
 
 /// Her profile goes along with a post. Where it doesn't go yet, she reads
 /// what it holds first. Whether she goes on.
@@ -48,10 +55,7 @@ Future<bool> _toldWhatGoes(
   BuildContext context,
   CommunityDestination to,
 ) async {
-  if (to.profile == CommunityShowsProfile.yes ||
-      to.profile == CommunityShowsProfile.posted) {
-    return true;
-  }
+  if (_goesAlready(to)) return true;
   return await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(

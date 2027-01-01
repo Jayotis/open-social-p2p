@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../communities.dart';
 import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
@@ -85,17 +86,20 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  /// Whether her node said what there is.
+  Future<bool> _load() async {
     try {
       final all = await widget.node.app.sponsorRequests();
       await widget.node.heard();
-      if (!mounted) return;
+      if (!mounted) return true;
       setState(() {
         _all = all;
         _error = null;
       });
+      return true;
     } catch (e) {
       if (mounted && _all == null) setState(() => _error = describeError(e));
+      return false;
     }
   }
 
@@ -125,33 +129,44 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
       ),
     );
     if (yes != true || !mounted) return;
-    setState(() => _busy = _key(r));
-    try {
+    await _answer(r, "It isn't sponsored", () async {
       final outcome = await widget.node.app.sponsorPost(
         id: r.community,
         post: r.post,
       );
-      _say(sponsorOutcomeWords(outcome, r));
-    } catch (e) {
-      _say("Couldn't reach your node: ${describeError(e)}");
-    }
-    await _done();
+      return sponsorOutcomeWords(outcome, r);
+    });
   }
 
-  Future<void> _decline(SponsorRequest r) async {
+  Future<void> _decline(SponsorRequest r) =>
+      _answer(r, "Your answer isn't sent", () async {
+        await widget.node.app.declineSponsoring(id: r.community, post: r.post);
+        return "${r.author} is told that you didn't take it on.";
+      });
+
+  /// Gives her [answer] to [r], says what came of it, and reads the list
+  /// again. If the word of it got lost, the list knows: a request that's
+  /// answered isn't in it.
+  Future<void> _answer(
+    SponsorRequest r,
+    String failed,
+    Future<String> Function() answer,
+  ) async {
     setState(() => _busy = _key(r));
+    String? came;
+    Object? error;
     try {
-      await widget.node.app.declineSponsoring(id: r.community, post: r.post);
-      _say('${r.author} is told that you didn\'t take it on.');
+      came = await answer();
     } catch (e) {
-      _say("Couldn't reach your node: ${describeError(e)}");
+      error = e;
     }
-    await _done();
-  }
-
-  Future<void> _done() async {
-    await _load();
-    if (mounted) setState(() => _busy = null);
+    final read = await _load();
+    if (!mounted) return;
+    setState(() => _busy = null);
+    final over = read && !(_all ?? []).any((q) => _key(q) == _key(r));
+    _say(
+      came ?? (over ? answerArrivedWords : '$failed: ${describeError(error!)}'),
+    );
   }
 
   /// The post with its photos and its thread, from its author's node.
@@ -175,32 +190,51 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final all = _all;
-    return Scaffold(
-      appBar: SkyBar(AppBar(title: const Text('Posts to sponsor'))),
-      body: WhileSeen(
-        read: _load,
-        child: all == null
-            ? NotGiven(node: widget.node, error: _error, onAgain: _load)
-            : all.isEmpty
-            ? ListView(
-                children: const [
-                  EmptyState(
-                    icon: Icons.how_to_reg_outlined,
-                    message: 'Nobody asks you to sponsor a post now.',
-                  ),
-                ],
-              )
-            : ListView(
-                padding: const EdgeInsets.all(Space.m),
-                children: [for (final r in all) _card(context, r)],
-              ),
+  Widget build(BuildContext context) => Scaffold(
+    appBar: SkyBar(AppBar(title: const Text('Posts to sponsor'))),
+    body: WhileSeen(
+      read: _load,
+      child: ListenableBuilder(
+        listenable: widget.node,
+        builder: (context, _) => _requests(context),
       ),
+    ),
+  );
+
+  Widget _requests(BuildContext context) {
+    final all = _all;
+    if (all == null) {
+      return NotGiven(node: widget.node, error: _error, onAgain: _load);
+    }
+    if (all.isEmpty) {
+      return ListView(
+        children: [
+          EmptyState(
+            icon: Icons.how_to_reg_outlined,
+            message: nobodyAsksWords(
+              paused: (widget.node.communities.subscriptions ?? []).any(
+                (s) => s.state == SubscriptionState.paused,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    final online = widget.node.reachability == Reachability.online;
+    return ListView(
+      padding: const EdgeInsets.all(Space.m),
+      children: [
+        if (!online)
+          const Padding(
+            padding: EdgeInsets.only(bottom: Space.m),
+            child: Text(sponsorLaterWords),
+          ),
+        for (final r in all) _card(context, r, online: online),
+      ],
     );
   }
 
-  Widget _card(BuildContext context, SponsorRequest r) {
+  Widget _card(BuildContext context, SponsorRequest r, {required bool online}) {
     final theme = Theme.of(context);
     final quiet = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
@@ -232,10 +266,14 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
                 ),
               ],
             ),
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s),
+              child: Text(whoAsksWords(r), style: quiet),
+            ),
             if (r.note.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s),
-                child: Text('“${r.note}”'),
+                child: Text('They write: “${r.note}”'),
               ),
             const Divider(height: Space.l),
             if (r.text.isNotEmpty)
@@ -244,7 +282,7 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
               ),
             TextButton(
               style: TextButton.styleFrom(padding: EdgeInsets.zero),
-              onPressed: () => _see(r),
+              onPressed: online ? () => _see(r) : null,
               child: Text(seePostWords(r.files)),
             ),
             if (r.againMs case final again?)
@@ -257,13 +295,15 @@ class _SponsorRequestsScreenState extends State<SponsorRequestsScreen> {
               spacing: Space.s,
               children: [
                 FilledButton(
-                  onPressed: _busy != null || r.againMs != null
+                  onPressed: !online || _busy != null || r.againMs != null
                       ? null
                       : () => _sponsor(r),
                   child: const Text('Sponsor it'),
                 ),
                 TextButton(
-                  onPressed: _busy != null ? null : () => _decline(r),
+                  onPressed: !online || _busy != null
+                      ? null
+                      : () => _decline(r),
                   child: const Text('Not this one'),
                 ),
               ],
@@ -355,36 +395,49 @@ class _SponsorshipsScreenState extends State<SponsorshipsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Scaffold(
+    appBar: SkyBar(AppBar(title: Text('You sponsored in ${widget.name}'))),
+    body: ListenableBuilder(
+      listenable: widget.node,
+      builder: (context, _) => _list(context),
+    ),
+  );
+
+  Widget _list(BuildContext context) {
     final given = _given;
-    return Scaffold(
-      appBar: SkyBar(AppBar(title: Text('You sponsored in ${widget.name}'))),
-      body: given == null
-          ? NotGiven(node: widget.node, error: _error, onAgain: _load)
-          : ListView(
-              padding: const EdgeInsets.all(Space.m),
-              children: [
-                if (given.againMs case final again?)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: Space.m),
-                    child: Text(sponsorAgainWords(widget.name, again)),
-                  ),
-                if (given.given.isEmpty)
-                  const Text("You haven't sponsored a post here."),
-                for (final s in given.given)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('A post by ${s.author}'),
-                    subtitle: Text(sponsorshipWords(s)),
-                    trailing: s.state != SponsorshipState.open
-                        ? null
-                        : TextButton(
-                            onPressed: _busy ? null : () => _withdraw(s),
-                            child: const Text('Withdraw'),
-                          ),
-                  ),
-              ],
-            ),
-    );
+    final online = widget.node.reachability == Reachability.online;
+    return given == null
+        ? NotGiven(node: widget.node, error: _error, onAgain: _load)
+        : ListView(
+            padding: const EdgeInsets.all(Space.m),
+            children: [
+              if (!online)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: Space.m),
+                  child: Text(sponsorLaterWords),
+                ),
+              if (given.againMs case final again?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.m),
+                  child: Text(sponsorAgainWords(widget.name, again)),
+                ),
+              if (given.given.isEmpty)
+                const Text("You haven't sponsored a post here."),
+              for (final s in given.given)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('A post by ${s.author}'),
+                  subtitle: Text(sponsorshipWords(s)),
+                  trailing: s.state != SponsorshipState.open
+                      ? null
+                      : TextButton(
+                          onPressed: _busy || !online
+                              ? null
+                              : () => _withdraw(s),
+                          child: const Text('Withdraw'),
+                        ),
+                ),
+            ],
+          );
   }
 }

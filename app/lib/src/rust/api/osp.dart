@@ -562,7 +562,8 @@ abstract class OspApp implements RustOpaqueInterface {
     required String post,
   });
 
-  /// What others ask her to sponsor, the newest first.
+  /// What others ask her to sponsor: people she knows first, and the newest
+  /// first.
   Future<List<SponsorRequest>> sponsorRequests();
 
   Future<NodeStatus> status();
@@ -3094,7 +3095,8 @@ class PostInCommunity {
   final String name;
   final PostInState state;
 
-  /// Why it isn't there yet, while it waits.
+  /// Why it isn't there yet, while it waits; of one that was there before,
+  /// `Sponsor` if it takes somebody to put it there again.
   final PostWaitsFor? why;
 
   /// Until when one too few members' nodes saw in time is shown.
@@ -3106,8 +3108,8 @@ class PostInCommunity {
   /// Whom she asked last to sponsor it there.
   final SponsorAsk? ask;
 
-  /// Who sponsored it there, by name, if it's for her to say whether it's
-  /// posted.
+  /// Who sponsored it there, by name, if it never was there and it's for
+  /// her to say whether it's posted.
   final String? sponsoredBy;
 
   const PostInCommunity({
@@ -3794,7 +3796,7 @@ enum SponsorCame {
   /// She can't sponsor there now.
   cant,
 
-  /// It was taken back, or ran out.
+  /// It was answered or taken back already, or ran out.
   gone,
   unknown,
 }
@@ -3825,7 +3827,15 @@ class SponsorRequest {
   final String community;
   final String communityName;
   final String authorIdentity;
+
+  /// What they call themselves.
   final String author;
+
+  /// She follows them.
+  final bool followed;
+
+  /// They're a member there.
+  final bool member;
   final String post;
   final String text;
 
@@ -3845,6 +3855,8 @@ class SponsorRequest {
     required this.communityName,
     required this.authorIdentity,
     required this.author,
+    required this.followed,
+    required this.member,
     required this.post,
     required this.text,
     required this.files,
@@ -3860,6 +3872,8 @@ class SponsorRequest {
       communityName.hashCode ^
       authorIdentity.hashCode ^
       author.hashCode ^
+      followed.hashCode ^
+      member.hashCode ^
       post.hashCode ^
       text.hashCode ^
       files.hashCode ^
@@ -3877,6 +3891,8 @@ class SponsorRequest {
           communityName == other.communityName &&
           authorIdentity == other.authorIdentity &&
           author == other.author &&
+          followed == other.followed &&
+          member == other.member &&
           post == other.post &&
           text == other.text &&
           files == other.files &&

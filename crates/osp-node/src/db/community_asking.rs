@@ -8,19 +8,27 @@
 //! **Her side.** A request is open until his node says no or that it can't
 //! take it, until she takes it back, until 14 days have passed, or until the
 //! post is placed. One is open at a time for each post and community. The
-//! request to place the post waits beside it in `community_placing`, and
-//! goes in the same step as it ends. So nothing stays behind that a
-//! sponsorship coming later could set off.
+//! request to place the post waits beside it in `community_placing`. Neither
+//! is there without the other: what ends the request removes that
+//! ([`Db::end_ask`]), and what removes that, as leaving the community or
+//! taking the post out does, ends the request (a trigger). So nothing stays
+//! behind that a sponsorship coming later could set off, and no request
+//! stays open that can't lead to anything.
 //!
-//! **Which sponsorship places a post by itself** ([`Db::goes_sponsored`]):
-//! one that comes while a request for it is open, or one the owner knew of
-//! when they said that it should be placed. Any other waits for their word.
+//! **Which sponsorship places a post by itself** ([`goes_sponsored`]): one
+//! that comes while a request for it is open, or one the owner knew of when
+//! they said that it should be placed. Any other waits for their word, and
+//! one of somebody they blocked counts for nothing.
 //!
 //! **His side.** One open request from one person in one community,
-//! [`MAX_ASKED`] in all and [`MAX_ASKED_AN_HOUR`] new ones an hour, for 14
-//! days each. When it's full, those of people he doesn't know go first. One
-//! he said no to is remembered for its 14 days, so that asking again about
-//! the same post bothers him no more.
+//! [`MAX_ASKED`] in all, for what's left of its 14 days: her node says how
+//! long that is. [`MAX_ASKED_AN_HOUR`] new ones an hour are taken from people
+//! he follows or members there, as many from anybody else, and
+//! [`MAX_OF_ONE_AN_HOUR`] from one person. So a crowd of made-up people
+//! keeps out each other, and no member. When 50 are open, those of people he
+//! doesn't know go first. One he said no to is remembered until it would
+//! have run out, so that asking again about the same post bothers him no
+//! more.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,9 +51,16 @@ use super::{Db, community_placements, community_sponsorship, community_standing}
 /// that it has it. `next_try_ms`: when it's told next, of the request or of
 /// its end; null if there's nothing to tell.
 ///
+/// `community_asks_over`: a placement that no longer waits takes the request
+/// it waited for with it, told to the node asked if that may have it.
+///
 /// `community_asked`: others' requests of the owner. `known`: the owner
-/// follows its author, or they're a member there. `no_ms`: when the owner
-/// said no, and the post and the note are dropped then.
+/// follows its author, or they're a member there. `until_ms`: when it runs
+/// out. `no_ms`: when the owner said no, and the post and the note are
+/// dropped then.
+///
+/// `community_asked_hour`: when each of the last hour's came, and from whom,
+/// for the limits alone. One taken back still counts.
 ///
 /// `community_sponsored`: the sponsorships held, by the post.
 pub(super) const ASKING_STEP: &str = "
@@ -68,6 +83,14 @@ pub(super) const ASKING_STEP: &str = "
     CREATE INDEX community_asks_due ON community_asks (next_try_ms)
         WHERE next_try_ms IS NOT NULL;
     CREATE INDEX community_asks_post ON community_asks (post);
+    CREATE TRIGGER community_asks_over AFTER DELETE ON community_placing
+    BEGIN
+        DELETE FROM community_asks
+            WHERE community = OLD.community AND post = OLD.post AND state = 'open'
+              AND heard = 0 AND tries = 0;
+        UPDATE community_asks SET state = 'back', tries = 0, next_try_ms = 0
+            WHERE community = OLD.community AND post = OLD.post AND state = 'open';
+    END;
     CREATE TABLE community_asked (
         community   TEXT NOT NULL,
         author      TEXT NOT NULL,
@@ -78,6 +101,7 @@ pub(super) const ASKING_STEP: &str = "
         note        TEXT NOT NULL,
         known       INTEGER NOT NULL,
         asked_ms    INTEGER NOT NULL,
+        until_ms    INTEGER NOT NULL,
         no_ms       INTEGER,
         tries       INTEGER NOT NULL DEFAULT 0,
         next_try_ms INTEGER,
@@ -87,6 +111,11 @@ pub(super) const ASKING_STEP: &str = "
         WHERE no_ms IS NULL;
     CREATE INDEX community_asked_due ON community_asked (next_try_ms)
         WHERE next_try_ms IS NOT NULL;
+    CREATE TABLE community_asked_hour (
+        at_ms  INTEGER NOT NULL,
+        author TEXT NOT NULL,
+        known  INTEGER NOT NULL
+    );
     CREATE TABLE community_sponsored (
         sponsorship TEXT PRIMARY KEY,
         community   TEXT NOT NULL,
@@ -104,9 +133,29 @@ pub(super) const ASKING_STEP: &str = "
 /// lets a post be placed.
 pub(crate) const OPEN_FOR_MS: i64 = PLACE_WITHIN_MS;
 /// Others' requests kept open, at most.
-pub(crate) const MAX_ASKED: usize = 50;
-/// New ones taken in an hour, at most: identities are free.
-pub(crate) const MAX_ASKED_AN_HOUR: usize = 10;
+const MAX_ASKED: usize = 50;
+/// New ones taken in an hour, at most, from people the owner knows, and as
+/// many from others: identities are free.
+const MAX_ASKED_AN_HOUR: usize = 10;
+/// And from one person.
+const MAX_OF_ONE_AN_HOUR: usize = 3;
+
+/// What's taken of others' requests, at most.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bounds {
+    /// New ones an hour from people the owner knows, and as many from
+    /// others.
+    pub an_hour: usize,
+    pub of_one_an_hour: usize,
+    /// Open at once.
+    pub open: usize,
+}
+
+pub(crate) const BOUNDS: Bounds = Bounds {
+    an_hour: MAX_ASKED_AN_HOUR,
+    of_one_an_hour: MAX_OF_ONE_AN_HOUR,
+    open: MAX_ASKED,
+};
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// How a request of the owner's stands.
@@ -172,16 +221,24 @@ pub(crate) struct Ask {
     /// That node has it.
     pub heard: bool,
     pub tries: u32,
+    /// When it's told next, of the request or of its end.
+    pub next_try_ms: Option<i64>,
 }
 
 impl Ask {
     /// Its 14 days are over at `now`.
     pub(crate) fn past(&self, now: i64) -> bool {
-        self.asked_ms + OPEN_FOR_MS <= now
+        self.left(now) == 0
+    }
+
+    /// How much longer it's open at `now`, in milliseconds.
+    pub(crate) fn left(&self, now: i64) -> u64 {
+        (self.asked_ms + OPEN_FOR_MS - now).max(0) as u64
     }
 }
 
-const ASK: &str = "community, post, sponsor, node, note, asked_ms, state, heard, tries";
+const ASK: &str =
+    "community, post, sponsor, node, note, asked_ms, state, heard, tries, next_try_ms";
 
 fn ask(r: &Row) -> Result<Ask> {
     let text = |n: usize| r.get::<_, String>(n);
@@ -195,6 +252,7 @@ fn ask(r: &Row) -> Result<Ask> {
         state: AskState::of(&text(6)?)?,
         heard: r.get(7)?,
         tries: r.get(8)?,
+        next_try_ms: r.get(9)?,
     })
 }
 
@@ -211,12 +269,18 @@ pub(crate) struct Asked {
     /// Its author's profile, as it came along.
     pub profile: SignedObject,
     pub note: String,
+    /// The owner follows them, or they're a member there.
     pub known: bool,
     pub asked_ms: i64,
+    /// When it runs out.
+    pub until_ms: i64,
     pub tries: u32,
+    /// When the owner's no is told next.
+    pub next_try_ms: Option<i64>,
 }
 
-const ASKED: &str = "community, author, post, node, signed, profile, note, known, asked_ms, tries";
+const ASKED: &str = "community, author, post, node, signed, profile, note, known, asked_ms,
+     until_ms, tries, next_try_ms";
 
 fn asked(r: &Row) -> Result<Asked> {
     let text = |n: usize| r.get::<_, String>(n);
@@ -234,7 +298,9 @@ fn asked(r: &Row) -> Result<Asked> {
         note: text(6)?,
         known: r.get(7)?,
         asked_ms: r.get(8)?,
-        tries: r.get(9)?,
+        until_ms: r.get(9)?,
+        tries: r.get(10)?,
+        next_try_ms: r.get(11)?,
     })
 }
 
@@ -251,6 +317,11 @@ pub(crate) enum Took {
     Full,
 }
 
+/// Whether its signer withdrew the sponsorship `s`, in a query.
+const WITHDRAWN: &str = "EXISTS (SELECT 1 FROM community_deps d
+     JOIN community_records r ON r.id = d.record
+     WHERE d.needs = s.id AND r.kind = 'sponsorship_withdrawal' AND r.actor = s.actor)";
+
 fn rows<T>(
     conn: &Connection,
     sql: &str,
@@ -264,6 +335,48 @@ fn rows<T>(
         all.push(of(row)?);
     }
     Ok(all)
+}
+
+/// The open request for `post` to be sponsored in `community`.
+fn open_ask_in(conn: &Connection, community: &CommunityId, post: &ObjectId) -> Result<Option<Ask>> {
+    Ok(rows(
+        conn,
+        &format!(
+            "SELECT {ASK} FROM community_asks
+             WHERE community = ?1 AND post = ?2 AND state = 'open'"
+        ),
+        params![community.to_string(), post.to_string()],
+        ask,
+    )?
+    .pop())
+}
+
+/// Whether the owner's waiting placement of `post` in `community` may go with
+/// `sponsorship` now: a request for it is open, or the sponsorship was here
+/// when the owner said that the post should be placed.
+pub(super) fn goes_sponsored(
+    conn: &Connection,
+    community: &CommunityId,
+    post: &ObjectId,
+    sponsorship: &ObjectId,
+    now: i64,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM community_asks
+                        WHERE community = ?1 AND post = ?2 AND state = 'open'
+                          AND asked_ms > ?4)
+             OR EXISTS (SELECT 1 FROM community_placing p
+                        JOIN community_records r ON r.id = ?3
+                        WHERE p.community = ?1 AND p.post = ?2
+                          AND p.requested_ms >= r.received_ms)",
+        params![
+            community.to_string(),
+            post.to_string(),
+            sponsorship.to_string(),
+            now - OPEN_FOR_MS
+        ],
+        |r| r.get(0),
+    )?)
 }
 
 /// Notes a sponsorship just stored, by its post.
@@ -300,20 +413,13 @@ impl Db {
     // ---- the owner's own ----
 
     /// Keeps the request `new`, which is open, and asks for the post to be
-    /// placed there, in one step. Its first try is the caller's, and
-    /// `next_try_ms` is for when this node stops before it.
-    pub(crate) fn open_ask(&self, new: &Ask, next_try_ms: i64) -> Result<()> {
+    /// placed there, in one step. Its first try is the caller's: the one it's
+    /// kept with is for when this node stops before that.
+    pub(crate) fn open_ask(&self, new: &Ask) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let (community, post) = (new.community.to_string(), new.post.to_string());
-        let open: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM community_asks
-                            WHERE community = ?1 AND post = ?2 AND state = 'open')",
-            params![community, post],
-            |r| r.get(0),
-        )?;
         ensure!(
-            !open,
+            open_ask_in(&tx, &new.community, &new.post)?.is_none(),
             "you've asked somebody about that post there already: take that back first"
         );
         tx.execute(
@@ -321,13 +427,13 @@ impl Db {
                  (community, post, sponsor, node, note, asked_ms, state, next_try_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)",
             params![
-                community,
-                post,
+                new.community.to_string(),
+                new.post.to_string(),
                 new.sponsor.to_string(),
                 new.node.to_string(),
                 new.note,
                 new.asked_ms,
-                next_try_ms
+                new.next_try_ms
             ],
         )?;
         community_placements::ask_placing(&tx, &new.community, &new.post, new.asked_ms)?;
@@ -341,16 +447,7 @@ impl Db {
         community: &CommunityId,
         post: &ObjectId,
     ) -> Result<Option<Ask>> {
-        Ok(rows(
-            &self.conn(),
-            &format!(
-                "SELECT {ASK} FROM community_asks
-                 WHERE community = ?1 AND post = ?2 AND state = 'open'"
-            ),
-            params![community.to_string(), post.to_string()],
-            ask,
-        )?
-        .pop())
+        open_ask_in(&self.conn(), community, post)
     }
 
     /// The last request the owner made for `post` in each community, but for
@@ -389,38 +486,33 @@ impl Db {
         now: i64,
     ) -> Result<Option<Ask>> {
         ensure!(end != AskState::Open, "that isn't an end");
-        let Some(was) = self.open_ask_of(community, post)? else {
-            return Ok(None);
-        };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let key = params![
+        let Some(was) = open_ask_in(&tx, community, post)? else {
+            return Ok(None);
+        };
+        let (c, p, s) = (
             community.to_string(),
             post.to_string(),
-            was.sponsor.to_string()
-        ];
+            was.sponsor.to_string(),
+        );
         let told = was.heard || was.tries > 0;
         if end == AskState::Back && !told {
             tx.execute(
                 "DELETE FROM community_asks WHERE community = ?1 AND post = ?2 AND sponsor = ?3",
-                key,
+                params![c, p, s],
             )?;
         } else {
             tx.execute(
                 "UPDATE community_asks SET state = ?4, tries = 0, next_try_ms = ?5
                  WHERE community = ?1 AND post = ?2 AND sponsor = ?3",
-                params![
-                    community.to_string(),
-                    post.to_string(),
-                    was.sponsor.to_string(),
-                    end.name(),
-                    (end == AskState::Back).then_some(now)
-                ],
+                params![c, p, s, end.name(), (end == AskState::Back).then_some(now)],
             )?;
         }
+        // After the request: it has its end, and this gives it no other.
         tx.execute(
             "DELETE FROM community_placing WHERE community = ?1 AND post = ?2",
-            params![community.to_string(), post.to_string()],
+            params![c, p],
         )?;
         tx.commit()?;
         Ok(Some(was))
@@ -439,53 +531,65 @@ impl Db {
         )
     }
 
-    /// A try begins: `a`, as it's kept now, if there's still something to
-    /// tell. Counted before anything is sent, so that the node asked is told
-    /// of the end as well, whatever becomes of the try.
-    pub(crate) fn ask_try_begins(&self, a: &Ask, next_try_ms: i64) -> Result<Option<Ask>> {
-        let key = params![
-            a.community.to_string(),
-            a.post.to_string(),
-            a.sponsor.to_string(),
-            next_try_ms
-        ];
-        let conn = self.conn();
-        let counted = conn.execute(
-            "UPDATE community_asks SET tries = tries + 1, next_try_ms = ?4
-             WHERE community = ?1 AND post = ?2 AND sponsor = ?3 AND next_try_ms IS NOT NULL",
-            key,
-        )?;
-        if counted == 0 {
-            return Ok(None);
-        }
-        Ok(rows(
-            &conn,
+    /// What's over of the owner's requests to `sponsor` in `community` and
+    /// their node hasn't been told.
+    pub(crate) fn ends_untold(
+        &self,
+        community: &CommunityId,
+        sponsor: &PublicKey,
+    ) -> Result<Vec<Ask>> {
+        rows(
+            &self.conn(),
             &format!(
                 "SELECT {ASK} FROM community_asks
-                 WHERE community = ?1 AND post = ?2 AND sponsor = ?3"
+                 WHERE community = ?1 AND sponsor = ?2 AND state = 'back'
+                   AND next_try_ms IS NOT NULL"
             ),
-            params![
-                a.community.to_string(),
-                a.post.to_string(),
-                a.sponsor.to_string()
-            ],
+            params![community.to_string(), sponsor.to_string()],
             ask,
-        )?
-        .pop())
+        )
     }
 
-    /// `node` has the request `a`. One that ended meanwhile is still to be
-    /// told so.
-    pub(crate) fn ask_heard(&self, a: &Ask, node: &EndpointId) -> Result<()> {
-        self.conn().execute(
-            "UPDATE community_asks SET heard = 1, node = ?4,
-                 next_try_ms = CASE WHEN state = 'open' THEN NULL ELSE next_try_ms END
-             WHERE community = ?1 AND post = ?2 AND sponsor = ?3",
+    /// A try begins of `a`, if it's as it was when it was read: nobody has
+    /// begun this one, and it hasn't ended meanwhile. Counted before anything
+    /// is sent, so that the node asked is told of the end as well, whatever
+    /// becomes of the try. Returns it with that try.
+    pub(crate) fn ask_try_begins(&self, a: &Ask, next_try_ms: i64) -> Result<Option<Ask>> {
+        let counted = self.conn().execute(
+            "UPDATE community_asks SET tries = tries + 1, next_try_ms = ?4
+             WHERE community = ?1 AND post = ?2 AND sponsor = ?3
+               AND asked_ms = ?5 AND state = ?6 AND next_try_ms IS ?7
+               AND next_try_ms IS NOT NULL",
             params![
                 a.community.to_string(),
                 a.post.to_string(),
                 a.sponsor.to_string(),
-                node.to_string()
+                next_try_ms,
+                a.asked_ms,
+                a.state.name(),
+                a.next_try_ms
+            ],
+        )?;
+        Ok((counted > 0).then(|| Ask {
+            tries: a.tries + 1,
+            next_try_ms: Some(next_try_ms),
+            ..a.clone()
+        }))
+    }
+
+    /// `node` has the request `a`. One that ended meanwhile is still to be
+    /// told so, and one made since to the same person isn't this one.
+    pub(crate) fn ask_heard(&self, a: &Ask, node: &EndpointId) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_asks SET heard = 1, node = ?4,
+                 next_try_ms = CASE WHEN state = 'open' THEN NULL ELSE next_try_ms END
+             WHERE community = ?1 AND post = ?2 AND sponsor = ?3 AND asked_ms = ?5",
+            params![
+                a.community.to_string(),
+                a.post.to_string(),
+                a.sponsor.to_string(),
+                node.to_string(),
+                a.asked_ms
             ],
         )?;
         Ok(())
@@ -495,11 +599,13 @@ impl Db {
     pub(crate) fn forget_ask(&self, a: &Ask) -> Result<()> {
         self.conn().execute(
             "DELETE FROM community_asks
-             WHERE community = ?1 AND post = ?2 AND sponsor = ?3 AND state = 'back'",
+             WHERE community = ?1 AND post = ?2 AND sponsor = ?3 AND asked_ms = ?4
+               AND state = 'back'",
             params![
                 a.community.to_string(),
                 a.post.to_string(),
-                a.sponsor.to_string()
+                a.sponsor.to_string(),
+                a.asked_ms
             ],
         )?;
         Ok(())
@@ -517,8 +623,7 @@ impl Db {
     }
 
     /// Whether the owner's waiting placement of `post` in `community` may go
-    /// with `sponsorship` now: a request for it is open, or the sponsorship
-    /// was here when the owner said that the post should be placed.
+    /// with `sponsorship` now: see [`goes_sponsored`].
     pub(crate) fn goes_sponsored(
         &self,
         community: &CommunityId,
@@ -526,22 +631,7 @@ impl Db {
         sponsorship: &ObjectId,
         now: i64,
     ) -> Result<bool> {
-        Ok(self.conn().query_row(
-            "SELECT EXISTS (SELECT 1 FROM community_asks
-                            WHERE community = ?1 AND post = ?2 AND state = 'open'
-                              AND asked_ms > ?4)
-                 OR EXISTS (SELECT 1 FROM community_placing p
-                            JOIN community_records r ON r.id = ?3
-                            WHERE p.community = ?1 AND p.post = ?2
-                              AND p.requested_ms >= r.received_ms)",
-            params![
-                community.to_string(),
-                post.to_string(),
-                sponsorship.to_string(),
-                now - OPEN_FOR_MS
-            ],
-            |r| r.get(0),
-        )?)
+        goes_sponsored(&self.conn(), community, post, sponsorship, now)
     }
 
     /// The communities with a sponsorship of `post` here, whether or not it
@@ -559,7 +649,7 @@ impl Db {
     // ---- others' ----
 
     /// Keeps the request `new`, if it may be: see the module's notes.
-    pub(crate) fn take_asked(&self, new: &Asked, per_hour: usize, most: usize) -> Result<Took> {
+    pub(crate) fn take_asked(&self, new: &Asked, bounds: Bounds) -> Result<Took> {
         let now = new.asked_ms;
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -580,9 +670,19 @@ impl Db {
             // another node of theirs. Its days go on.
             Some((_, false)) => {
                 tx.execute(
-                    "UPDATE community_asked SET node = ?4, profile = ?5, note = ?6, known = ?7
+                    "UPDATE community_asked SET node = ?4, profile = ?5, note = ?6, known = ?7,
+                         until_ms = MIN(until_ms, ?8)
                      WHERE community = ?1 AND author = ?2 AND post = ?3",
-                    params![community, author, post, node, profile, new.note, new.known],
+                    params![
+                        community,
+                        author,
+                        post,
+                        node,
+                        profile,
+                        new.note,
+                        new.known,
+                        new.until_ms
+                    ],
                 )?;
                 tx.commit()?;
                 return Ok(Took::Kept);
@@ -590,12 +690,13 @@ impl Db {
             None if about.iter().any(|(_, no)| !no) => return Ok(Took::OneOpen),
             None => {}
         }
-        let this_hour: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM community_asked WHERE asked_ms > ?1",
-            params![now - HOUR_MS],
-            |r| r.get(0),
+        let (this_hour, of_one): (i64, i64) = tx.query_row(
+            "SELECT COUNT(*) FILTER (WHERE known = ?1), COUNT(*) FILTER (WHERE author = ?2)
+             FROM community_asked_hour",
+            params![new.known, author],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if this_hour as usize >= per_hour {
+        if this_hour as usize >= bounds.an_hour || of_one as usize >= bounds.of_one_an_hour {
             return Ok(Took::Full);
         }
         let open: i64 = tx.query_row(
@@ -603,7 +704,7 @@ impl Db {
             [],
             |r| r.get(0),
         )?;
-        if open as usize >= most {
+        if open as usize >= bounds.open {
             let (c, a, p, known): (String, String, String, bool) = tx.query_row(
                 "SELECT community, author, post, known FROM community_asked
                  WHERE no_ms IS NULL ORDER BY known, asked_ms, community, author LIMIT 1",
@@ -620,8 +721,8 @@ impl Db {
         }
         tx.execute(
             "INSERT INTO community_asked
-                 (community, author, post, node, signed, profile, note, known, asked_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (community, author, post, node, signed, profile, note, known, asked_ms, until_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 community,
                 author,
@@ -631,22 +732,28 @@ impl Db {
                 profile,
                 new.note,
                 new.known,
-                now
+                now,
+                new.until_ms
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO community_asked_hour (at_ms, author, known) VALUES (?1, ?2, ?3)",
+            params![now, author, new.known],
         )?;
         tx.commit()?;
         Ok(Took::Kept)
     }
 
-    /// The requests that wait for the owner, the newest first.
+    /// The requests that wait for the owner: those of people they know
+    /// first, and the newest first.
     pub(crate) fn asked_open(&self, now: i64) -> Result<Vec<Asked>> {
         rows(
             &self.conn(),
             &format!(
-                "SELECT {ASKED} FROM community_asked WHERE no_ms IS NULL AND asked_ms > ?1
-                 ORDER BY asked_ms DESC, author"
+                "SELECT {ASKED} FROM community_asked WHERE no_ms IS NULL AND until_ms > ?1
+                 ORDER BY known DESC, asked_ms DESC, author"
             ),
-            params![now - OPEN_FOR_MS],
+            params![now],
             asked,
         )
     }
@@ -701,16 +808,33 @@ impl Db {
         )
     }
 
-    /// When the no to `a` is told next, or never again.
-    pub(crate) fn no_told_next(&self, a: &Asked, next_try_ms: Option<i64>) -> Result<()> {
-        self.conn().execute(
+    /// A try begins to tell the no to `a`, if nobody has begun this one. The
+    /// next comes at `next_try_ms`, or there's none. Whether it begins.
+    pub(crate) fn no_try_begins(&self, a: &Asked, next_try_ms: Option<i64>) -> Result<bool> {
+        let counted = self.conn().execute(
             "UPDATE community_asked SET tries = tries + 1, next_try_ms = ?4
-             WHERE community = ?1 AND author = ?2 AND post = ?3 AND no_ms IS NOT NULL",
+             WHERE community = ?1 AND author = ?2 AND post = ?3 AND no_ms IS NOT NULL
+               AND next_try_ms IS ?5 AND next_try_ms IS NOT NULL",
             params![
                 a.community.to_string(),
                 a.author.to_string(),
                 a.post.to_string(),
-                next_try_ms
+                next_try_ms,
+                a.next_try_ms
+            ],
+        )?;
+        Ok(counted > 0)
+    }
+
+    /// Their node has the no to `a`.
+    pub(crate) fn no_told(&self, a: &Asked) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_asked SET next_try_ms = NULL
+             WHERE community = ?1 AND author = ?2 AND post = ?3 AND no_ms IS NOT NULL",
+            params![
+                a.community.to_string(),
+                a.author.to_string(),
+                a.post.to_string()
             ],
         )?;
         Ok(())
@@ -774,6 +898,32 @@ impl Db {
         ))
     }
 
+    /// Whether `who` sponsored `post` in `community` and that stands at
+    /// `now`: signed in the last 14 days, and not withdrawn.
+    pub(crate) fn sponsored_by(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        who: &PublicKey,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.conn().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM community_sponsored k
+                                JOIN community_records s ON s.id = k.sponsorship
+                                WHERE k.post = ?1 AND k.community = ?2 AND s.actor = ?3
+                                  AND s.published_ms >= ?4 AND NOT {WITHDRAWN})"
+            ),
+            params![
+                post.to_string(),
+                community.to_string(),
+                who.to_string(),
+                now - PLACE_WITHIN_MS
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
     /// When the issuing limits let the owner sponsor in `community` again, if
     /// they don't at `now`.
     pub(crate) fn sponsors_again_at(
@@ -799,16 +949,12 @@ impl Db {
     ) -> Result<Vec<GivenSponsorship>> {
         let conn = self.conn();
         let given: Vec<(String, String, bool)> = conn
-            .prepare(
-                "SELECT s.id, s.signed,
-                        EXISTS (SELECT 1 FROM community_deps d
-                                JOIN community_records r ON r.id = d.record
-                                WHERE d.needs = s.id AND r.kind = 'sponsorship_withdrawal'
-                                  AND r.actor = s.actor)
+            .prepare(&format!(
+                "SELECT s.id, s.signed, {WITHDRAWN}
                  FROM community_records s
                  WHERE s.community = ?1 AND s.actor = ?2 AND s.kind = 'sponsorship'
-                 ORDER BY s.published_ms DESC, s.id",
-            )?
+                 ORDER BY s.published_ms DESC, s.id"
+            ))?
             .query_map(params![community.to_string(), owner.to_string()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
@@ -867,11 +1013,15 @@ fn placed_with(conn: &Connection, s: &SponsorshipFacts) -> Result<bool> {
 }
 
 /// Requests of others past their days go, whether or not they were
-/// answered.
+/// answered, and so does when they came, after an hour.
 fn forget_old_asked(conn: &Connection, now: i64) -> Result<()> {
     conn.execute(
-        "DELETE FROM community_asked WHERE asked_ms <= ?1",
-        params![now - OPEN_FOR_MS],
+        "DELETE FROM community_asked WHERE until_ms <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM community_asked_hour WHERE at_ms <= ?1",
+        params![now - HOUR_MS],
     )?;
     Ok(())
 }
@@ -889,7 +1039,7 @@ impl Asked {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use osp_proto::{Payload, Person};
+    use osp_proto::{Payload, Person, rpc::BlockTarget};
 
     use super::*;
     use crate::db::{
@@ -913,6 +1063,7 @@ mod tests {
             state: AskState::Open,
             heard: false,
             tries: 0,
+            next_try_ms: Some(now + HOUR),
         }
     }
 
@@ -931,9 +1082,9 @@ mod tests {
         let ends = [AskState::No, AskState::Out, AskState::Cant, AskState::Back];
         for (n, end) in ends.into_iter().enumerate() {
             let a = mine(c, p, n as u8 + 10, now + n as i64);
-            db.open_ask(&a, now + HOUR).unwrap();
+            db.open_ask(&a).unwrap();
             assert!(waits(&db, &c, &p));
-            assert!(db.open_ask(&mine(c, p, 20, now), now).is_err());
+            assert!(db.open_ask(&mine(c, p, 20, now)).is_err());
             assert!(db.end_ask(&c, &p, end, now).unwrap().is_some());
             assert!(!waits(&db, &c, &p), "{end:?}");
             assert!(db.open_ask_of(&c, &p).unwrap().is_none());
@@ -944,14 +1095,16 @@ mod tests {
 
         // A try begins, and she takes it back before its answer comes.
         let a = mine(c, p, 10, now);
-        db.open_ask(&a, now).unwrap();
+        db.open_ask(&a).unwrap();
         let begun = db.ask_try_begins(&a, now + HOUR).unwrap().unwrap();
         assert_eq!((begun.tries, begun.state), (1, AskState::Open));
+        assert_eq!(db.open_ask_of(&c, &p).unwrap().as_ref(), Some(&begun));
         db.end_ask(&c, &p, AskState::Back, now + 1).unwrap();
         db.ask_heard(&begun, &begun.node).unwrap();
         let due = db.asks_due(now + 1).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].state, due[0].heard), (AskState::Back, true));
+        assert_eq!(db.ends_untold(&c, &a.sponsor).unwrap(), due);
         db.forget_ask(&due[0]).unwrap();
         assert!(db.asks_due(i64::MAX).unwrap().is_empty());
         // The ones before are what the post's line can still say.
@@ -959,6 +1112,52 @@ mod tests {
         assert_eq!(last[&c].state, AskState::Cant);
         db.forget_old_asks(now + 2 * OPEN_FOR_MS + 10).unwrap();
         assert!(db.last_asks(&p).unwrap().is_empty());
+    }
+
+    /// Whatever removes the placement that waits ends its request, as
+    /// leaving the community does: none stays open that leads to nothing.
+    /// It's told to a node that may have it.
+    #[test]
+    fn a_placement_that_no_longer_waits_takes_its_request_with_it() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, now) = (t.w.c, at(1));
+        let [never_sent, sent] = [4, 5].map(|n| ObjectId::from_bytes([n; 32]));
+        db.open_ask(&mine(c, never_sent, 10, now)).unwrap();
+        let second = mine(c, sent, 10, now);
+        db.open_ask(&second).unwrap();
+        db.ask_try_begins(&second, now + HOUR).unwrap().unwrap();
+        assert!(db.end_subscription(&c).unwrap().is_some());
+        assert!(db.open_asks().unwrap().is_empty());
+        let due = db.asks_due(now).unwrap();
+        let what: Vec<_> = due.iter().map(|a| (a.post, a.state, a.tries)).collect();
+        assert_eq!(what, [(sent, AskState::Back, 0)]);
+    }
+
+    /// Two that look at what's due at the same moment: one tells it. And an
+    /// answer to the first of two requests to the same person says nothing
+    /// of the second, whose note they haven't read.
+    #[test]
+    fn a_try_is_begun_once_and_its_answer_is_for_that_request() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, p, now) = (t.w.c, ObjectId::from_bytes([4; 32]), at(1));
+        let first = mine(c, p, 10, now);
+        db.open_ask(&first).unwrap();
+        let begun = db.ask_try_begins(&first, now + HOUR + 1).unwrap().unwrap();
+        assert_eq!(db.ask_try_begins(&first, now + HOUR + 1).unwrap(), None);
+        db.end_ask(&c, &p, AskState::Back, now + 1).unwrap();
+        // Another try of what has ended meanwhile.
+        assert_eq!(db.ask_try_begins(&begun, now + HOUR).unwrap(), None);
+
+        let second = Ask {
+            note: "With its title right now".into(),
+            ..mine(c, p, 10, now + 2)
+        };
+        db.open_ask(&second).unwrap();
+        db.ask_heard(&begun, &begun.node).unwrap();
+        db.forget_ask(&begun).unwrap();
+        assert_eq!(db.open_ask_of(&c, &p).unwrap(), Some(second));
     }
 
     /// A sponsorship places a post by itself while a request is open, or if
@@ -980,7 +1179,7 @@ mod tests {
         db.forget_placing(&c, &hers.id()).unwrap();
         assert!(!goes(now + 1));
 
-        db.open_ask(&mine(c, hers.id(), 9, now - DAY), now).unwrap();
+        db.open_ask(&mine(c, hers.id(), 9, now - DAY)).unwrap();
         assert!(goes(now));
         let last = now - DAY + OPEN_FOR_MS - 1;
         assert!(goes(last) && !goes(last + 1), "to the 14 days exactly");
@@ -1024,33 +1223,39 @@ mod tests {
             note: String::new(),
             known,
             asked_ms: now,
+            until_ms: now + OPEN_FOR_MS,
             tries: 0,
+            next_try_ms: None,
         }
     }
 
-    /// What others ask: one open of each person in a community, so many an
-    /// hour, and so many in all. Where there's no more room, people the owner
-    /// doesn't know make way, and nobody they know makes way for those. A no
-    /// is kept, without the post's words.
+    /// What others ask: one open of each person in a community, and so many
+    /// in all. Where there's no more room, people the owner doesn't know make
+    /// way, and nobody they know makes way for those. A no is kept, without
+    /// the post's words.
     #[test]
     fn requests_are_bounded_and_people_known_come_first() {
         let t = talk();
         let (_dir, db) = listening(&t);
         let (c, other) = (t.w.c, CommunityId::from_bytes([8; 32]));
-        let take = |a: &Asked| db.take_asked(a, 4, 3).unwrap();
+        let bounds = Bounds { open: 3, ..BOUNDS };
+        let take = |a: &Asked| db.take_asked(a, bounds).unwrap();
         let now = at(1);
         let first = theirs(c, 30, "Tomatoes", false, now);
         assert_eq!(take(&first), Took::Kept);
-        // The same again, with another note: it's the same one.
+        // The same again, with another note: it's the same one, for no
+        // longer than it was to be.
         let again = Asked {
             note: "Please".into(),
             asked_ms: now + HOUR,
+            until_ms: now + HOUR + OPEN_FOR_MS,
             ..first.clone()
         };
         assert_eq!(take(&again), Took::Kept);
         let held = db.asked_open(now + HOUR).unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!((held[0].note.as_str(), held[0].asked_ms), ("Please", now));
+        assert_eq!(held[0].until_ms, now + OPEN_FOR_MS);
         assert_eq!(take(&theirs(c, 30, "Beans", false, now)), Took::OneOpen);
         assert_eq!(take(&theirs(other, 30, "Beans", false, now)), Took::Kept);
 
@@ -1061,14 +1266,17 @@ mod tests {
         assert_eq!(take(&first), Took::SaidNo);
         let no = db.noes_due(now).unwrap().pop().unwrap();
         assert!(no.signed.is_none() && no.note.is_empty());
-        db.no_told_next(&no, None).unwrap();
+        // Told once, by one of two that looked at the same moment.
+        assert!(db.no_try_begins(&no, Some(now + HOUR)).unwrap());
+        assert!(!db.no_try_begins(&no, Some(now + HOUR)).unwrap());
+        let again = db.noes_due(now + HOUR).unwrap().pop().unwrap();
+        assert_eq!((again.tries, again.next_try_ms), (1, Some(now + HOUR)));
+        db.no_told(&no).unwrap();
         assert!(db.noes_due(i64::MAX).unwrap().is_empty());
         assert_eq!(take(&first), Took::SaidNo);
 
-        // Four an hour, whoever they're from.
         assert_eq!(take(&theirs(c, 31, "Peas", true, now)), Took::Kept);
         assert_eq!(take(&theirs(c, 32, "Kale", true, now)), Took::Kept);
-        assert_eq!(take(&theirs(c, 33, "Leek", true, now)), Took::Full);
         // Three in all: the one somebody unknown made goes.
         let later = now + 2 * HOUR;
         assert_eq!(take(&theirs(c, 33, "Leek", true, later)), Took::Kept);
@@ -1095,7 +1303,14 @@ mod tests {
         assert!(who(later).contains(&key(35).public()));
         db.forget_asked(&c, &last.post, Some(&last.node)).unwrap();
         assert!(!who(later).contains(&key(35).public()));
-        // 14 days each.
+        // 14 days each, or what's left of them as it comes.
+        let short = Asked {
+            until_ms: later + HOUR,
+            ..theirs(c, 36, "Dill", true, later)
+        };
+        assert_eq!(take(&short), Took::Kept);
+        let there = |now: i64| who(now).contains(&short.author);
+        assert!(there(later + HOUR - 1) && !there(later + HOUR));
         assert!(who(later + OPEN_FOR_MS).is_empty());
         db.forget_old_asks(later + OPEN_FOR_MS).unwrap();
         let left: i64 = db
@@ -1103,6 +1318,84 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM community_asked", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    /// New ones an hour: a crowd of made-up people keeps out each other, and
+    /// nobody the owner knows. One person can't use up the hour either, by
+    /// taking back what they ask and asking anew.
+    #[test]
+    fn a_crowd_keeps_out_no_member_and_one_person_keeps_out_nobody() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, now) = (t.w.c, at(1));
+        let take = |a: &Asked| db.take_asked(a, BOUNDS).unwrap();
+        for n in 0..10 {
+            assert_eq!(take(&theirs(c, 30 + n, "Hello", false, now)), Took::Kept);
+        }
+        assert_eq!(take(&theirs(c, 40, "Hello", false, now)), Took::Full);
+        for n in 0..3 {
+            let hers = theirs(c, 50, &format!("Try {n}"), true, now);
+            assert_eq!(take(&hers), Took::Kept);
+            db.forget_asked(&c, &hers.post, Some(&hers.node)).unwrap();
+        }
+        let more = theirs(c, 50, "Try 3", true, now);
+        assert_eq!(take(&more), Took::Full);
+        // Members still can, seven more.
+        for n in 0..7 {
+            assert_eq!(take(&theirs(c, 60 + n, "Beans", true, now)), Took::Kept);
+        }
+        assert_eq!(take(&theirs(c, 70, "Beans", true, now)), Took::Full);
+        // And anybody again after the hour.
+        let later = now + HOUR;
+        for a in [
+            theirs(c, 40, "Hello", false, later),
+            theirs(c, 50, "Try 3", true, later),
+            theirs(c, 70, "Beans", true, later),
+        ] {
+            assert_eq!(take(&a), Took::Kept);
+        }
+        let kept: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM community_asked_hour", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, 3, "only the last hour's");
+    }
+
+    /// Of several sponsorships of a post, the one that the owner knew of when
+    /// they said that it should be placed is used, also when a newer one came
+    /// since. One by somebody they blocked isn't used at all.
+    #[test]
+    fn the_sponsorship_the_owner_agreed_to_is_the_one_used() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, now) = (t.w.c, at(3));
+        let kim = t.w.kim.public();
+        let hers = post(&t.w.kim, "Tomatoes", at(2));
+        let used = |t: i64| {
+            let placing = db.check_place(&c, &kim, &hers.id(), t);
+            placing.map(|p| match p.authority {
+                Authority::Sponsorship { sponsorship, .. } => sponsorship,
+                other => panic!("{other:?}"),
+            })
+        };
+        let bobs = sponsor(&t.w.bob, c, &hers, now);
+        take(&db, &bobs, now).unwrap();
+        db.ask_placing(&c, &hers.id(), now + 1).unwrap();
+        let alices = sponsor(&t.w.alice, c, &hers, now + 2);
+        take(&db, &alices, now + 2).unwrap();
+        assert_eq!(used(now + 3).unwrap(), bobs.id(), "and not the newest");
+        db.forget_placing(&c, &hers.id()).unwrap();
+        assert_eq!(used(now + 3).unwrap(), alices.id());
+        let block = |who: &SecretKey| {
+            let actor = who.public();
+            db.block(&BlockTarget::Account { actor }, &kim).unwrap();
+        };
+        block(&t.w.alice);
+        assert_eq!(used(now + 3).unwrap(), bobs.id());
+        block(&t.w.bob);
+        assert!(used(now + 3).is_err());
     }
 
     /// Who can sponsor, and what became of the sponsorships Bob gave.
@@ -1146,6 +1439,14 @@ mod tests {
         let mut want = vec![GivenState::Open; 9];
         want.push(GivenState::Placed);
         assert_eq!(states(now + HOUR), want);
+        // By one post: for 14 days, and until it's withdrawn.
+        let stands = |n: usize, by: &SecretKey, t: i64| {
+            let post = given[n].id();
+            db.sponsored_by(&c, &post, &by.public(), t).unwrap()
+        };
+        assert!(stands(0, &t.w.bob, now) && !stands(0, &t.w.alice, now));
+        let last = now + 1 + PLACE_WITHIN_MS;
+        assert!(stands(1, &t.w.bob, last) && !stands(1, &t.w.bob, last + 1));
         // Ten in 14 days: again when the first of them is past.
         let again = db.sponsors_again_at(&c, &bob, now + HOUR).unwrap().unwrap();
         assert_eq!(again, now + PLACE_WITHIN_MS + 1);

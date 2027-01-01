@@ -2677,7 +2677,8 @@ impl OspApp {
         .await
     }
 
-    /// What others ask her to sponsor, the newest first.
+    /// What others ask her to sponsor: people she knows first, and the newest
+    /// first.
     pub async fn sponsor_requests(&self) -> Result<Vec<SponsorRequest>> {
         let ClientResponse::SponsorRequests { requests } =
             self.client.request(&ClientRequest::SponsorRequests).await?
@@ -2691,6 +2692,8 @@ impl OspApp {
                 community: r.community.to_string(),
                 author_identity: r.author.identity.to_string(),
                 author: named(&r.author),
+                followed: r.followed,
+                member: r.member,
                 post: r.post.to_string(),
                 text: r.content,
                 files: r.files,
@@ -4218,7 +4221,8 @@ pub struct PostInCommunity {
     pub id: String,
     pub name: String,
     pub state: PostInState,
-    /// Why it isn't there yet, while it waits.
+    /// Why it isn't there yet, while it waits; of one that was there before,
+    /// `Sponsor` if it takes somebody to put it there again.
     pub why: Option<PostWaitsFor>,
     /// Until when one too few members' nodes saw in time is shown.
     pub until_ms: Option<i64>,
@@ -4226,8 +4230,8 @@ pub struct PostInCommunity {
     pub paused: bool,
     /// Whom she asked last to sponsor it there.
     pub ask: Option<SponsorAsk>,
-    /// Who sponsored it there, by name, if it's for her to say whether it's
-    /// posted.
+    /// Who sponsored it there, by name, if it never was there and it's for
+    /// her to say whether it's posted.
     pub sponsored_by: Option<String>,
 }
 
@@ -4296,7 +4300,12 @@ pub struct SponsorRequest {
     pub community: String,
     pub community_name: String,
     pub author_identity: String,
+    /// What they call themselves.
     pub author: String,
+    /// She follows them.
+    pub followed: bool,
+    /// They're a member there.
+    pub member: bool,
     pub post: String,
     pub text: String,
     /// Photos and videos it has.
@@ -4322,7 +4331,7 @@ pub enum SponsorCame {
     Limit,
     /// She can't sponsor there now.
     Cant,
-    /// It was taken back, or ran out.
+    /// It was answered or taken back already, or ran out.
     Gone,
     Unknown,
 }

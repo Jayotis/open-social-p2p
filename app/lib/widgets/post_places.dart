@@ -27,35 +27,29 @@ class _PostPlacesState extends State<PostPlaces> {
 
   HomeNode get _node => widget.node;
 
-  /// Does what the line offers, and shows how it stands then.
-  Future<void> _act(PostInCommunity p) async {
+  /// Does one of the things the line offers, and shows how it stands then.
+  Future<void> _act(PostInCommunity p, PlaceAct act) async {
+    // This post's, whatever this place in the list shows by then.
     final (app, post) = (_node.app, widget.post.id);
-    final there =
-        p.state == PostInState.unconfirmed || p.state == PostInState.confirmed;
-    if (there && !await _sure(p)) return;
+    if (act == PlaceAct.askSponsor) return _ask(p);
+    if (act == PlaceAct.takeOut && !await _sure(p)) return;
     if (!mounted) return;
-    if (p.sponsoredBy == null && p.state == PostInState.notThere) {
-      return _askAnother(p);
-    }
     final messenger = ScaffoldMessenger.of(context);
     void say(String words) =>
         messenger.showSnackBar(SnackBar(content: Text(words)));
     setState(() => _busy = true);
+    Object? refused;
     try {
-      Object? refused;
       try {
-        await switch (p.state) {
-          _ when p.sponsoredBy != null => _postSponsored(p),
-          PostInState.waiting when _asking(p) => app.communityAskSponsorBack(
+        await switch (act) {
+          PlaceAct.post => _post(p, post),
+          PlaceAct.takeRequestBack => app.communityAskSponsorBack(
             id: p.id,
             post: post,
           ),
-          PostInState.waiting => app.communityDontPlace(id: p.id, post: post),
-          PostInState.unconfirmed ||
-          PostInState.confirmed => app.communityTakeOut(id: p.id, post: post),
-          PostInState.tooFew ||
-          PostInState.takenOut => app.communityPlace(id: p.id, post: post),
-          PostInState.notThere || PostInState.unknown => Future<void>.value(),
+          PlaceAct.dontPost => app.communityDontPlace(id: p.id, post: post),
+          PlaceAct.takeOut => app.communityTakeOut(id: p.id, post: post),
+          PlaceAct.askSponsor => Future<void>.value(),
         };
       } catch (e) {
         refused = e;
@@ -81,36 +75,40 @@ class _PostPlacesState extends State<PostPlaces> {
         say(describeError(refused));
       }
     } catch (e) {
-      say("Couldn't reach your node: ${describeError(e)}");
+      say(describeError(refused ?? e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  /// She asked somebody to sponsor it, and that's open.
-  static bool _asking(PostInCommunity p) =>
-      p.ask?.state == SponsorAskState.asked ||
-      p.ask?.state == SponsorAskState.onItsWay;
-
-  /// Somebody sponsored it, and she says that it goes there.
-  Future<void> _postSponsored(PostInCommunity p) async {
-    if (!await toldWhatGoesTo(context, _node, p.id, widget.post.id)) return;
-    await _node.app.communityPlace(id: p.id, post: widget.post.id);
+  /// She says that it goes there. With a sponsorship she didn't ask for it
+  /// may be the first thing of hers there: she reads what goes along.
+  Future<void> _post(PostInCommunity p, String post) async {
+    if (p.sponsoredBy != null &&
+        !await toldWhatGoesTo(context, _node, p.id, post)) {
+      return;
+    }
+    await _node.app.communityPlace(id: p.id, post: post);
   }
 
-  /// The one she asked didn't take it on: she can ask somebody else.
-  Future<void> _askAnother(PostInCommunity p) async {
+  /// To the people who can sponsor it there.
+  Future<void> _ask(PostInCommunity p) async {
     final messenger = ScaffoldMessenger.of(context);
+    final post = widget.post;
     final ask = await askSponsor(
       context,
       _node,
       community: p.id,
       name: p.name,
-      post: widget.post,
+      post: post,
     );
-    if (ask == null) return;
-    messenger.showSnackBar(SnackBar(content: Text(askedNowWords(ask, p.name))));
-    await _follow();
+    if (ask != null) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(askedNowWords(ask, p.name))),
+      );
+    }
+    // She may have gone back while it was on its way.
+    await _read(post.id);
   }
 
   Future<bool> _sure(PostInCommunity p) async =>
@@ -136,8 +134,12 @@ class _PostPlacesState extends State<PostPlaces> {
   /// A post on its way gets there by itself: its line follows.
   Future<void> _follow() async {
     if (_busy || _node.reachability != Reachability.online) return;
+    await _read(widget.post.id);
+  }
+
+  Future<void> _read(String post) async {
     try {
-      await _node.readPlaces(widget.post.id);
+      await _node.readPlaces(post);
     } catch (e) {
       debugPrint("Couldn't ask where a post stands: $e");
     }
@@ -191,13 +193,15 @@ class _PostPlacesState extends State<PostPlaces> {
             ),
           ),
         ),
-        if (placeActionWords(p) case final action?)
-          PopupMenuButton<void>(
+        if (placeActs(p) case final acts when acts.isNotEmpty)
+          PopupMenuButton<PlaceAct>(
             tooltip: 'Your post in ${p.name}',
             enabled: online && !_busy,
             icon: const Icon(Icons.more_vert, size: 20),
+            onSelected: (act) => _act(p, act),
             itemBuilder: (_) => [
-              PopupMenuItem(onTap: () => _act(p), child: Text(action)),
+              for (final MapEntry(key: act, value: words) in acts.entries)
+                PopupMenuItem(value: act, child: Text(words)),
             ],
           ),
       ],

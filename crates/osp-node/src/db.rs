@@ -9944,6 +9944,8 @@ pub(crate) mod tests {
                      DROP TABLE visited_lists;
                      DROP TABLE community_looked; DROP TABLE community_talk_read;
                      DROP TABLE community_said_no;
+                     DROP TABLE community_asks; DROP TABLE community_asked;
+                     DROP TABLE community_asked_hour; DROP TABLE community_sponsored;
                      ALTER TABLE uploads DROP COLUMN communities;
                      PRAGMA user_version = 24;",
                 )

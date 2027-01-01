@@ -556,8 +556,8 @@ impl Core {
                 tokio::spawn(async move {
                     let _ = core.send_waiting_replies(true).await;
                     let _ = core.send_waiting_likes(true).await;
-                    let _ = core.tell_asks(true).await;
                 });
+                self.tell_asks_soon(true);
                 ClientResponse::Synced { new_objects: 0 }
             }
             // A phone doesn't wait for prefetching: it can read media as soon as it's needed.
@@ -570,10 +570,9 @@ impl Core {
                 if let Err(e) = self.send_waiting_likes(true).await {
                     warn!("sending waiting likes failed: {e:#}");
                 }
-                // And what's asked of people who can sponsor a post.
-                if let Err(e) = self.tell_asks(true).await {
-                    warn!("telling of requests for a sponsor failed: {e:#}");
-                }
+                // And what's asked of people who can sponsor a post (ADR
+                // 0048). Nobody waits for it: a stranger's node may be slow.
+                self.tell_asks_soon(true);
                 ClientResponse::Synced {
                     new_objects: self.sync_all(local).await?,
                 }
@@ -1024,6 +1023,9 @@ impl Core {
             ensure!(*actor != me, "you can't block yourself");
         }
         let dropped = self.db.block(target, &me)?;
+        if let BlockTarget::Account { actor } = target {
+            self.ask_back_from(actor)?;
+        }
         self.store.let_go(&dropped.files).await;
         info!(
             ?target,

@@ -7453,20 +7453,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SponsorRequest dco_decode_sponsor_request(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return SponsorRequest(
       community: dco_decode_String(arr[0]),
       communityName: dco_decode_String(arr[1]),
       authorIdentity: dco_decode_String(arr[2]),
       author: dco_decode_String(arr[3]),
-      post: dco_decode_String(arr[4]),
-      text: dco_decode_String(arr[5]),
-      files: dco_decode_u_32(arr[6]),
-      code: dco_decode_String(arr[7]),
-      note: dco_decode_String(arr[8]),
-      askedMs: dco_decode_i_64(arr[9]),
-      againMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      followed: dco_decode_bool(arr[4]),
+      member: dco_decode_bool(arr[5]),
+      post: dco_decode_String(arr[6]),
+      text: dco_decode_String(arr[7]),
+      files: dco_decode_u_32(arr[8]),
+      code: dco_decode_String(arr[9]),
+      note: dco_decode_String(arr[10]),
+      askedMs: dco_decode_i_64(arr[11]),
+      againMs: dco_decode_opt_box_autoadd_i_64(arr[12]),
     );
   }
 
@@ -10470,6 +10472,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_communityName = sse_decode_String(deserializer);
     var var_authorIdentity = sse_decode_String(deserializer);
     var var_author = sse_decode_String(deserializer);
+    var var_followed = sse_decode_bool(deserializer);
+    var var_member = sse_decode_bool(deserializer);
     var var_post = sse_decode_String(deserializer);
     var var_text = sse_decode_String(deserializer);
     var var_files = sse_decode_u_32(deserializer);
@@ -10482,6 +10486,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       communityName: var_communityName,
       authorIdentity: var_authorIdentity,
       author: var_author,
+      followed: var_followed,
+      member: var_member,
       post: var_post,
       text: var_text,
       files: var_files,
@@ -13085,6 +13091,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.communityName, serializer);
     sse_encode_String(self.authorIdentity, serializer);
     sse_encode_String(self.author, serializer);
+    sse_encode_bool(self.followed, serializer);
+    sse_encode_bool(self.member, serializer);
     sse_encode_String(self.post, serializer);
     sse_encode_String(self.text, serializer);
     sse_encode_u_32(self.files, serializer);
@@ -14193,7 +14201,8 @@ class OspAppImpl extends RustOpaque implements OspApp {
     post: post,
   );
 
-  /// What others ask her to sponsor, the newest first.
+  /// What others ask her to sponsor: people she knows first, and the newest
+  /// first.
   Future<List<SponsorRequest>> sponsorRequests() =>
       RustLib.instance.api.crateApiOspOspAppSponsorRequests(that: this);
 

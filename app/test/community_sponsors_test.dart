@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:osp_app/communities.dart';
 import 'package:osp_app/community_words.dart';
 import 'package:osp_app/format.dart';
 import 'package:osp_app/node.dart';
@@ -40,6 +42,17 @@ class SponsorsNode extends FakeApp {
     if (refuses case final e?) throw e;
   }
 
+  /// Her node does what she asks, and its answer gets lost.
+  bool losesAnswers = false;
+
+  /// Until it completes, it doesn't say what came of it.
+  Completer<void>? slow;
+
+  Future<void> _answers() async {
+    await slow?.future;
+    if (losesAnswers) throw Exception('no connection');
+  }
+
   @override
   Future<List<PossibleSponsor>> communitySponsors({required String id}) async =>
       possible;
@@ -52,10 +65,15 @@ class SponsorsNode extends FakeApp {
     required String note,
   }) async {
     _does('ask $sponsor about $post in $id: $note');
-    return ask(
+    final made = ask(
       comes,
       who: possible.firstWhere((p) => p.identity == sponsor).name,
     );
+    places = [
+      stands(PostInState.waiting, why: PostWaitsFor.sponsor, ask: made),
+    ];
+    await _answers();
+    return made;
   }
 
   @override
@@ -83,20 +101,23 @@ class SponsorsNode extends FakeApp {
   @override
   Future<List<CommunityDestination>> communityDestinations({
     String? post,
-  }) async => [
-    CommunityDestination(
-      id: 'gardeners',
-      name: 'Gardeners',
-      may: CommunityMayPost.needsSponsor,
-      profile: shown,
-    ),
-    CommunityDestination(
-      id: 'birds',
-      name: 'Birds',
-      may: CommunityMayPost.yes,
-      profile: shown,
-    ),
-  ];
+  }) async {
+    await slow?.future;
+    return [
+      CommunityDestination(
+        id: 'gardeners',
+        name: 'Gardeners',
+        may: CommunityMayPost.needsSponsor,
+        profile: shown,
+      ),
+      CommunityDestination(
+        id: 'birds',
+        name: 'Birds',
+        may: CommunityMayPost.yes,
+        profile: shown,
+      ),
+    ];
+  }
 
   @override
   Future<List<SponsorRequest>> sponsorRequests() async => requests;
@@ -108,6 +129,7 @@ class SponsorsNode extends FakeApp {
   }) async {
     _does('sponsor $post in $id');
     requests = [];
+    await _answers();
     return outcome;
   }
 
@@ -154,25 +176,32 @@ PostInCommunity stands(
   name: 'Gardeners',
   state: state,
   why: why,
-  paused: false,
+  paused: why == PostWaitsFor.paused,
   ask: ask,
   sponsoredBy: sponsoredBy,
 );
 
-SponsorRequest kimAsks({int files = 0, int? againMs, String note = ''}) =>
-    SponsorRequest(
-      community: 'gardeners',
-      communityName: 'Gardeners',
-      authorIdentity: 'id-Kim',
-      author: 'Kim',
-      post: 'tomatoes',
-      text: 'Tomatoes are in',
-      files: files,
-      code: 'osp:post/tomatoes?by=OSP1KIM',
-      note: note,
-      askedMs: start,
-      againMs: againMs,
-    );
+SponsorRequest kimAsks({
+  int files = 0,
+  int? againMs,
+  String note = '',
+  bool followed = false,
+  bool member = true,
+}) => SponsorRequest(
+  community: 'gardeners',
+  communityName: 'Gardeners',
+  authorIdentity: '8a88e3dd74c1',
+  author: 'Kim',
+  followed: followed,
+  member: member,
+  post: 'tomatoes',
+  text: 'Tomatoes are in',
+  files: files,
+  code: 'osp:post/tomatoes?by=OSP1KIM',
+  note: note,
+  askedMs: start,
+  againMs: againMs,
+);
 
 SponsorshipGiven sponsored(SponsorshipState state) => SponsorshipGiven(
   id: 's1',
@@ -280,13 +309,6 @@ void main() {
     expect(find.text(askingTellsWords('Bob')), findsOneWidget);
     expectPlainWords(tester);
     await tester.enterText(find.byType(TextField), 'Could you look? ');
-    app.places = [
-      stands(
-        PostInState.waiting,
-        why: PostWaitsFor.sponsor,
-        ask: ask(SponsorAskState.asked),
-      ),
-    ];
     await tester.tap(find.text('Ask Bob'));
     await tester.pumpAndSettle();
     expect(app.asked, [
@@ -370,8 +392,8 @@ void main() {
       SponsorAskState.no: "Bob didn't take it on in Gardeners.",
       SponsorAskState.cant: "Bob can't sponsor a post in Gardeners.",
       SponsorAskState.oneOpen:
-          'Bob has another request of yours in Gardeners, and takes one at a '
-          'time.',
+          'Bob had another request of yours in Gardeners then, and takes one '
+          'at a time.',
       SponsorAskState.outOfTime:
           'No answer from Bob in 14 days, about '
           'Gardeners.',
@@ -436,6 +458,117 @@ void main() {
     expect(app.asked, ['ask id-Alice about tomatoes in gardeners: ']);
   });
 
+  /// What her post's line in Gardeners offers.
+  Future<List<String>> offers(WidgetTester tester, PostInCommunity p) async {
+    app.places = [p];
+    await card(tester);
+    await tester.tap(find.byTooltip('Your post in Gardeners'));
+    await tester.pumpAndSettle();
+    final items = tester.widgetList<PopupMenuItem<PlaceAct>>(
+      find.byType(PopupMenuItem<PlaceAct>),
+    );
+    final said = [for (final i in items) (i.child! as Text).data!];
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+    return said;
+  }
+
+  testWidgets('one that waits for a sponsor can be asked for', (tester) async {
+    // She picked Gardeners before her node knew what she can do there.
+    final waits = stands(PostInState.waiting, why: PostWaitsFor.sponsor);
+    expect(await offers(tester, waits), [
+      'Ask for a sponsor',
+      "Don't post it there",
+    ]);
+    expect(find.text('It needs a sponsor in Gardeners.'), findsOneWidget);
+    await choose(tester, 'Ask for a sponsor');
+    expect(find.byType(AskSponsorScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // So does one that was there before, if it takes a sponsor by now.
+    for (final state in [PostInState.takenOut, PostInState.tooFew]) {
+      final needs = stands(state, why: PostWaitsFor.sponsor);
+      expect(await offers(tester, needs), ['Ask for a sponsor']);
+    }
+    final out = stands(PostInState.takenOut);
+    expect(await offers(tester, out), ['Put it back']);
+    final few = stands(PostInState.tooFew);
+    expect(await offers(tester, few), ['Post it there again']);
+  });
+
+  testWidgets('in a paused community, resuming it alone is not enough', (
+    tester,
+  ) async {
+    const paused =
+        'Gardeners is paused, and nothing is posted there until you resume it.';
+    final asked = ask(SponsorAskState.asked);
+    app.places = [
+      stands(PostInState.waiting, why: PostWaitsFor.paused, ask: asked),
+    ];
+    await card(tester);
+    expect(
+      find.text('${askWords(asked, 'Gardeners')} $paused'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a request shows under her post however the page is left', (
+    tester,
+  ) async {
+    Future<void> begin() async {
+      app
+        ..asked.clear()
+        ..places = [stands(PostInState.notThere, ask: ask(SponsorAskState.no))];
+      await card(tester);
+      await choose(tester, 'Ask somebody else');
+      await tester.tap(find.text('Alice'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Ask Alice'));
+      await tester.tap(find.text('Ask Alice'));
+      await tester.pump();
+    }
+
+    final words = askWords(
+      ask(SponsorAskState.asked, who: 'Alice'),
+      'Gardeners',
+    );
+    // Back while it's on its way.
+    app.slow = Completer();
+    await begin();
+    expect(find.text('Asking…'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text(words), findsOneWidget);
+    app.slow!.complete();
+    app.slow = null;
+    await tester.pumpAndSettle();
+    expect(find.text(words), findsOneWidget);
+
+    // The answer gets lost: her node has the request all the same.
+    app.losesAnswers = true;
+    await begin();
+    await tester.pumpAndSettle();
+    expect(find.byType(AskSponsorScreen), findsNothing);
+    expect(find.text(words), findsOneWidget);
+    expect(find.textContaining("Couldn't ask"), findsNothing);
+  });
+
+  testWidgets('nothing goes along that she has not read of', (tester) async {
+    app
+      ..shown = CommunityShowsProfile.notAsked
+      ..places = [stands(PostInState.notThere, sponsoredBy: 'Bob')]
+      ..slow = Completer();
+    await card(tester);
+    await choose(tester, 'Post it there');
+    // Her node hasn't answered yet, and the post leaves the screen.
+    await show(tester, const Scaffold(body: Text('elsewhere')));
+    app.slow!.complete();
+    await tester.pumpAndSettle();
+    expect(app.asked, isEmpty);
+    expect(find.text(profileGoesWords), findsNothing);
+  });
+
   testWidgets('one sponsored without her asking goes there once she says so', (
     tester,
   ) async {
@@ -491,7 +624,7 @@ void main() {
         find.text('Kim asks you to sponsor a post in Gardeners'),
         findsOneWidget,
       );
-      expect(find.text('“Could you have a look?”'), findsOneWidget);
+      expect(find.text('They write: “Could you have a look?”'), findsOneWidget);
       expect(find.text('Tomatoes are in'), findsOneWidget);
       expect(
         find.text('See the post, with 2 photos or videos'),
@@ -529,6 +662,133 @@ void main() {
         find.text('Nobody asks you to sponsor a post now.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('who asks is told by what her node knows', (tester) async {
+      for (final (request, words) in [
+        (
+          kimAsks(followed: true),
+          "8a88e3dd74. You follow them. They're a member of Gardeners.",
+        ),
+        (
+          kimAsks(),
+          "8a88e3dd74. They're a member of Gardeners. You don't follow them, "
+              'so only they say who they are.',
+        ),
+        (
+          kimAsks(member: false),
+          "8a88e3dd74. They aren't a member of Gardeners and you don't "
+              'follow them, so only they say who they are.',
+        ),
+      ]) {
+        app.requests = [request];
+        await show(tester, SponsorRequestsScreen(key: UniqueKey(), node: node));
+        expect(find.text(words), findsOneWidget);
+        expectPlainWords(tester);
+      }
+    });
+
+    testWidgets('while her node is away the buttons are off, and why', (
+      tester,
+    ) async {
+      app
+        ..requests = [kimAsks()]
+        ..given = [sponsored(SponsorshipState.open)];
+      for (final (screen, buttons) in [
+        (
+          SponsorRequestsScreen(node: node),
+          ['Sponsor it', 'Not this one', 'See the post'],
+        ),
+        (
+          SponsorshipsScreen(
+            node: node,
+            community: 'gardeners',
+            name: 'Gardeners',
+          ),
+          ['Withdraw'],
+        ),
+        (
+          AskSponsorScreen(
+            node: node,
+            community: 'gardeners',
+            name: 'Gardeners',
+            post: mine(),
+          ),
+          ['Ask'],
+        ),
+      ]) {
+        node.reachability = Reachability.online;
+        await show(tester, screen);
+        expect(find.text(sponsorLaterWords), findsNothing);
+        node.reachability = Reachability.offline;
+        // As the app tells its screens.
+        node.notifyListeners();
+        await tester.pump();
+        expect(find.text(sponsorLaterWords), findsOneWidget);
+        for (final text in buttons) {
+          final button = find.ancestor(
+            of: find.text(text),
+            matching: find.bySubtype<ButtonStyleButton>(),
+          );
+          expect(tester.widget<ButtonStyleButton>(button).enabled, false);
+        }
+      }
+    });
+
+    testWidgets('a yes whose answer got lost is not asked for again', (
+      tester,
+    ) async {
+      Future<void> yes() async {
+        await show(tester, SponsorRequestsScreen(key: UniqueKey(), node: node));
+        await tester.tap(find.text('Sponsor it'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Sponsor it'),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      app
+        ..requests = [kimAsks()]
+        ..losesAnswers = true;
+      await yes();
+      expect(find.text(answerArrivedWords), findsOneWidget);
+      // What's said next waits for that to go.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      // Refused, it's still there to be answered.
+      app
+        ..requests = [kimAsks()]
+        ..losesAnswers = false
+        ..refuses = Exception('the disk is full');
+      await yes();
+      expect(find.textContaining("It isn't sponsored: "), findsOneWidget);
+      expect(find.text('Sponsor it'), findsOneWidget);
+    });
+
+    testWidgets('nobody asks, as far as she can know', (tester) async {
+      for (final (state, words) in [
+        (SubscriptionState.active, 'Nobody asks you to sponsor a post now.'),
+        (
+          SubscriptionState.paused,
+          'Nobody asks you to sponsor a post now. What comes in a community '
+              'you paused shows once you resume it.',
+        ),
+      ]) {
+        node.communities.subscriptions = [
+          CommunitySubscription(
+            id: 'gardeners',
+            name: 'Gardeners',
+            state: state,
+            sinceMs: start,
+          ),
+        ];
+        await show(tester, SponsorRequestsScreen(key: UniqueKey(), node: node));
+        expect(find.text(words), findsOneWidget);
+      }
     });
 
     testWidgets('she says no, and is told what that tells', (tester) async {

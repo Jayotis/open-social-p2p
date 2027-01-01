@@ -100,7 +100,9 @@ pub enum SocialRequest {
     /// 0048, 5.5): between the two nodes, and in no record of the community.
     /// `post` is the signed post, which is public already; `profile` its
     /// author's signed profile, which must list the sending node; `note` at
-    /// most [`MAX_SPONSOR_NOTE_CHARS`] characters. Answered with
+    /// most [`MAX_SPONSOR_NOTE_CHARS`] characters. `open_ms`: how much longer
+    /// the request is open, in milliseconds, so that both sides end it
+    /// together, whatever their clocks say. Answered with
     /// [`SocialResponse::SponsorAsked`], for the same post again as the
     /// first time.
     AskSponsor {
@@ -108,6 +110,7 @@ pub enum SocialRequest {
         post: SignedObject,
         profile: SignedObject,
         note: String,
+        open_ms: u64,
     },
     /// "My owner takes that back": what this node asked with `AskSponsor`.
     /// `Ok`, whether or not it was still open.
@@ -284,8 +287,9 @@ pub enum ReplyState {
     Deleted,
 }
 
-/// What a node says to being asked for a sponsorship. Somebody its owner has
-/// blocked gets the answer anyone would.
+/// What a node says to being asked for a sponsorship. It goes by the
+/// community's records alone: whether its owner can sponsor there. That they
+/// paused the community, or blocked whoever asks, changes no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SponsorAnswer {

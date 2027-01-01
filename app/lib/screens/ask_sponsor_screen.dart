@@ -89,20 +89,38 @@ class _AskSponsorScreenState extends State<AskSponsorScreen> {
       _asking = true;
       _refused = null;
     });
+    SponsorAsk? ask;
+    Object? refused;
     try {
-      final ask = await widget.node.app.communityAskSponsor(
+      ask = await widget.node.app.communityAskSponsor(
         id: widget.community,
         post: widget.post.id,
         sponsor: whom.identity,
         note: _note.text.trim(),
       );
-      if (mounted) navigator.pop(ask);
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _asking = false;
-        _refused = "Couldn't ask ${whom.name}: ${describeError(e)}";
-      });
+      refused = e;
+    }
+    // If she went back meanwhile, the line under her post shows it. If only
+    // the answer got lost, her node has the request.
+    final made = await _made();
+    if (!mounted) return;
+    if (ask ?? made case final ask?) return navigator.pop(ask);
+    setState(() {
+      _asking = false;
+      _refused = "Couldn't ask ${whom.name}: ${describeError(refused!)}";
+    });
+  }
+
+  /// Her request here as her node has it now, if one is open.
+  Future<SponsorAsk?> _made() async {
+    try {
+      final places = await widget.node.readPlaces(widget.post.id);
+      final here = places.where((p) => p.id == widget.community).firstOrNull;
+      return here != null && askOpen(here) ? here.ask : null;
+    } catch (e) {
+      debugPrint("Couldn't ask where a post stands: $e");
+      return null;
     }
   }
 
@@ -200,6 +218,11 @@ class _AskSponsorScreenState extends State<AskSponsorScreen> {
                   refused,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
+              ),
+            if (!online)
+              const Padding(
+                padding: EdgeInsets.only(top: Space.m),
+                child: Text(sponsorLaterWords),
               ),
             const SizedBox(height: Space.m),
             FilledButton(

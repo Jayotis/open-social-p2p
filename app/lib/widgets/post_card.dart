@@ -86,10 +86,12 @@ class PostCard extends StatelessWidget {
         name: to.name,
         post: post,
       );
-      if (ask == null) return;
-      messenger.showSnackBar(
-        SnackBar(content: Text(askedNowWords(ask, to.name))),
-      );
+      // Without one she may have gone back while it was on its way.
+      if (ask != null) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(askedNowWords(ask, to.name))),
+        );
+      }
     } else {
       try {
         await node.app.communityPlace(id: to.id, post: post.id);

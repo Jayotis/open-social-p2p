@@ -15,32 +15,41 @@
 //! sponsorship that comes later, or that nobody asked for, waits for her own
 //! word.
 //!
+//! **What his node answers goes by the community's records alone:** whether
+//! he can sponsor there. That he subscribes without being a member, or has
+//! paused the community, is known to nobody (ADR 0047), and an answer that
+//! differed would tell whoever asks. So a request is taken while it's paused
+//! as ever, and he reads it once he resumes.
+//!
 //! **A node that can't be reached** is tried again as for a reply (ADR
 //! 0028): after 1 minute, 5, 30, 2 hours, 12 hours, then daily, until the
 //! request's 14 days are over. Taking it back and saying no are told the same
-//! way.
+//! way. All of it by a loop of its own ([`tell_loop`]), several at once: a
+//! stranger's node that never answers holds up nothing else.
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
+use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
     ObjectId, OspCode, Payload, SignedObject,
     community::CommunityId,
     placement::{self, Authority},
     rpc::{
         AskInfo, AskStanding, GivenSponsorship, NamedPerson, NotGiven, NotPlacedYet,
-        SponsorRequest, SponsorToAsk, SubscriptionState,
+        SponsorRequest, SponsorToAsk,
     },
     social::{self, MAX_SPONSOR_NOTE_CHARS, SocialRequest, SocialResponse, SponsorAnswer},
     ticket::FollowTicket,
 };
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use crate::{
     community_lists::Names,
     db::{
-        community_asking::{Ask, AskState, Asked, MAX_ASKED, MAX_ASKED_AN_HOUR, OPEN_FOR_MS, Took},
+        community_asking::{Ask, AskState, Asked, BOUNDS, OPEN_FOR_MS, Took},
         community_posting::NotPlaced,
         now_ms,
     },
@@ -52,6 +61,25 @@ use crate::{
 
 /// Longest one try may take, over Tor's first connection too.
 const TRY_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// Nodes told at once, in one pass.
+const TRIES_AT_ONCE: usize = 8;
+/// How often what's due is looked for.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// Tells the nodes asked, and those that asked, what's due, for as long as
+/// this one runs. One pass that waits for a node that doesn't answer doesn't
+/// keep the next from beginning.
+pub(crate) async fn tell_loop(core: Arc<Core>) {
+    let mut passes = JoinSet::new();
+    loop {
+        if let Some(tor) = &core.tor {
+            tor.ready().await;
+        }
+        while passes.try_join_next().is_some() {}
+        passes.spawn(core.clone().tell_asks(false));
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+}
 
 /// What came of the owner's yes.
 pub(crate) enum Given {
@@ -135,7 +163,10 @@ impl Core {
         wait: Option<Duration>,
     ) -> Result<AskInfo> {
         let note = check_note(note)?;
-        {
+        // What was asked about a post that's deleted by now is over, so that
+        // the same person can be asked about another.
+        self.tidy_asks()?;
+        let asked = {
             let _turn = self.placing_turn();
             let now = now_ms();
             let (signed, _) = self.placeable(post)?;
@@ -162,39 +193,30 @@ impl Core {
             let node = self
                 .sponsors_node(community, &sponsor)?
                 .with_context(|| format!("no node is known for {}", sponsor.fmt_short()))?;
-            // Said now, and not by a node that can't read it.
-            let request = SocialRequest::AskSponsor {
+            let ask = Ask {
                 community: *community,
-                post: signed,
-                profile: self.profile(),
-                note: note.clone(),
-            };
-            ensure!(
-                serde_json::to_vec(&request)?.len() <= social::MAX_REQUEST_LEN as usize,
-                "that post is too long to send along with the request"
-            );
-            self.db.open_ask(
-                &Ask {
-                    community: *community,
-                    post: *post,
-                    sponsor,
-                    node,
-                    note,
-                    asked_ms: now,
-                    state: AskState::Open,
-                    heard: false,
-                    tries: 0,
-                },
+                post: *post,
+                sponsor,
+                node,
+                note,
+                asked_ms: now,
+                state: AskState::Open,
+                heard: false,
+                tries: 0,
                 // If this node stops before the first try is done, the loop
                 // takes it up.
-                now + retry_after(1).as_millis() as i64,
-            )?;
-        }
+                next_try_ms: Some(now + retry_after(1).as_millis() as i64),
+            };
+            // Said now, and not by a node that can't read it.
+            ensure!(
+                serde_json::to_vec(&self.request_for(&ask, signed, now))?.len()
+                    <= social::MAX_REQUEST_LEN as usize,
+                "that post is too long to send along with the request"
+            );
+            self.db.open_ask(&ask)?;
+            ask
+        };
         info!(%community, post = %post.fmt_short(), "asked for a sponsor");
-        let asked = self
-            .db
-            .open_ask_of(community, post)?
-            .context("the request just made is gone")?;
         let core = self.clone();
         let first = tokio::spawn(async move { core.try_ask(&asked).await });
         match wait {
@@ -233,7 +255,20 @@ impl Core {
             bail!("no request for that post is open there");
         }
         info!(%community, post = %post.fmt_short(), "took back a request for a sponsor");
-        self.tell_asks_soon();
+        self.tell_asks_soon(false);
+        Ok(())
+    }
+
+    /// The owner blocked `who`: nothing more is asked of them. Told like
+    /// anything that's taken back.
+    pub(crate) fn ask_back_from(&self, who: &PublicKey) -> Result<()> {
+        let _turn = self.placing_turn();
+        for ask in self.db.open_asks()? {
+            if ask.sponsor == *who {
+                self.db
+                    .end_ask(&ask.community, &ask.post, AskState::Back, now_ms())?;
+            }
+        }
         Ok(())
     }
 
@@ -312,64 +347,76 @@ impl Core {
         })
     }
 
+    /// What's sent of the open request `ask`, for the post `signed`.
+    fn request_for(&self, ask: &Ask, signed: SignedObject, now: i64) -> SocialRequest {
+        SocialRequest::AskSponsor {
+            community: ask.community,
+            post: signed,
+            profile: self.profile(),
+            note: ask.note.clone(),
+            open_ms: ask.left(now),
+        }
+    }
+
     /// Tells `ask`'s node of it, or of its end, once.
     async fn try_ask(&self, ask: &Ask) -> Result<()> {
         // One try at a time, so that an end isn't told before its beginning.
         let _trying = self.trying_asks.start(ask.post).await;
         let next = now_ms() + retry_after(ask.tries + 1).as_millis() as i64;
         let Some(ask) = self.db.ask_try_begins(ask, next)? else {
-            return Ok(()); // Told meanwhile.
+            return Ok(()); // Told or ended meanwhile, or another is at it.
         };
+        // To their node as it's known now; an end to the one that has the
+        // request, wherever its owner lives by now.
         let node = self
             .sponsors_node(&ask.community, &ask.sponsor)?
             .unwrap_or(ask.node);
-        let (node, request) = match ask.state {
-            AskState::Open => {
-                let Ok((post, _)) = self.placeable(&ask.post) else {
-                    return Ok(()); // `tidy_asks` ends it.
-                };
-                let request = SocialRequest::AskSponsor {
-                    community: ask.community,
-                    post,
-                    profile: self.profile(),
-                    note: ask.note.clone(),
-                };
-                (node, request)
-            }
-            // To the node that has it, wherever its owner lives by now.
-            AskState::Back => (
-                if ask.heard { ask.node } else { node },
-                SocialRequest::AskSponsorBack {
+        match ask.state {
+            AskState::Open => self.try_open_ask(&ask, node).await,
+            AskState::Back => {
+                let back = SocialRequest::AskSponsorBack {
                     community: ask.community,
                     post: ask.post,
-                },
-            ),
-            _ => return Ok(()),
-        };
-        let answer = tokio::time::timeout(
-            TRY_TIMEOUT,
-            self.social_answer(&EndpointAddr::new(node), &request),
-        )
-        .await;
-        let answer = match answer {
-            Ok(Ok(SocialResponse::Error { message })) if message == BUSY => None,
-            Ok(Ok(answer)) => Some(answer),
-            Ok(Err(e)) => {
-                debug!(node = %node.fmt_short(), "a sponsor's node didn't answer: {e:#}");
-                None
+                };
+                let node = if ask.heard { ask.node } else { node };
+                match self.ask_or_tell(node, &back).await {
+                    Some(_) => self.db.forget_ask(&ask),
+                    None => Ok(()), // The next try is set already.
+                }
             }
-            Err(_) => None,
+            _ => Ok(()),
+        }
+    }
+
+    /// Sends the open request `ask` to `node`, and keeps what it says.
+    async fn try_open_ask(&self, ask: &Ask, node: EndpointId) -> Result<()> {
+        // Their node takes one of the owner's at a time in a community, so
+        // it hears first that an earlier one is over.
+        for over in self.db.ends_untold(&ask.community, &ask.sponsor)? {
+            Box::pin(self.try_ask(&over)).await?;
+        }
+        if !self
+            .db
+            .ends_untold(&ask.community, &ask.sponsor)?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        let now = now_ms();
+        let Ok((signed, _)) = self.placeable(&ask.post) else {
+            return Ok(()); // `tidy_asks` ends it, as one past its days.
         };
-        let Some(answer) = answer else {
+        if ask.past(now) {
+            return Ok(());
+        }
+        let request = self.request_for(ask, signed, now);
+        let Some(answer) = self.ask_or_tell(node, &request).await else {
             return Ok(()); // The next try is set already.
         };
-        if ask.state == AskState::Back {
-            return self.db.forget_ask(&ask);
-        }
         let end = match answer {
             SocialResponse::SponsorAsked {
                 answer: SponsorAnswer::Asked,
-            } => return self.db.ask_heard(&ask, &node),
+            } => return self.db.ask_heard(ask, &node),
             SocialResponse::SponsorAsked {
                 answer: SponsorAnswer::No,
             } => AskState::No,
@@ -394,6 +441,29 @@ impl Core {
         Ok(())
     }
 
+    /// What `node` says to `request`. None if it couldn't be reached, or says
+    /// to come again later.
+    async fn ask_or_tell(
+        &self,
+        node: EndpointId,
+        request: &SocialRequest,
+    ) -> Option<SocialResponse> {
+        let answer = tokio::time::timeout(
+            TRY_TIMEOUT,
+            self.social_answer(&EndpointAddr::new(node), request),
+        )
+        .await;
+        match answer {
+            Ok(Ok(SocialResponse::Error { message })) if message == BUSY => None,
+            Ok(Ok(answer)) => Some(answer),
+            Ok(Err(e)) => {
+                debug!(node = %node.fmt_short(), "another's node didn't answer: {e:#}");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Ends the request for `post` if its 14 days are over, in the turn its
     /// caller holds. The loop does that within a minute, and what the owner
     /// says meanwhile mustn't end with it.
@@ -414,21 +484,24 @@ impl Core {
     }
 
     /// Requests of the owner's whose 14 days are over end, and those for a
-    /// post that's gone or in a community they left are taken back.
+    /// post that's gone are taken back. One in a community they left went
+    /// with that.
     pub(crate) fn tidy_asks(&self) -> Result<()> {
         let now = now_ms();
-        for ask in self.db.open_asks()? {
-            let end = if ask.past(now) {
-                AskState::Out
-            } else if self.placeable(&ask.post).is_err()
-                || self.db.subscription(&ask.community)?.is_none()
-            {
-                AskState::Back
-            } else {
-                continue;
-            };
+        {
+            // From reading them to ending them: nothing said meanwhile ends
+            // with what was over before it.
             let _turn = self.placing_turn();
-            self.db.end_ask(&ask.community, &ask.post, end, now)?;
+            for ask in self.db.open_asks()? {
+                let end = if ask.past(now) {
+                    AskState::Out
+                } else if self.placeable(&ask.post).is_err() {
+                    AskState::Back
+                } else {
+                    continue;
+                };
+                self.db.end_ask(&ask.community, &ask.post, end, now)?;
+            }
         }
         // Somebody who asked there isn't left waiting for an owner who's
         // gone.
@@ -442,45 +515,68 @@ impl Core {
 
     /// Tells what's due, on both sides, or with `all` what's still to be told
     /// at any time.
-    pub(crate) async fn tell_asks(&self, all: bool) -> Result<()> {
+    pub(crate) async fn tell_asks(self: Arc<Self>, all: bool) {
+        if let Err(e) = self.tell_due(all).await {
+            warn!("telling of requests for a sponsor failed: {e:#}");
+        }
+    }
+
+    async fn tell_due(self: &Arc<Self>, all: bool) -> Result<()> {
         self.tidy_asks()?;
         let now = if all { i64::MAX } else { now_ms() };
+        let mut due = Vec::new();
         for ask in self.db.asks_due(now)? {
             // Nobody has to hear any more that it's over.
             if ask.state == AskState::Back && ask.past(now_ms()) {
                 self.db.forget_ask(&ask)?;
-                continue;
-            }
-            if let Err(e) = self.try_ask(&ask).await {
-                warn!("telling a sponsor's node failed: {e:#}");
+            } else {
+                due.push(Due::Ask(ask));
             }
         }
-        for no in self.db.noes_due(now)? {
-            if let Err(e) = self.tell_no(&no).await {
-                warn!("telling a no failed: {e:#}");
+        due.extend(
+            self.db
+                .noes_due(now)?
+                .into_iter()
+                .map(|no| Due::No(Box::new(no))),
+        );
+        let mut tries = stream::iter(due)
+            .map(|due| {
+                let core = self.clone();
+                async move {
+                    match due {
+                        Due::Ask(ask) => core.try_ask(&ask).await,
+                        Due::No(no) => core.tell_no(&no).await,
+                    }
+                }
+            })
+            .buffered_unordered(TRIES_AT_ONCE);
+        while let Some(told) = tries.next().await {
+            if let Err(e) = told {
+                warn!("telling of a request for a sponsor failed: {e:#}");
             }
         }
         Ok(())
     }
 
     /// `tell_asks`, now and in the background.
-    fn tell_asks_soon(self: &Arc<Self>) {
-        let core = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = core.tell_asks(false).await {
-                warn!("telling of a request for a sponsor failed: {e:#}");
-            }
-        });
+    pub(crate) fn tell_asks_soon(self: &Arc<Self>, all: bool) {
+        tokio::spawn(self.clone().tell_asks(all));
     }
+}
+
+/// Something to tell another's node.
+enum Due {
+    Ask(Ask),
+    No(Box<Asked>),
 }
 
 // ---- the one who is asked ----
 
 impl Core {
     /// `remote` asks for its owner whether this node's sponsors `post` in
-    /// `community`. Refuses what isn't a request: a post that isn't an
-    /// original one of the profile's identity, or a profile that isn't signed
-    /// or doesn't list `remote`.
+    /// `community`, which is open for another `open_ms`. Refuses what isn't a
+    /// request: a post that isn't an original one of the profile's identity,
+    /// or a profile that isn't signed or doesn't list `remote`.
     pub(crate) fn asked_to_sponsor(
         &self,
         remote: EndpointId,
@@ -488,8 +584,10 @@ impl Core {
         post: &SignedObject,
         profile: &SignedObject,
         note: &str,
+        open_ms: u64,
     ) -> Result<SponsorAnswer> {
         let note = check_note(note)?;
+        ensure!(open_ms > 0, "that request is over");
         let Payload::Person(person) = profile.verify()? else {
             bail!("not a profile");
         };
@@ -517,41 +615,38 @@ impl Core {
             !self.db.signed_by_revoked_key(post)? && !self.db.signed_by_revoked_key(profile)?,
             "signed by a key its identity revoked"
         );
-        let now = now_ms();
-        let state = self.db.subscription(community)?.map(|s| s.state);
-        // Paused here, or not sure yet how its owner stands there: that's
-        // nobody else's to know, and may be over when it's asked again.
-        if matches!(
-            state,
-            Some(SubscriptionState::Active | SubscriptionState::Paused)
-        ) && self.membership_ready(community).is_err()
-        {
-            bail!(BUSY);
-        }
-        if state != Some(SubscriptionState::Active)
-            || !self
-                .db
-                .can_sponsor(community, &self.signer.identity(), now)?
+        let (me, now) = (self.signer.identity(), now_ms());
+        // By the community's records, and nothing else. Anything that
+        // differed while it's paused here, or still being checked, would
+        // tell who carries it (module docs).
+        if self.db.subscription(community)?.is_none()
+            || !self.db.can_sponsor(community, &me, now)?
         {
             return Ok(SponsorAnswer::Cant);
         }
-        let known = self.db.follows()?.iter().any(|f| f.actor == author)
-            || self.db.is_member_at(community, &author, now)?;
+        let id = post.id();
+        // Done already, and their node hasn't heard: it asks again when an
+        // answer got lost. The owner isn't shown it twice.
+        if self.db.sponsored_by(community, &id, &me, now)? {
+            return Ok(SponsorAnswer::Asked);
+        }
+        let (followed, member) = self.knows(community, &author, now)?;
         let took = self.db.take_asked(
             &Asked {
                 community: *community,
                 author,
-                post: post.id(),
+                post: id,
                 node: remote,
                 signed: Some(post.clone()),
                 profile: profile.clone(),
                 note,
-                known,
+                known: followed || member,
                 asked_ms: now,
+                until_ms: now.saturating_add(open_ms.min(OPEN_FOR_MS as u64) as i64),
                 tries: 0,
+                next_try_ms: None,
             },
-            MAX_ASKED_AN_HOUR,
-            MAX_ASKED,
+            BOUNDS,
         )?;
         debug!(%community, author = %author.fmt_short(), ?took, "asked to sponsor a post");
         Ok(match took {
@@ -562,6 +657,15 @@ impl Core {
             Took::SaidNo => SponsorAnswer::No,
             Took::Full => bail!(BUSY),
         })
+    }
+
+    /// Whether the owner follows `who`, and whether `who` is a member of
+    /// `community`.
+    fn knows(&self, community: &CommunityId, who: &PublicKey, now: i64) -> Result<(bool, bool)> {
+        Ok((
+            self.db.follows()?.iter().any(|f| f.actor == *who),
+            self.db.is_member_at(community, who, now)?,
+        ))
     }
 
     /// `remote` takes back what it asked.
@@ -593,13 +697,16 @@ impl Core {
             let Payload::Note(words) = signed.stored_payload()? else {
                 continue;
             };
-            let person = asked.person()?;
+            let name = plain(&asked.person()?.name);
+            let (followed, member) = self.knows(&asked.community, &asked.author, now)?;
             all.push(SponsorRequest {
                 community_name: self.community_name(&asked.community)?,
                 author: NamedPerson {
                     identity: asked.author,
-                    name: Some(plain(&person.name)),
+                    name: Some(name).filter(|name| !name.trim().is_empty()),
                 },
+                followed,
+                member,
                 content: words.content,
                 files: words.attachment.len() as u32,
                 code: OspCode::Post {
@@ -630,7 +737,7 @@ impl Core {
         let now = now_ms();
         if !yes {
             if self.db.say_no(community, post, now)? {
-                self.tell_asks_soon();
+                self.tell_asks_soon(false);
             }
             return Ok(None);
         }
@@ -669,23 +776,19 @@ impl Core {
 
     /// Tells the node that asked that the owner said no, once.
     async fn tell_no(&self, no: &Asked) -> Result<()> {
+        let next = now_ms() + retry_after(no.tries + 1).as_millis() as i64;
+        // Nobody waits for it any more once the request has run out.
+        let next = (next <= no.until_ms).then_some(next);
+        if !self.db.no_try_begins(no, next)? {
+            return Ok(()); // Told meanwhile, or another is at it.
+        }
         let request = SocialRequest::NotSponsored {
             community: no.community,
             post: no.post,
         };
-        let answer = tokio::time::timeout(
-            TRY_TIMEOUT,
-            self.social_answer(&EndpointAddr::new(no.node), &request),
-        )
-        .await;
-        let told = match answer {
-            Ok(Ok(SocialResponse::Error { message })) => message != BUSY,
-            Ok(Ok(_)) => true,
-            _ => false,
-        };
-        let now = now_ms();
-        let next = now + retry_after(no.tries + 1).as_millis() as i64;
-        let next = (!told && next <= no.asked_ms + OPEN_FOR_MS).then_some(next);
-        self.db.no_told_next(no, next)
+        match self.ask_or_tell(no.node, &request).await {
+            Some(_) => self.db.no_told(no),
+            None => Ok(()),
+        }
     }
 }

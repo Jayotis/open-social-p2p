@@ -411,9 +411,13 @@ Asking from a post's menu, the line under the post, *Posts to sponsor* for the o
 - **She asks for a post that's out.** In the composer a community that needs a sponsor is still switched off, and says that she can ask once the post is out. From the post's menu it can be picked, and leads to the people.
 - **One more sentence before it goes:** "Once the post is sponsored, your node posts it there. You can take the request back until then." And before her first post in a community she reads there, as for any post, what of her profile goes along.
 - **Nobody to ask** has words: her node gets to know people by what they post.
-- **Three more things her line can say:** their node hasn't answered yet; they can't sponsor there; they have another request of hers there.
+- **Three more things her line can say:** their node hasn't answered yet; they can't sponsor there; they had another request of hers there.
+- **From the line itself she can ask as well,** where it says that the post needs a sponsor: when she picked the community before her node knew what she can do there, and when one she took out takes a sponsor by now.
 - **Somebody else can sponsor it meanwhile,** and then it's posted as well. Whoever was asked is told that it's over.
-- **After a no, that person's node says no again by itself** for 14 days, if she asks about the same post.
+- **After a no, that person's node says no again by itself** for the rest of the 14 days, if she asks about the same post.
+- **The limits are for people he knows and for others apart,** 10 new ones an hour each, and 3 from one person, so that a crowd of made-up people keeps out no member.
+- **Who asks** is shown with the start of their ID, and with whether he follows them and whether they're a member there. If he doesn't follow them: "only they say who they are".
+- **A community he paused** hides its requests until he resumes it. An empty list says so.
 - **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too once stage 5.7's entries are merged, and with it "Bob sponsored your post" and "Bob didn't take it on". Until then the line under her post says both.
 - **The post opens from its author's node,** with its photos. Its words are there at once: they came with the request.
 

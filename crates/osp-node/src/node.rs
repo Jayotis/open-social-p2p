@@ -1231,6 +1231,7 @@ impl Node {
         let checks = tokio::spawn(crate::community_checks::checks_loop(core.clone()));
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
+        let asks = tokio::spawn(crate::community_asking::tell_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
         let side = tokio::spawn({
             let core = core.clone();
@@ -1254,6 +1255,7 @@ impl Node {
             reshares,
             resharers,
             replies,
+            asks,
             vouches,
             side,
             opened,

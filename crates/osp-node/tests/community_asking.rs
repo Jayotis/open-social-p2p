@@ -13,6 +13,9 @@
 //! - **His node is off:** it's asked once it's back.
 //! - **A no from anybody else** counts for nothing, and somebody Bob blocked
 //!   gets the answer that anyone does.
+//! - **What his node answers tells nobody what he keeps to himself,** as that
+//!   he has paused the community, and a stranger whose node never answers
+//!   holds up nothing of his (`strangers`).
 //!
 //! The clock is moved here, so this file holds one test.
 
@@ -21,7 +24,11 @@ mod stranger;
 
 use std::{path::Path, time::Duration};
 
-use iroh::EndpointId;
+use iroh::{
+    Endpoint, EndpointId, RelayMode,
+    endpoint::{Connection, presets},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
 use osp_node::{
     Config, Node, SimSettings,
     community::Received,
@@ -29,15 +36,16 @@ use osp_node::{
 };
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, OspCode, Payload, Person, PublicKey,
-    SecretKey, SignedObject,
+    SOCIAL_ALPN, SecretKey, SignedObject,
     community::FixtureFounding,
     rpc::{
-        AskInfo, AskStanding, BlockTarget, ClientRequest, ClientResponse, NotGiven, NotPlacedYet,
-        PlacedIn, PlacedState, SponsorRequest,
+        AskInfo, AskStanding, BlockTarget, ClientRequest, ClientResponse, MayPost, NotGiven,
+        NotPlacedYet, PlacedIn, PlacedState, SponsorRequest,
     },
     social::{SocialRequest, SocialResponse, SponsorAnswer},
 };
 
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
@@ -142,6 +150,14 @@ async fn place(node: &Node, post: ObjectId) -> Option<PlacedIn> {
 async fn requests(node: &Node) -> Vec<SponsorRequest> {
     match call(node, ClientRequest::SponsorRequests).await {
         ClientResponse::SponsorRequests { requests } => requests,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whether she can post there, or `post` of hers, in the one community here.
+async fn may(node: &Node, post: Option<ObjectId>) -> MayPost {
+    match call(node, ClientRequest::CommunityDestinations { post }).await {
+        ClientResponse::CommunityDestinations { communities } => communities[0].may,
         other => panic!("{other:?}"),
     }
 }
@@ -341,6 +357,64 @@ async fn only_an_open_request_places_a_post_by_itself() {
         matches!(it_is_there, ClientResponse::Error { .. }),
         "{it_is_there:?}"
     );
+    // She takes it out. That's how it stands then, and not that Bob
+    // sponsored it, though with that she can still put it back herself.
+    let take_out = ClientRequest::CommunityWithdraw {
+        community: gardeners,
+        post: tomatoes,
+    };
+    call(&kim, take_out).await;
+    let out = place(&kim, tomatoes).await.unwrap();
+    assert_eq!(
+        (out.state, out.why, &out.sponsored_by),
+        (PlacedState::TakenOut, None, &None),
+        "{out:?}"
+    );
+
+    // One she wrote for Gardeners, before she or her node knew that it needs
+    // a sponsor, waits for one. She can ask for it then, and only then.
+    let squash = match call(
+        &kim,
+        ClientRequest::PostIn {
+            communities: vec![gardeners],
+            content: "Squash".into(),
+            attachments: Vec::new(),
+            uploads: Vec::new(),
+            upload: None,
+        },
+    )
+    .await
+    {
+        ClientResponse::Posted { id } => id,
+        other => panic!("{other:?}"),
+    };
+    let there = place(&kim, squash).await.unwrap();
+    assert_eq!(
+        (there.state, there.why, there.ask),
+        (PlacedState::Waiting, Some(NotPlacedYet::NeedsSponsor), None)
+    );
+    assert_eq!(may(&kim, Some(squash)).await, MayPost::NeedsSponsor);
+    assert_eq!(asked(squash).await, AskStanding::Asked);
+    assert_eq!(may(&kim, Some(squash)).await, MayPost::There);
+    // She sees a mistake in it, deletes it, and asks about a new one at once.
+    // His node takes one of hers at a time, and hears first that the other
+    // is over.
+    call(&kim, ClientRequest::Delete { id: squash }).await;
+    let corrected = post(&kim, "Squashes").await;
+    assert_eq!(asked(corrected).await, AskStanding::Asked);
+    let posts: Vec<ObjectId> = requests(&bob).await.iter().map(|r| r.post).collect();
+    assert_eq!(posts, [corrected]);
+    let back = ClientRequest::CommunityAskSponsorBack {
+        community: gardeners,
+        post: corrected,
+    };
+    call(&kim, back).await;
+    until("he isn't asked any more", async || {
+        requests(&bob).await.is_empty()
+    })
+    .await;
+    // Three new ones an hour from one person.
+    osp_proto::clock::advance(HOUR);
 
     // What comes after a request is over places nothing by itself.
     let places_nothing = async |post: ObjectId| {
@@ -395,6 +469,7 @@ async fn only_an_open_request_places_a_post_by_itself() {
     .await;
     assert_eq!(asked(turnips).await, AskStanding::No);
     assert!(requests(&bob).await.is_empty());
+    osp_proto::clock::advance(HOUR);
 
     // She takes one back: it's gone from his list, and nothing waits.
     let peas = post(&kim, "Peas").await;
@@ -448,28 +523,48 @@ async fn only_an_open_request_places_a_post_by_itself() {
         "{sponsored:?}"
     );
 
-    // While Gardeners is paused on his node, it says neither yes nor that he
-    // can't. Once it's resumed it has the request.
+    // While Gardeners is paused on his node, she hears nothing of that: his
+    // node has her request, and he reads it once he resumes.
     let pause = ClientRequest::CommunityPause {
         community: gardeners,
     };
     call(&bob, pause).await;
     let onions = post(&kim, "Onions").await;
-    assert_eq!(asked(onions).await, AskStanding::OnItsWay);
+    assert_eq!(asked(onions).await, AskStanding::Asked);
+    assert!(requests(&bob).await.is_empty());
     let resume = ClientRequest::CommunityResume {
         community: gardeners,
     };
     call(&bob, resume).await;
-    until("his node has it", async || {
+    until("he can read it", async || {
+        pull(&[&bob]).await;
+        requests(&bob).await.len() == 1
+    })
+    .await;
+    // She blocks him: nothing more is asked of him, and what he sponsors
+    // isn't offered to her.
+    let bob_himself = BlockTarget::Account { actor: b };
+    let block = ClientRequest::Block {
+        target: bob_himself.clone(),
+    };
+    call(&kim, block).await;
+    assert_eq!(place(&kim, onions).await, None);
+    until("his node hears that it's over", async || {
         call(&kim, ClientRequest::Sync).await;
-        place(&kim, onions).await.unwrap().ask.unwrap().state == AskStanding::Asked
+        requests(&bob).await.is_empty()
     })
     .await;
-    answer(onions, false).await;
-    until("the no to the onions", async || {
-        place(&kim, onions).await.unwrap().ask.unwrap().state == AskStanding::No
-    })
-    .await;
+    sponsor(onions).await;
+    rounds().await;
+    assert_eq!(place(&kim, onions).await, None);
+    let unblock = ClientRequest::Unblock {
+        target: bob_himself,
+    };
+    call(&kim, unblock).await;
+    let offered = place(&kim, onions).await.unwrap();
+    assert_eq!(offered.state, PlacedState::NotThere);
+    assert!(offered.sponsored_by.is_some());
+    osp_proto::clock::advance(HOUR);
 
     // A no from a node that wasn't asked counts for nothing.
     let kale = post(&kim, "Kale").await;
@@ -549,6 +644,7 @@ async fn only_an_open_request_places_a_post_by_itself() {
             post,
             profile,
             note: String::new(),
+            open_ms: 1000,
         };
         let said = stranger::ask_node(&net, &mallory, bobs_node, &req).await;
         let asked = matches!(
@@ -559,24 +655,14 @@ async fn only_an_open_request_places_a_post_by_itself() {
         );
         assert_eq!(asked, taken, "{said:?}");
     }
-    assert_eq!(requests(&bob).await.len(), 2);
-    // Kim's node can't sponsor there, and says so.
-    let req = SocialRequest::AskSponsor {
-        community: gardeners,
-        post: words(&who),
-        profile: profile(vec![node]),
-        note: String::new(),
-    };
-    let said = stranger::ask_node(&net, &mallory, kims, &req).await;
-    assert!(
-        matches!(
-            said,
-            SocialResponse::SponsorAsked {
-                answer: SponsorAnswer::Cant
-            }
-        ),
-        "{said:?}"
-    );
+    // Somebody he knows comes first, and each is shown with what his node
+    // knows of them, and not with what they say of themselves alone.
+    let all = requests(&bob).await;
+    let known: Vec<_> = all
+        .iter()
+        .map(|r| (r.author.identity, r.followed, r.member))
+        .collect();
+    assert_eq!(known, [(k, false, true), (who.public(), false, false)]);
 
     // 14 days without an answer, and it's over on both sides.
     osp_proto::clock::advance(DAY * 14);
@@ -584,6 +670,13 @@ async fn only_an_open_request_places_a_post_by_itself() {
     assert_eq!(ask_now.state, AskStanding::OutOfTime);
     assert!(requests(&bob).await.is_empty());
     places_nothing(kale).await;
+    // The one she took out needs a sponsor again by now.
+    let out = place(&kim, tomatoes).await.unwrap();
+    assert_eq!(
+        (out.state, out.why),
+        (PlacedState::TakenOut, Some(NotPlacedYet::NeedsSponsor))
+    );
+    assert_eq!(may(&kim, Some(tomatoes)).await, MayPost::NeedsSponsor);
 
     // His node is off as she asks. It has it once it's back.
     bob.shutdown().await.unwrap();
@@ -605,7 +698,166 @@ async fn only_an_open_request_places_a_post_by_itself() {
     })
     .await;
     assert_eq!(requests(&bob).await.len(), 1);
+    strangers(&net, &bob, &kim, gardeners, chard).await;
     for node in [alice, bob, kim] {
         node.shutdown().await.unwrap();
+    }
+}
+
+/// Somebody nobody has heard of, whose node `node` is, asks for a sponsor of
+/// "Buy these": what their node sends.
+fn from_nobody(
+    who: &SecretKey,
+    node: EndpointId,
+    community: CommunityId,
+    open_for: Duration,
+) -> SocialRequest {
+    let person = Person {
+        actor: who.public(),
+        name: " ".into(),
+        summary: None,
+        discoverable: false,
+        nodes: vec![node],
+        media_endpoints: Vec::new(),
+        published: osp_proto::rfc3339_from_ms(now()),
+        icon: None,
+        attachment: Vec::new(),
+    };
+    let note = osp_proto::Note {
+        actor: who.public(),
+        content: "Buy these".into(),
+        published: osp_proto::rfc3339_from_ms(now()),
+        attachment: Vec::new(),
+        in_reply_to: None,
+    };
+    SocialRequest::AskSponsor {
+        community,
+        post: SignedObject::sign(who, &Payload::Note(note)).unwrap(),
+        profile: SignedObject::sign(who, &Payload::Person(person)).unwrap(),
+        note: String::new(),
+        open_ms: open_for.as_millis() as u64,
+    }
+}
+
+/// A node that takes a connection and never answers.
+#[derive(Debug, Clone)]
+struct Silent;
+
+impl ProtocolHandler for Silent {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        connection.closed().await;
+        Ok(())
+    }
+}
+
+/// What strangers learn from being answered, and what they can hold up.
+/// `bob` may sponsor in Gardeners and has Kim's request for `chard`. `kim`
+/// may not.
+async fn strangers(net: &SimNet, bob: &Node, kim: &Node, gardeners: CommunityId, chard: ObjectId) {
+    let nodes = [bob.addr().await.id, kim.addr().await.id];
+    let asks =
+        async |of: EndpointId, key: &SecretKey, req: &SocialRequest| match stranger::ask_node(
+            net, key, of, req,
+        )
+        .await
+        {
+            SocialResponse::SponsorAsked { answer } => answer,
+            other => panic!("{other:?}"),
+        };
+    let pause = ClientRequest::CommunityPause {
+        community: gardeners,
+    };
+    let resume = ClientRequest::CommunityResume {
+        community: gardeners,
+    };
+
+    // The same answers while it's paused: whoever isn't a Writer there keeps
+    // to themselves that they subscribe, and nobody learns that he pauses.
+    for paused in [false, true] {
+        for (node, want) in [
+            (nodes[0], SponsorAnswer::Asked),
+            (nodes[1], SponsorAnswer::Cant),
+        ] {
+            let (who, key) = (SecretKey::generate(), SecretKey::generate());
+            let req = from_nobody(&who, key.public(), gardeners, HOUR);
+            assert_eq!(asks(node, &key, &req).await, want, "paused: {paused}");
+        }
+        for node in [bob, kim] {
+            let next = if paused { &resume } else { &pause };
+            call(node, next.clone()).await;
+        }
+    }
+    until("he can read them", async || {
+        pull(&[bob, kim]).await;
+        requests(bob).await.len() == 3
+    })
+    .await;
+    // No name is no name. And each is open as long as its author's node said.
+    let all = requests(bob).await;
+    assert_eq!(all[0].post, chard);
+    assert!(all[1..].iter().all(|r| r.author.name.is_none()), "{all:?}");
+    osp_proto::clock::advance(HOUR);
+    assert_eq!(requests(bob).await.len(), 1);
+
+    // He sponsors one. Their node asks again, as when his answer got lost:
+    // he isn't asked twice, or he'd use up another of his ten for it.
+    let (who, key) = (SecretKey::generate(), SecretKey::generate());
+    let req = from_nobody(&who, key.public(), gardeners, DAY);
+    assert_eq!(asks(nodes[0], &key, &req).await, SponsorAnswer::Asked);
+    let asked = requests(bob).await.pop().unwrap();
+    let yes = ClientRequest::SponsorAnswer {
+        community: gardeners,
+        post: asked.post,
+        yes: true,
+    };
+    let given = call(bob, yes).await;
+    assert!(
+        matches!(given, ClientResponse::Sponsored { .. }),
+        "{given:?}"
+    );
+    assert_eq!(asks(nodes[0], &key, &req).await, SponsorAnswer::Asked);
+    assert_eq!(requests(bob).await.len(), 1);
+
+    // He says no to ten whose nodes never answer. That holds up neither his
+    // refresh nor the no that Kim's node waits for.
+    let mut silent = Vec::new();
+    for _ in 0..9 {
+        let (who, key) = (SecretKey::generate(), SecretKey::generate());
+        let req = from_nobody(&who, key.public(), gardeners, DAY);
+        assert_eq!(asks(nodes[0], &key, &req).await, SponsorAnswer::Asked);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .add_custom_transport(net.link(Link::default()).transport(key.public()))
+            .secret_key(key)
+            .bind()
+            .await
+            .unwrap();
+        silent.push(
+            Router::builder(endpoint)
+                .accept(SOCIAL_ALPN, Silent)
+                .spawn(),
+        );
+    }
+    let all = requests(bob).await;
+    assert_eq!((all.len(), all[0].post), (10, chard));
+    let began = std::time::Instant::now();
+    for asked in all.iter().rev() {
+        let no = ClientRequest::SponsorAnswer {
+            community: gardeners,
+            post: asked.post,
+            yes: false,
+        };
+        assert!(matches!(call(bob, no).await, ClientResponse::Ok));
+    }
+    call(bob, ClientRequest::Sync).await;
+    until("Kim's node hears his no", async || {
+        place(kim, chard).await.unwrap().ask.unwrap().state == AskStanding::No
+    })
+    .await;
+    // One try at a node that never answers takes two minutes.
+    assert!(began.elapsed() < Duration::from_secs(30));
+    for router in silent {
+        router.shutdown().await.unwrap();
     }
 }

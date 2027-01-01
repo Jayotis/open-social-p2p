@@ -2826,7 +2826,9 @@ fn ask_line(ask: &AskInfo) -> String {
         AskStanding::Sponsored => format!("{who} sponsored it"),
         AskStanding::No => format!("{who} didn't take it on"),
         AskStanding::Cant => format!("{who} can't sponsor there"),
-        AskStanding::OneOpen => format!("{who} has another request of yours there"),
+        AskStanding::OneOpen => {
+            format!("{who} had another request of yours there, and takes one at a time")
+        }
         AskStanding::OutOfTime => format!("no answer from {who} in 14 days"),
         AskStanding::Unknown => format!("asked {who}"),
     }
@@ -3102,9 +3104,16 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 let community = r
                     .community_name
                     .map_or_else(|| r.community.to_string(), |name| plain(&name));
+                // A name is what somebody calls themselves.
+                let known = match (r.followed, r.member) {
+                    (true, _) => "you follow them",
+                    (false, true) => "a member there, and you don't follow them",
+                    (false, false) => "no member there, and you don't follow them",
+                };
                 println!(
-                    "{} asks about {} in {community}:",
+                    "{} ({}: {known}) asks about {} in {community}:",
                     person(&r.author),
+                    r.author.identity.fmt_short(),
                     r.post
                 );
                 println!("  {}", plain(&r.content));
@@ -3126,7 +3135,9 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 ),
                 (NotGiven::Limit, None) => "that's all for now.".into(),
                 (NotGiven::Cant, _) => "you can't sponsor there now.".into(),
-                (NotGiven::Gone, _) => "that request isn't there any more.".into(),
+                (NotGiven::Gone, _) => {
+                    "that request is over: answered or taken back, or it ran out.".into()
+                }
                 (NotGiven::Unknown, _) => "your node didn't say why.".into(),
             }
         ),

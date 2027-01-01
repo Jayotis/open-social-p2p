@@ -875,6 +875,7 @@ fn message_samples() -> Vec<Sample> {
                 post: kim_note(),
                 profile: profile(),
                 note: "Could you have a look?".into(),
+                open_ms: 1_209_600_000,
             },
         ),
         sent(

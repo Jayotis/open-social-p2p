@@ -2377,7 +2377,9 @@ pub struct PlacedIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub state: PlacedState,
-    /// Why it isn't there yet, while it waits.
+    /// Why it isn't there yet, while it waits. Of one taken out, or that too
+    /// few saw in time: `NeedsSponsor` if it takes a sponsor to put it there
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<NotPlacedYet>,
     /// Until when one too few members' nodes saw in time is shown, in Unix
@@ -2392,7 +2394,7 @@ pub struct PlacedIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskInfo>,
     /// Who sponsored it there, if it's for the owner to say whether it's
-    /// posted: no request of theirs for it is open.
+    /// posted: it never was, and no request of theirs for it is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sponsored_by: Option<NamedPerson>,
 }
@@ -2452,8 +2454,15 @@ pub struct SponsorRequest {
     pub community: crate::community::CommunityId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub community_name: Option<String>,
-    /// Who asks, by the name in the profile that came along.
+    /// Who asks, by the name in the profile that came along: what they call
+    /// themselves, and no more.
     pub author: NamedPerson,
+    /// The owner follows them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
+    /// They're a member there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub member: bool,
     pub post: ObjectId,
     /// The post's words, and how many photos and videos it has.
     pub content: String,
@@ -2476,7 +2485,8 @@ pub enum NotGiven {
     Limit,
     /// The owner can't sponsor there now, or the community is paused.
     Cant,
-    /// The request isn't there any more: it was taken back, or ran out.
+    /// The request isn't open any more: it was answered or taken back, or
+    /// ran out.
     Gone,
     /// Something a newer node tells of.
     #[serde(other)]

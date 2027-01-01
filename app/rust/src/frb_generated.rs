@@ -10129,6 +10129,8 @@ impl SseDecode for crate::api::osp::SponsorRequest {
         let mut var_communityName = <String>::sse_decode(deserializer);
         let mut var_authorIdentity = <String>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
+        let mut var_followed = <bool>::sse_decode(deserializer);
+        let mut var_member = <bool>::sse_decode(deserializer);
         let mut var_post = <String>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_files = <u32>::sse_decode(deserializer);
@@ -10141,6 +10143,8 @@ impl SseDecode for crate::api::osp::SponsorRequest {
             community_name: var_communityName,
             author_identity: var_authorIdentity,
             author: var_author,
+            followed: var_followed,
+            member: var_member,
             post: var_post,
             text: var_text,
             files: var_files,
@@ -12933,6 +12937,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::SponsorRequest {
             self.community_name.into_into_dart().into_dart(),
             self.author_identity.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
+            self.followed.into_into_dart().into_dart(),
+            self.member.into_into_dart().into_dart(),
             self.post.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
@@ -15475,6 +15481,8 @@ impl SseEncode for crate::api::osp::SponsorRequest {
         <String>::sse_encode(self.community_name, serializer);
         <String>::sse_encode(self.author_identity, serializer);
         <String>::sse_encode(self.author, serializer);
+        <bool>::sse_encode(self.followed, serializer);
+        <bool>::sse_encode(self.member, serializer);
         <String>::sse_encode(self.post, serializer);
         <String>::sse_encode(self.text, serializer);
         <u32>::sse_encode(self.files, serializer);

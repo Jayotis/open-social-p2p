@@ -504,8 +504,10 @@ impl Core {
                 post,
                 profile,
                 note,
+                open_ms,
             } => SocialResponse::SponsorAsked {
-                answer: self.asked_to_sponsor(remote, &community, &post, &profile, &note)?,
+                answer: self
+                    .asked_to_sponsor(remote, &community, &post, &profile, &note, open_ms)?,
             },
             SocialRequest::AskSponsorBack { community, post } => {
                 self.asked_back(remote, &community, &post)?;

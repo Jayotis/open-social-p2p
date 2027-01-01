@@ -420,10 +420,6 @@ pub(crate) async fn send_loop(core: Arc<Core>) {
         if let Err(e) = core.send_waiting_likes(false).await {
             warn!("sending waiting likes failed: {e:#}");
         }
-        // And what's asked of people who can sponsor a post (ADR 0048, 5.5).
-        if let Err(e) = core.tell_asks(false).await {
-            warn!("telling of requests for a sponsor failed: {e:#}");
-        }
         let next = [core.db.next_sent_reply_try(), core.db.next_sent_like_try()]
             .into_iter()
             .filter_map(|n| n.ok().flatten())

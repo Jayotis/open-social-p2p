@@ -106,13 +106,19 @@ impl Core {
                 (_, NotPlacedYet::There | NotPlacedYet::TooSoon) => MayPost::There,
                 (_, NotPlacedYet::Unknown) => MayPost::Unknown,
             };
-            let asked = match post {
-                Some(post) => self.db.placing_asked_at(&community, post)?.is_some(),
+            // On its way there already, but for one that waits for a sponsor
+            // and nobody has been asked: then somebody can be.
+            let on_its_way = match post {
+                Some(post) => {
+                    self.db.placing_asked_at(&community, post)?.is_some()
+                        && (may != MayPost::NeedsSponsor
+                            || self.db.open_ask_of(&community, post)?.is_some())
+                }
                 None => false,
             };
             all.push(Destination {
                 name: self.community_name(&community)?,
-                may: if asked { MayPost::There } else { may },
+                may: if on_its_way { MayPost::There } else { may },
                 profile: self.db.shows_profile(&community, &me)?,
                 community,
             });
@@ -221,9 +227,10 @@ impl Core {
             // What waited for a sponsor is over with the request.
             let over = ask.is_some_and(|a| a.state == AskState::Open && a.past(now));
             let asked = !there && !over && self.db.placing_asked_at(&community, post)?.is_some();
-            let sponsor = match there || !sponsored.contains(&community) {
-                true => None,
-                false => self.sponsored_unasked(&community, post, now)?,
+            // Of one that was there before, the owner decides by itself.
+            let sponsor = match state == PlacedState::Waiting && sponsored.contains(&community) {
+                true => self.sponsored_unasked(&community, post, now)?,
+                false => None,
             };
             let (state, why, until_ms) = match (asked, state) {
                 // It doesn't go by itself, so it still needs somebody: the
@@ -241,6 +248,13 @@ impl Core {
                 }
                 // Somebody else's placement of it, which the thread has too.
                 (false, PlacedState::Waiting) => continue,
+                // It takes somebody to put it there again.
+                (false, state @ (PlacedState::TakenOut | PlacedState::TooFew))
+                    if self.not_placed_yet(&community, Some(post), now)?
+                        == NotPlacedYet::NeedsSponsor =>
+                {
+                    (state, Some(NotPlacedYet::NeedsSponsor), until_ms)
+                }
                 (false, state) => (state, None, until_ms),
             };
             all.push(PlacedIn {

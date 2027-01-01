@@ -269,7 +269,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.how_to_reg_outlined),
           title: const Text('What you sponsored'),
-          subtitle: const Text("Others' posts that are here because of you"),
+          subtitle: const Text("Others' posts, and what came of each"),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(

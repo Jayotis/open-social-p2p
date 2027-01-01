@@ -1606,6 +1606,8 @@ fn answers() -> Vec<Sample> {
                     community: c,
                     community_name: Some("Gardeners".into()),
                     author: bob(),
+                    followed: true,
+                    member: true,
                     post: id(49),
                     content: "Tomatoes are in".into(),
                     files: 1,
