@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../communities.dart';
+import '../community_words.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/community_check.dart';
@@ -65,6 +66,7 @@ class SubscribeSheet extends StatefulWidget {
     required this.code,
     this.name,
     this.openBudget,
+    this.onLook,
   });
 
   final Communities communities;
@@ -77,6 +79,10 @@ class SubscribeSheet extends StatefulWidget {
 
   /// Opens the budget screen.
   final VoidCallback? openBudget;
+
+  /// Shows her the community without subscribing, from one of the nodes in
+  /// the code it's given.
+  final void Function(CommunityCode code)? onLook;
 
   @override
   State<SubscribeSheet> createState() => _SubscribeSheetState();
@@ -243,6 +249,19 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.onLook case final look? when _nodes.isNotEmpty) ...[
+            const Text(lookFirstWords),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: c.reachable
+                    ? () => look(CommunityCode(_id, _nodes))
+                    : null,
+                child: const Text('Look first'),
+              ),
+            ),
+            const SizedBox(height: Space.m),
+          ],
           Text('What your node will do', style: theme.textTheme.titleMedium),
           _Point(subscribeDoes[0]),
           _Point(subscribeDoes[1]),

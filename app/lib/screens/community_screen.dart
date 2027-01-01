@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
+import '../osp_codes.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../widgets/community_post_list.dart';
@@ -129,6 +130,23 @@ class _CommunityScreenState extends State<CommunityScreen> {
       appBar: SkyBar(
         AppBar(
           title: Text(_about?.name ?? widget.name),
+          actions: [
+            ListenableBuilder(
+              listenable: widget.node,
+              builder: (context, _) => IconButton(
+                tooltip: 'Share',
+                icon: const Icon(Icons.share_outlined),
+                onPressed: widget.node.reachability == Reachability.online
+                    ? () => shareInCommunity(
+                        context,
+                        widget.node,
+                        community: widget.id,
+                        name: _about?.name ?? widget.name,
+                      )
+                    : null,
+              ),
+            ),
+          ],
           bottom: const TabBar(
             // Larger letters have room too.
             labelPadding: EdgeInsets.symmetric(horizontal: Space.xs),

@@ -399,15 +399,16 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
-    /// The owner opened a link to `reply` in the thread `post` starts in the
-    /// community (Doc 46, R6): if this node lacks it, it asks a few peers
-    /// for it and for what it answers, through viewing endpoints, and takes
-    /// them where there's room. Answered with `CommunityReplyHere`, or with
-    /// an error if no node answered.
-    CommunityReplyOpen {
+    /// The owner opened a link to the thread `post` starts in the community,
+    /// or to `reply` in it (Doc 46, R6). If this node lacks the reply, it
+    /// asks a few peers for it and for what it answers, through viewing
+    /// endpoints, and takes them where there's room. Answered with
+    /// `CommunityLinked`: what of the two is here.
+    CommunityLinked {
         community: crate::community::CommunityId,
         post: ObjectId,
-        reply: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<ObjectId>,
     },
     /// The communities looked at without subscribing that the node still
     /// holds something of. Answered with `CommunityVisits`.
@@ -1184,9 +1185,14 @@ pub enum ClientResponse {
         #[serde(default)]
         full: bool,
     },
-    /// Whether the reply a link named is on the node now.
-    CommunityReplyHere {
-        here: bool,
+    /// What a link names, and whether it's on the node.
+    CommunityLinked {
+        /// The post was placed in that community, as far as the node knows.
+        post: bool,
+        /// The reply in its thread, if the link names one and the post is
+        /// here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<LinkedReply>,
     },
     /// What the node holds of communities looked at without subscribing,
     /// the one read most lately first.
@@ -2980,6 +2986,21 @@ pub struct VisitedThread {
     /// given then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_shown: Option<NotShown>,
+}
+
+/// How a reply that a link names was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedReply {
+    /// It's on the node.
+    Here,
+    /// It isn't, and the nodes that answered don't give it in this thread.
+    Nowhere,
+    /// It isn't, and no node could be asked for it just now.
+    NotAsked,
+    /// Something a newer node tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A community looked at without subscribing.

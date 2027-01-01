@@ -3,11 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'communities.dart';
+import 'community_words.dart';
 import 'format.dart';
 import 'node.dart';
+import 'screens/community_look_screen.dart';
+import 'screens/community_screen.dart';
+import 'screens/community_thread_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/thread_screen.dart';
-import 'src/rust/api/osp.dart';
+import 'src/rust/api/osp.dart' hide CommunityCode;
 
 /// Where someone without OSP learns to install it (ADR 0039 §4). Until
 /// there's a project site, the install guide on the repository's host.
@@ -60,6 +65,29 @@ String postShareText({
     if (quote.isNotEmpty) '“$quote”',
     '$by, on Open Social P2P. To open it, get OSP ($installGuide), then '
         'tap this link, or paste it into Invite and follow:',
+    '',
+    codeLink(code),
+  ].join('\n');
+}
+
+/// What sharing a community says, or a thread or a reply in it: its first
+/// lines, where it is, how to get OSP, and the link. Nobody's name: a node
+/// that doesn't carry the community shows none either (Doc 46, R7).
+String communityShareText({
+  required String community,
+  required String code,
+  String? text,
+  bool reply = false,
+}) {
+  final quote = firstLines(text ?? '');
+  final what = text == null
+      ? '$community is a community on Open Social P2P.'
+      : '${reply ? 'A reply in' : 'In'} $community, on Open Social P2P.';
+  return [
+    if (quote.isNotEmpty) '“$quote”',
+    '$what To ${text == null ? 'look at' : 'open'} it, get OSP '
+        '($installGuide), then tap this link, or paste it into Invite and '
+        'follow:',
     '',
     codeLink(code),
   ].join('\n');
@@ -146,13 +174,159 @@ Future<void> sharePost(BuildContext context, HomeNode node, Post post) async {
   }
 }
 
+/// Shares a community, the thread [post] starts in it, or [reply] in that
+/// (Doc 46, R6). Before her first link into it she reads what it shows.
+Future<void> shareInCommunity(
+  BuildContext context,
+  HomeNode node, {
+  required String community,
+  required String name,
+  String? post,
+  String? reply,
+  String? text,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  if (!(node.notes?.knowsLinks(community) ?? false)) {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Share a link?'),
+        content: Text(linkShowsWords(name)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Share'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    node.notes?.linked(community);
+  }
+  try {
+    final code = await node.app.codeForCommunity(
+      id: community,
+      post: post,
+      reply: reply,
+    );
+    await shareText(
+      communityShareText(
+        community: name,
+        code: code,
+        text: post == null ? null : text ?? '',
+        reply: reply != null,
+      ),
+      subject: '$name on Open Social P2P',
+    );
+  } catch (e) {
+    messenger.showSnackBar(
+      SnackBar(content: Text("Couldn't make a link: ${describeError(e)}")),
+    );
+  }
+}
+
+/// Opens a link into a community (Doc 46, R6). One her node carries opens as
+/// her node has it, at the reply if it names one. Any other is looked at, as
+/// the node it names shows it. Nothing subscribes her.
+Future<void> openCommunityLink(
+  BuildContext context,
+  HomeNode node,
+  SharedCommunity link,
+) async {
+  final navigator = Navigator.of(context);
+  final messenger = ScaffoldMessenger.of(context);
+  void say(String text) =>
+      messenger.showSnackBar(SnackBar(content: Text(text)));
+
+  if (!node.frontPage) return say(linkNeedsFrontPageWords);
+  if (node.reachability == Reachability.offline) return say(linkNeedsNodeWords);
+  // What she has joined or left since it was last read counts.
+  if (!await node.communities.refresh()) return say(linkNeedsNodeWords);
+  final sub = node.communities.find(link.id);
+  if (sub == null) {
+    await navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => CommunityLookScreen(
+          node: node,
+          code: CommunityCode(link.id, link.nodes),
+          post: link.post,
+          reply: link.reply,
+        ),
+      ),
+    );
+    return;
+  }
+  final post = link.post;
+  if (post == null) {
+    await navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            CommunityScreen(node: node, id: link.id, name: sub.name),
+      ),
+    );
+    return;
+  }
+  if (!context.mounted) return;
+  final LinkedIn found;
+  final root = Navigator.of(context, rootNavigator: true);
+  unawaited(
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(child: Text('Opening it…')),
+          ],
+        ),
+      ),
+    ),
+  );
+  try {
+    found = await node.app.communityLinked(
+      id: link.id,
+      post: post,
+      reply: link.reply,
+    );
+    root.pop();
+  } catch (e) {
+    root.pop();
+    return say("Couldn't open that link: ${describeError(e)}");
+  }
+  if (found == LinkedIn.noPost) return say(noLinkedPostWords(sub.name));
+  if (!context.mounted) return;
+  await openCommunityThread(
+    context,
+    node,
+    community: link.id,
+    communityName: sub.name,
+    post: post,
+    under: found == LinkedIn.here ? link.reply : null,
+    missing: switch (found) {
+      LinkedIn.noReply => noLinkedReplyWords(asked: true),
+      LinkedIn.notAsked => noLinkedReplyWords(asked: false),
+      LinkedIn.here || LinkedIn.noPost => null,
+    },
+  );
+}
+
 /// Opens an OSP code: a person's is followed, once the owner says so; a
-/// post's opens its thread, fetched from its author's node if need be.
+/// post's opens its thread, fetched from its author's node if need be; and
+/// one into a community opens what it names there.
 Future<void> openOspCode(
   BuildContext context,
   HomeNode node,
   SharedCode code,
 ) async {
+  if (code.community case final community?) {
+    return openCommunityLink(context, node, community);
+  }
   final navigator = Navigator.of(context);
   final messenger = ScaffoldMessenger.of(context);
   void say(String text) =>

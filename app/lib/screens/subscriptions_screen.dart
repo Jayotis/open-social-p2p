@@ -13,9 +13,16 @@ import 'subscribe_sheet.dart';
 /// anything she should know. Opened from the Front Page. It's never a
 /// scoreboard: no ranks, no counts of what was sent, no comparison.
 class SubscriptionsScreen extends StatefulWidget {
-  const SubscriptionsScreen({super.key, required this.communities});
+  const SubscriptionsScreen({
+    super.key,
+    required this.communities,
+    this.onLook,
+  });
 
   final Communities communities;
+
+  /// Shows her a community without subscribing (Doc 46, R7).
+  final void Function(BuildContext context, CommunityCode code)? onLook;
 
   @override
   State<SubscriptionsScreen> createState() => _SubscriptionsScreenState();
@@ -90,7 +97,10 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       builder: (_) => _CodeDialog(widget.communities),
     );
     if (code == null || !mounted) return;
-    await Navigator.push(context, _sheet(widget.communities, code));
+    await Navigator.push(
+      context,
+      _sheet(widget.communities, code, onLook: widget.onLook),
+    );
   }
 
   /// The state, what it holds, and what she should know, one to a line. A
@@ -103,19 +113,23 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
 }
 
 /// The subscribe sheet for [code].
-Route<void> _sheet(Communities c, CommunityCode code) =>
-    MaterialPageRoute<void>(
-      builder: (context) => SubscribeSheet(
-        communities: c,
-        code: code,
-        openBudget: () => Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-            builder: (_) => CommunityBudgetScreen(communities: c),
-          ),
-        ),
+Route<void> _sheet(
+  Communities c,
+  CommunityCode code, {
+  void Function(BuildContext context, CommunityCode code)? onLook,
+}) => MaterialPageRoute<void>(
+  builder: (context) => SubscribeSheet(
+    communities: c,
+    code: code,
+    onLook: onLook == null ? null : (code) => onLook(context, code),
+    openBudget: () => Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => CommunityBudgetScreen(communities: c),
       ),
-    );
+    ),
+  ),
+);
 
 /// One subscription: everything the node says of it, and what she can do.
 class SubscriptionScreen extends StatefulWidget {

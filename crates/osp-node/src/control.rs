@@ -309,13 +309,14 @@ impl Core {
             ClientRequest::CommunityVisits => ClientResponse::CommunityVisits {
                 visits: self.visits()?,
             },
-            ClientRequest::CommunityReplyOpen {
+            ClientRequest::CommunityLinked {
                 community,
                 post,
                 reply,
-            } => ClientResponse::CommunityReplyHere {
-                here: self.open_reply(&community, &post, &reply).await?,
-            },
+            } => {
+                let (post, reply) = self.open_linked(&community, &post, reply.as_ref()).await?;
+                ClientResponse::CommunityLinked { post, reply }
+            }
             ClientRequest::CommunityThreadOpen { community, post } => {
                 let page = self.open_thread(&community, &post).await?;
                 ClientResponse::CommunityThreadOpened {

@@ -42,9 +42,9 @@ use osp_proto::{
     machine::MAX_LISTED_POSTS,
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest, ClientResponse,
-        DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, PeerRecord,
-        ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus,
-        SentReplyInfo, SentStatus, StatusInfo, TrustInfo,
+        DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, LinkedReply,
+        PeerRecord, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo,
+        ReplyStatus, SentReplyInfo, SentStatus, StatusInfo, TrustInfo,
     },
     social::ReplyPolicy,
 };
@@ -1328,10 +1328,10 @@ async fn main() -> Result<()> {
             post,
             reply,
         }) => match reply {
-            Some(reply) => ClientRequest::CommunityReplyOpen {
+            Some(reply) => ClientRequest::CommunityLinked {
                 community,
                 post,
-                reply,
+                reply: Some(reply),
             },
             None => ClientRequest::CommunityThreadOpen { community, post },
         },
@@ -3076,11 +3076,15 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 println!("There are more: run it again to read on.");
             }
         }
-        ClientResponse::CommunityReplyHere { here } => println!(
+        ClientResponse::CommunityLinked { post, reply } => println!(
             "{}",
-            match here {
-                true => "That reply is on your node.",
-                false => "That reply isn't here: no node asked gave it.",
+            match reply {
+                _ if !post => "Your node holds no placement of that post in the community.",
+                Some(LinkedReply::Here) => "That reply is on your node.",
+                Some(LinkedReply::Nowhere) => "That reply isn't here: no node asked gave it.",
+                Some(LinkedReply::NotAsked | LinkedReply::Unknown) =>
+                    "That reply isn't here, and no node could be asked for it just now.",
+                None => "That post is on your node.",
             }
         ),
         ClientResponse::CommunityVisits { visits } => {

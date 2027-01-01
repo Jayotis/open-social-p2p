@@ -38,7 +38,9 @@ String? postGoneWords(CommunityPostItem p) => switch (p.notShown) {
 };
 
 /// What stands in for a reply that isn't shown. Null if it is.
-String? replyGoneWords(CommunityReplyItem r) => switch (r.notShown) {
+String? replyGoneWords(CommunityReplyItem r) => replyNotShownWords(r.notShown);
+
+String? replyNotShownWords(CommunityNotShown? why) => switch (why) {
   null => null,
   CommunityNotShown.deleted => 'Deleted by its author',
   CommunityNotShown.blocked => 'Someone you blocked',
@@ -365,3 +367,83 @@ String readBeforeWords(DateTime read, {required bool away, DateTime? now}) {
     'This is what was here$on at ${formatClock(read)}.',
   ].join(' ');
 }
+
+// ---- links (R6) ----
+
+/// Before the first link into a community.
+String linkShowsWords(String community) =>
+    'The link shows that your node carries $community.';
+
+/// On a thread opened from a link to a reply that isn't there. [asked]: nodes
+/// answered, and none gave it.
+String noLinkedReplyWords({required bool asked}) => asked
+    ? "That reply isn't here."
+    : "That reply isn't here, and your node couldn't ask another for it just "
+          'now.';
+
+/// A link to a post that her node doesn't have in that community.
+String noLinkedPostWords(String community) =>
+    "Your node doesn't have that post in $community. If it was posted just "
+    'now, try again in a few minutes.';
+
+/// A link into a community with the Front Page turned off.
+const linkNeedsFrontPageWords =
+    'This link leads into a community. To open it, turn on the Front Page: '
+    'You, then Advanced.';
+
+const linkNeedsNodeWords =
+    "Your node can't be reached now. Open the link again once it can.";
+
+// ---- looking without subscribing (R7) ----
+
+/// Over a community, and over each of its threads.
+String lookingWords(String community) =>
+    "You're looking at $community without subscribing, as one node shows it. "
+    "That node isn't told who you are.";
+
+/// Under "What's checked", each with how it begins, which stands out.
+const lookingChecked = [
+  (
+    'Your node checked',
+    ' who signed each post and reply, that the words are theirs, and who the '
+        'founding members are.',
+  ),
+  (
+    "It didn't check",
+    ' whether someone is a member, whether a post was confirmed, or whether a '
+        'thread is closed. Subscribe, and your node checks all of it.',
+  ),
+];
+
+/// Beside who wrote a reply: what it says they are there. Null if it says
+/// nothing.
+String? standingWords(LookedAtStanding checked) => switch (checked) {
+  LookedAtStanding.noneNamed => null,
+  LookedAtStanding.founding => 'Founding member',
+  LookedAtStanding.unchecked => 'Not checked',
+};
+
+const uncheckedWords =
+    "This person's reply says that a member's node vouched for them. Your "
+    "node didn't check it.";
+
+/// A post's files, which looking doesn't fetch.
+String filesWords(int n) =>
+    '$n ${n == 1 ? 'photo or video. It opens' : 'photos or videos. They open'} '
+    'when you subscribe.';
+
+const noRoomToLookWords =
+    'Your node has no more room for looking around, and read no further. '
+    'Forget one of these to make some.';
+
+/// None of the nodes a link or a code names showed the community.
+const nobodyShowedWords =
+    "No node named for this community showed it. They may be off, or don't "
+    'carry it any more.';
+
+/// A link's post that the node shown doesn't list.
+const notListedWords = "The post this link names isn't among those it shows.";
+
+const lookFirstWords =
+    'You can look at it first, without subscribing. The node that shows it '
+    "isn't told who you are.";

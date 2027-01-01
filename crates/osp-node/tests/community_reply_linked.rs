@@ -14,6 +14,7 @@
 //! - **A reply nobody has, or of another thread, isn't here,** and he's told
 //!   so rather than that something failed.
 //! - **With nobody to answer** he's told that.
+//! - **A post that isn't there** is said too.
 //!
 //! The clock is moved here, so this file holds one test.
 
@@ -27,25 +28,26 @@ use osp_node::{Node, simnet::SimNet};
 use osp_proto::{
     ObjectId,
     community::CommunityId,
-    rpc::{ClientRequest, ClientResponse},
+    rpc::{ClientRequest, ClientResponse, LinkedReply},
 };
 use replies::*;
 
-/// What `node` says to a link to `reply` under `post`.
+/// What `node` says to a link to `reply` under `post`: nothing if it has no
+/// such post there.
 async fn link(
     node: &Node,
     community: CommunityId,
     post: ObjectId,
     reply: ObjectId,
-) -> Result<bool, String> {
-    let request = ClientRequest::CommunityReplyOpen {
+) -> Option<LinkedReply> {
+    let request = ClientRequest::CommunityLinked {
         community,
         post,
-        reply,
+        reply: Some(reply),
     };
     match node.handle(request).await {
-        ClientResponse::CommunityReplyHere { here } => Ok(here),
-        ClientResponse::Error { message } => Err(message),
+        ClientResponse::CommunityLinked { post: true, reply } => reply,
+        ClientResponse::CommunityLinked { reply: None, .. } => None,
         other => panic!("{other:?}"),
     }
 }
@@ -96,7 +98,8 @@ async fn a_linked_reply_comes_with_what_it_answers_and_nothing_else() {
     let pulls_from = peer.asked("ids");
     let before = alice.community_table_rows().unwrap();
     assert!(peer.asked("path").is_empty());
-    assert_eq!(link(&jo, community, tomatoes, line[3]).await, Ok(true));
+    let here = Some(LinkedReply::Here);
+    assert_eq!(link(&jo, community, tomatoes, line[3]).await, here);
     let held: Vec<ObjectId> = lines(&jo, community, tomatoes)
         .await
         .iter()
@@ -120,7 +123,7 @@ async fn a_linked_reply_comes_with_what_it_answers_and_nothing_else() {
 
     // Again: it's there.
     let asked = (peer.asked("path").len(), peer.asked("get").len());
-    assert_eq!(link(&jo, community, tomatoes, line[3]).await, Ok(true));
+    assert_eq!(link(&jo, community, tomatoes, line[3]).await, here);
     assert_eq!(
         (peer.asked("path").len(), peer.asked("get").len()),
         asked,
@@ -128,8 +131,9 @@ async fn a_linked_reply_comes_with_what_it_answers_and_nothing_else() {
     );
 
     // One nobody has, and one of another thread.
-    let nowhere = ObjectId::from_bytes([9; 32]);
-    assert_eq!(link(&jo, community, tomatoes, nowhere).await, Ok(false));
+    let nowhere = Some(LinkedReply::Nowhere);
+    let nobodys = ObjectId::from_bytes([9; 32]);
+    assert_eq!(link(&jo, community, tomatoes, nobodys).await, nowhere);
     let beans = post(&alice, "Beans").await;
     hears(&kim, community, &[&alice]).await;
     let request = ClientRequest::CommunityPlace {
@@ -141,12 +145,15 @@ async fn a_linked_reply_comes_with_what_it_answers_and_nothing_else() {
         matches!(placed, ClientResponse::Placed { .. }),
         "{placed:?}"
     );
+    assert_eq!(link(&jo, community, beans, line[3]).await, None, "not yet");
     jo.pull_community_from(&community, peer.id()).await.unwrap();
-    assert_eq!(link(&jo, community, beans, line[3]).await, Ok(false));
+    assert_eq!(link(&jo, community, beans, line[3]).await, nowhere);
 
     // Nobody answers.
     alice.shutdown().await.unwrap();
     drop(_router);
-    let failed = link(&jo, community, tomatoes, line[5]).await.unwrap_err();
-    assert!(failed.contains("no node"), "{failed}");
+    assert_eq!(
+        link(&jo, community, tomatoes, line[5]).await,
+        Some(LinkedReply::NotAsked)
+    );
 }

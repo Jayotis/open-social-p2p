@@ -7,6 +7,7 @@ import '../community_notes.dart';
 import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
+import '../osp_codes.dart';
 import '../report.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
@@ -44,7 +45,8 @@ class ThreadLook {
 }
 
 /// Opens the thread [post] starts in [community], or what's under one reply
-/// of it, and comes back once she has left it.
+/// of it, and comes back once she has left it. [missing] says that a reply a
+/// link named isn't in it.
 Future<void> openCommunityThread(
   BuildContext context,
   HomeNode node, {
@@ -52,6 +54,7 @@ Future<void> openCommunityThread(
   required String communityName,
   required String post,
   String? under,
+  String? missing,
 }) async {
   final look = ThreadLook();
   await Navigator.of(context).push(
@@ -62,6 +65,7 @@ Future<void> openCommunityThread(
         communityName: communityName,
         post: post,
         under: under,
+        missing: missing,
         look: look,
       ),
     ),
@@ -87,6 +91,7 @@ class CommunityThreadScreen extends StatefulWidget {
     required this.post,
     required this.look,
     this.under,
+    this.missing,
   });
 
   final HomeNode node;
@@ -96,6 +101,10 @@ class CommunityThreadScreen extends StatefulWidget {
 
   /// Only what's under this reply, with what it answers at the top.
   final String? under;
+
+  /// Said over the replies, with *Look for more*: the one a link named isn't
+  /// among them.
+  final String? missing;
   final ThreadLook look;
 
   @override
@@ -639,6 +648,17 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     await _again(item.parent);
   }
 
+  /// Shares a link to the thread, or to [item] in it.
+  Future<void> _share([CommunityReplyItem? item]) => shareInCommunity(
+    context,
+    _node,
+    community: widget.community,
+    name: widget.communityName,
+    post: widget.post,
+    reply: item?.id,
+    text: item == null ? _view?.post.post?.text : item.text,
+  );
+
   /// Closes the thread, or opens it again.
   Future<void> _close(bool close) async {
     if (!await _sure(
@@ -716,6 +736,19 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
             child: Text(widget.communityName),
           ),
           actions: [
+            IconButton(
+              tooltip: 'Share',
+              icon: const Icon(Icons.share_outlined),
+              onPressed: _online && view != null && view.post.notShown == null
+                  ? () => _share(
+                      widget.under == null
+                          ? null
+                          : view.above
+                                .where((r) => r.id == widget.under)
+                                .firstOrNull,
+                    )
+                  : null,
+            ),
             PopupMenuButton<bool>(
               initialValue: _newest,
               onSelected: _order,
@@ -983,7 +1016,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   Widget _top(BuildContext context, CommunityThreadView view) {
     final theme = Theme.of(context);
     final p = view.post;
-    final lines = readingWords(view.reading);
+    final lines = [?widget.missing, ...readingWords(view.reading)];
+    final lookForMore =
+        _online && (view.reading.lookForMore || widget.missing != null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1017,7 +1052,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
               },
             ),
           ),
-        if (lines.isNotEmpty || view.reading.lookForMore || _looked != null)
+        if (lines.isNotEmpty || lookForMore || _looked != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
             child: Column(
@@ -1030,7 +1065,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
                     padding: const EdgeInsets.only(top: Space.xs),
                     child: Text(_looked!, style: theme.textTheme.bodyMedium),
                   ),
-                if (view.reading.lookForMore)
+                if (lookForMore)
                   TextButton(
                     onPressed: _looking ? null : _lookForMore,
                     child: Text(_looking ? 'Looking…' : 'Look for more'),
@@ -1125,6 +1160,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     onFold: onFold,
     onBlocked: _load,
     onDelete: _online ? () => _delete(r) : null,
+    onShare: _online ? () => _share(r) : null,
     actions: r.notShown != null
         ? null
         : _actions(view, r.id, r.reactions, r.otherReactions, () => _answer(r)),
@@ -1313,6 +1349,7 @@ class CommunityReplyTile extends StatelessWidget {
     required this.onFold,
     this.onBlocked,
     this.onDelete,
+    this.onShare,
     this.actions,
   });
 
@@ -1332,6 +1369,9 @@ class CommunityReplyTile extends StatelessWidget {
 
   /// Takes her own back. Null while her node can't be reached.
   final VoidCallback? onDelete;
+
+  /// Shares a link to it. Null while her node can't be reached.
+  final VoidCallback? onShare;
 
   /// The reactions on it, and what she can do about it. Null for one that
   /// isn't shown.
@@ -1433,6 +1473,11 @@ class CommunityReplyTile extends StatelessWidget {
                         icon: const Icon(Icons.more_horiz, size: 20),
                         itemBuilder: (_) => [
                           PopupMenuItem(
+                            enabled: onShare != null,
+                            onTap: onShare,
+                            child: const Text('Share'),
+                          ),
+                          PopupMenuItem(
                             enabled: onDelete != null,
                             onTap: onDelete,
                             child: const Text('Delete'),
@@ -1446,6 +1491,7 @@ class CommunityReplyTile extends StatelessWidget {
                         name: item.author,
                         onReport: () => openReport(reportUri(reply: item.id)),
                         onBlocked: onBlocked,
+                        onShare: onShare,
                       ),
                   ],
                 ),
@@ -1478,6 +1524,7 @@ class _PersonMenu extends StatelessWidget {
     required this.name,
     required this.onReport,
     this.onBlocked,
+    this.onShare,
   });
 
   final HomeNode node;
@@ -1486,17 +1533,24 @@ class _PersonMenu extends StatelessWidget {
   final VoidCallback onReport;
   final VoidCallback? onBlocked;
 
+  /// Shares what they wrote. Null where that's offered elsewhere, or can't
+  /// be done now.
+  final VoidCallback? onShare;
+
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
     tooltip: 'More about $name',
     icon: const Icon(Icons.more_horiz, size: 20),
     onSelected: (choice) async {
+      if (choice == 'share') return onShare?.call();
       if (choice == 'report') return onReport();
       if (await blockPerson(context, node, identity: identity, name: name)) {
         onBlocked?.call();
       }
     },
     itemBuilder: (_) => [
+      if (onShare != null)
+        const PopupMenuItem(value: 'share', child: Text('Share')),
       PopupMenuItem(
         value: 'block',
         enabled: node.reachability == Reachability.online,

@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_and_nodes`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -72,6 +72,15 @@ abstract class OspApp implements RustOpaqueInterface {
   /// a fault of the app's own, which says nothing of the node.
   Future<NodeAnswer> checkNode();
 
+  /// A link to a community, to a thread in it, or to a reply in that (Doc
+  /// 46, R6), with this node as where to read it: whoever gets it learns
+  /// that this node carries the community.
+  Future<String> codeForCommunity({
+    required String id,
+    String? post,
+    String? reply,
+  });
+
   /// An OSP code for someone (ADR 0039 §4): the owner, or anyone whose
   /// profile the node holds.
   Future<String> codeForPerson({required String identity});
@@ -112,7 +121,8 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Reads a community's code: its ID, then the media endpoints of up to 8
   /// nodes to reach it through, apart by spaces, one named twice counted
-  /// once. Nothing is sent. It fails with what's wrong with the code.
+  /// once. Or a link to it, or to something in it (Doc 46, R6). Nothing is
+  /// sent. It fails with what's wrong with the code.
   Future<CommunityCode> communityCode({required String code});
 
   /// Takes back a reply or a reaction of the owner's.
@@ -134,12 +144,41 @@ abstract class OspApp implements RustOpaqueInterface {
   /// it. Nobody is asked.
   bool communityEmojiReply({required String text});
 
+  /// She opened a link into a community her node carries: what of it is on
+  /// the node. A reply the node lacks is asked for first, with what it
+  /// answers, which takes half a minute at most.
+  Future<LinkedIn> communityLinked({
+    required String id,
+    required String post,
+    String? reply,
+  });
+
+  /// Looks at a community without subscribing, as the node `from` shows it
+  /// (Doc 46, R7), or reads on in it: what her node holds of it then.
+  Future<LookedAt> communityLook({required String id, required String from});
+
   /// *Look for more*: the node asks others for replies of the thread it
   /// doesn't hold, once (ADR 0049, 6.4). It can take a minute.
   Future<CommunityLookedFor> communityLookForMore({
     required String id,
     required String post,
   });
+
+  /// Her node forgets what it read of a community she looked at.
+  Future<void> communityLookForget({required String id});
+
+  /// Opens a thread of a community she looks at, or reads on in it: its
+  /// next 100 replies, from the same node. All of it that her node holds
+  /// then, the oldest first.
+  Future<LookedInThread> communityLookIn({
+    required String id,
+    required String post,
+    required String from,
+  });
+
+  /// The communities she looked at that her node still holds something of,
+  /// the one she read most lately first.
+  Future<List<CommunityLook>> communityLooks();
 
   /// `media_url`, for a file of a post in a community: the node gets one
   /// it lacks from that community's nodes, and nobody else hears of it.
@@ -1174,6 +1213,46 @@ class CommunityDestination {
           name == other.name &&
           may == other.may &&
           profile == other.profile;
+}
+
+/// A community she looked at, and what her node still holds of it.
+class CommunityLook {
+  final String id;
+  final String? name;
+
+  /// The node it's read from.
+  final String from;
+  final PlatformInt64 bytes;
+
+  /// When it goes.
+  final PlatformInt64 untilMs;
+
+  const CommunityLook({
+    required this.id,
+    this.name,
+    required this.from,
+    required this.bytes,
+    required this.untilMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      from.hashCode ^
+      bytes.hashCode ^
+      untilMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityLook &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          from == other.from &&
+          bytes == other.bytes &&
+          untilMs == other.untilMs;
 }
 
 /// What a look for more brought.
@@ -2327,6 +2406,183 @@ enum LineKind {
   creditedEarly,
 }
 
+/// What of a link into a community her node carries is on it.
+enum LinkedIn {
+  /// All the link names.
+  here,
+
+  /// The thread, and not the reply: the nodes that answered don't give it.
+  noReply,
+
+  /// The thread, and not the reply, and no node could be asked just now.
+  notAsked,
+
+  /// Not even the post.
+  noPost,
+}
+
+/// A community she looks at without subscribing, as one node shows it (Doc
+/// 46, R7).
+class LookedAt {
+  /// From its founding record, which her node checked.
+  final String? name;
+
+  /// The newest first.
+  final List<LookedAtPost> posts;
+
+  /// That node has more of them.
+  final bool more;
+
+  /// Her node has no more room for looking around, and read no further.
+  final bool full;
+
+  const LookedAt({
+    this.name,
+    required this.posts,
+    required this.more,
+    required this.full,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ posts.hashCode ^ more.hashCode ^ full.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAt &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          posts == other.posts &&
+          more == other.more &&
+          full == other.full;
+}
+
+/// A post there. Nobody's name: a profile goes to a community's nodes only.
+class LookedAtPost {
+  final String id;
+  final String authorIdentity;
+  final PlatformInt64 placedMs;
+
+  /// Empty if it isn't shown, and `not_shown` says why.
+  final String text;
+
+  /// Photos and videos it has. Looking fetches none.
+  final int files;
+  final CommunityNotShown? notShown;
+
+  const LookedAtPost({
+    required this.id,
+    required this.authorIdentity,
+    required this.placedMs,
+    required this.text,
+    required this.files,
+    this.notShown,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      authorIdentity.hashCode ^
+      placedMs.hashCode ^
+      text.hashCode ^
+      files.hashCode ^
+      notShown.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAtPost &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          authorIdentity == other.authorIdentity &&
+          placedMs == other.placedMs &&
+          text == other.text &&
+          files == other.files &&
+          notShown == other.notShown;
+}
+
+class LookedAtReply {
+  final String id;
+  final String? parent;
+  final String authorIdentity;
+  final PlatformInt64 publishedMs;
+  final String? text;
+  final CommunityNotShown? notShown;
+  final LookedAtStanding checked;
+
+  const LookedAtReply({
+    required this.id,
+    this.parent,
+    required this.authorIdentity,
+    required this.publishedMs,
+    this.text,
+    this.notShown,
+    required this.checked,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      parent.hashCode ^
+      authorIdentity.hashCode ^
+      publishedMs.hashCode ^
+      text.hashCode ^
+      notShown.hashCode ^
+      checked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAtReply &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          parent == other.parent &&
+          authorIdentity == other.authorIdentity &&
+          publishedMs == other.publishedMs &&
+          text == other.text &&
+          notShown == other.notShown &&
+          checked == other.checked;
+}
+
+/// What a reply says its author is there, and whether her node could check
+/// it.
+enum LookedAtStanding {
+  /// Nothing: an emoji, which anyone may send.
+  noneNamed,
+
+  /// A founding member, by the founding record.
+  founding,
+
+  /// Somebody a member's node vouched for. Not checked.
+  unchecked,
+}
+
+/// A thread there, as far as it was read.
+class LookedInThread {
+  final List<LookedAtReply> replies;
+  final bool more;
+  final bool full;
+
+  const LookedInThread({
+    required this.replies,
+    required this.more,
+    required this.full,
+  });
+
+  @override
+  int get hashCode => replies.hashCode ^ more.hashCode ^ full.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedInThread &&
+          runtimeType == other.runtimeType &&
+          replies == other.replies &&
+          more == other.more &&
+          full == other.full;
+}
+
 enum MachineState { heardOf, met, answeredLately, faded }
 
 class Media {
@@ -3217,31 +3473,40 @@ class ShareCard {
           lines == other.lines;
 }
 
-/// What an OSP code shares (ADR 0039 §4): a person, or a post and its
-/// author.
+/// What an OSP code shares (ADR 0039 §4): a person, a post and its author,
+/// or something in a community (Doc 46, R6).
 class SharedCode {
   /// The code, written out in full.
   final String code;
 
-  /// The invite code inside it: the person's, or the post author's.
+  /// The invite code inside it: the person's, or the post author's. Empty
+  /// for a community, which is nobody's.
   final String invite;
 
-  /// The person, or the post's author.
+  /// The person, or the post's author. Empty for a community.
   final String actor;
 
   /// The post's ID, for a post code.
   final String? post;
+
+  /// Instead of all those, for a community code.
+  final SharedCommunity? community;
 
   const SharedCode({
     required this.code,
     required this.invite,
     required this.actor,
     this.post,
+    this.community,
   });
 
   @override
   int get hashCode =>
-      code.hashCode ^ invite.hashCode ^ actor.hashCode ^ post.hashCode;
+      code.hashCode ^
+      invite.hashCode ^
+      actor.hashCode ^
+      post.hashCode ^
+      community.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3251,7 +3516,39 @@ class SharedCode {
           code == other.code &&
           invite == other.invite &&
           actor == other.actor &&
-          post == other.post;
+          post == other.post &&
+          community == other.community;
+}
+
+/// A community, or a thread or reply in it, and where to read it.
+class SharedCommunity {
+  final String id;
+  final String? post;
+  final String? reply;
+
+  /// Nodes that carry it, by their media endpoints; at least one.
+  final List<String> nodes;
+
+  const SharedCommunity({
+    required this.id,
+    this.post,
+    this.reply,
+    required this.nodes,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ post.hashCode ^ reply.hashCode ^ nodes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SharedCommunity &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          post == other.post &&
+          reply == other.reply &&
+          nodes == other.nodes;
 }
 
 /// Where the paths through someone's side came from.

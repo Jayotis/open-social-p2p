@@ -528,11 +528,11 @@ fn requests() -> Vec<Sample> {
         ),
         sent("App CommunityVisits", &Q::CommunityVisits),
         sent(
-            "App CommunityReplyOpen",
-            &Q::CommunityReplyOpen {
+            "App CommunityLinked",
+            &Q::CommunityLinked {
                 community: c,
                 post: id(49),
-                reply: id(53),
+                reply: Some(id(53)),
             },
         ),
         sent(
@@ -1456,8 +1456,11 @@ fn answers() -> Vec<Sample> {
             },
         ),
         sent(
-            "App answer CommunityReplyHere",
-            &A::CommunityReplyHere { here: true },
+            "App answer CommunityLinked",
+            &A::CommunityLinked {
+                post: true,
+                reply: Some(crate::rpc::LinkedReply::Here),
+            },
         ),
         sent(
             "App answer CommunityThreadOpened",

@@ -25,8 +25,8 @@ use osp_client::{
             SentStatus, TrustInfo,
         },
         social::ReplyPolicy,
-        universe, BlobHash, CommunityId, EndpointId, FollowTicket, MediaKind, ObjectId, OspCode,
-        ProfileLink, PublicKey,
+        universe, BlobHash, CommunityId, CommunityLink, EndpointId, FollowTicket, MediaKind,
+        ObjectId, OspCode, ProfileLink, PublicKey,
     },
     Client, ClientOptions, NoContact, NodeCheck, Pairing, ProfilePicture,
 };
@@ -2618,6 +2618,171 @@ impl OspApp {
         Ok(OspCode::Post { id, by }.to_string())
     }
 
+    /// A link to a community, to a thread in it, or to a reply in that (Doc
+    /// 46, R6), with this node as where to read it: whoever gets it learns
+    /// that this node carries the community.
+    pub async fn code_for_community(
+        &self,
+        id: String,
+        post: Option<String>,
+        reply: Option<String>,
+    ) -> Result<String> {
+        let ClientResponse::Status(status) = self.client.request(&ClientRequest::Status).await?
+        else {
+            bail!("unexpected reply to Status");
+        };
+        let Some(media) = status.endpoints.and_then(|own| own.media) else {
+            bail!("others have no way to reach your node just now, so a link would open nothing");
+        };
+        Ok(OspCode::Community(CommunityLink {
+            community: id.parse()?,
+            post: post.map(|id| id.parse()).transpose()?,
+            reply: reply.map(|id| id.parse()).transpose()?,
+            from: vec![media],
+        })
+        .to_string())
+    }
+
+    /// She opened a link into a community her node carries: what of it is on
+    /// the node. A reply the node lacks is asked for first, with what it
+    /// answers, which takes half a minute at most.
+    pub async fn community_linked(
+        &self,
+        id: String,
+        post: String,
+        reply: Option<String>,
+    ) -> Result<LinkedIn> {
+        let ClientResponse::CommunityLinked { post, reply } = self
+            .client
+            .request(&ClientRequest::CommunityLinked {
+                community: id.parse()?,
+                post: post.parse()?,
+                reply: reply.map(|id| id.parse()).transpose()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityLinked");
+        };
+        Ok(match (post, reply) {
+            (false, _) => LinkedIn::NoPost,
+            (true, None | Some(rpc::LinkedReply::Here)) => LinkedIn::Here,
+            (true, Some(rpc::LinkedReply::Nowhere)) => LinkedIn::NoReply,
+            (true, Some(rpc::LinkedReply::NotAsked | rpc::LinkedReply::Unknown)) => {
+                LinkedIn::NotAsked
+            }
+        })
+    }
+
+    /// Looks at a community without subscribing, as the node `from` shows it
+    /// (Doc 46, R7), or reads on in it: what her node holds of it then.
+    pub async fn community_look(&self, id: String, from: String) -> Result<LookedAt> {
+        let ClientResponse::CommunityVisited {
+            name,
+            threads,
+            more,
+            full,
+        } = self
+            .client
+            .request(&ClientRequest::CommunityVisit {
+                community: id.parse()?,
+                from: from.parse()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityVisit");
+        };
+        Ok(LookedAt {
+            name,
+            posts: threads
+                .into_iter()
+                .map(|t| LookedAtPost {
+                    id: t.post.to_string(),
+                    author_identity: t.author.to_string(),
+                    placed_ms: t.published_ms,
+                    text: t.content,
+                    files: t.files,
+                    not_shown: t.not_shown.map(CommunityNotShown::from),
+                })
+                .collect(),
+            more,
+            full,
+        })
+    }
+
+    /// Opens a thread of a community she looks at, or reads on in it: its
+    /// next 100 replies, from the same node. All of it that her node holds
+    /// then, the oldest first.
+    pub async fn community_look_in(
+        &self,
+        id: String,
+        post: String,
+        from: String,
+    ) -> Result<LookedInThread> {
+        let ClientResponse::CommunityVisitedThread {
+            replies,
+            more,
+            full,
+        } = self
+            .client
+            .request(&ClientRequest::CommunityVisitThread {
+                community: id.parse()?,
+                post: post.parse()?,
+                from: from.parse()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityVisitThread");
+        };
+        Ok(LookedInThread {
+            replies: replies
+                .into_iter()
+                .map(|r| LookedAtReply {
+                    id: r.reply.to_string(),
+                    parent: r.parent.map(|id| id.to_string()),
+                    author_identity: r.author.to_string(),
+                    published_ms: r.published_ms,
+                    text: r.text,
+                    not_shown: r.not_shown.map(CommunityNotShown::from),
+                    checked: match r.basis {
+                        rpc::VisitedBasis::None => LookedAtStanding::NoneNamed,
+                        rpc::VisitedBasis::Founding => LookedAtStanding::Founding,
+                        rpc::VisitedBasis::Unchecked => LookedAtStanding::Unchecked,
+                    },
+                })
+                .collect(),
+            more,
+            full,
+        })
+    }
+
+    /// The communities she looked at that her node still holds something of,
+    /// the one she read most lately first.
+    pub async fn community_looks(&self) -> Result<Vec<CommunityLook>> {
+        let ClientResponse::CommunityVisits { visits } =
+            self.client.request(&ClientRequest::CommunityVisits).await?
+        else {
+            bail!("unexpected reply to CommunityVisits");
+        };
+        Ok(visits
+            .into_iter()
+            .map(|v| CommunityLook {
+                id: v.community.to_string(),
+                name: v.name,
+                from: v.from.to_string(),
+                bytes: v.bytes as i64,
+                until_ms: v.until_ms,
+            })
+            .collect())
+    }
+
+    /// Her node forgets what it read of a community she looked at.
+    pub async fn community_look_forget(&self, id: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityVisitForget {
+            community: id.parse()?,
+        })
+        .await
+    }
+
     async fn invite_for(&self, identity: &str) -> Result<FollowTicket> {
         let actor = identity.parse()?;
         match self
@@ -3072,6 +3237,82 @@ pub struct SharedCommunity {
     pub reply: Option<String>,
     /// Nodes that carry it, by their media endpoints; at least one.
     pub nodes: Vec<String>,
+}
+
+/// What of a link into a community her node carries is on it.
+pub enum LinkedIn {
+    /// All the link names.
+    Here,
+    /// The thread, and not the reply: the nodes that answered don't give it.
+    NoReply,
+    /// The thread, and not the reply, and no node could be asked just now.
+    NotAsked,
+    /// Not even the post.
+    NoPost,
+}
+
+/// A community she looks at without subscribing, as one node shows it (Doc
+/// 46, R7).
+pub struct LookedAt {
+    /// From its founding record, which her node checked.
+    pub name: Option<String>,
+    /// The newest first.
+    pub posts: Vec<LookedAtPost>,
+    /// That node has more of them.
+    pub more: bool,
+    /// Her node has no more room for looking around, and read no further.
+    pub full: bool,
+}
+
+/// A post there. Nobody's name: a profile goes to a community's nodes only.
+pub struct LookedAtPost {
+    pub id: String,
+    pub author_identity: String,
+    pub placed_ms: i64,
+    /// Empty if it isn't shown, and `not_shown` says why.
+    pub text: String,
+    /// Photos and videos it has. Looking fetches none.
+    pub files: u32,
+    pub not_shown: Option<CommunityNotShown>,
+}
+
+/// A thread there, as far as it was read.
+pub struct LookedInThread {
+    pub replies: Vec<LookedAtReply>,
+    pub more: bool,
+    pub full: bool,
+}
+
+pub struct LookedAtReply {
+    pub id: String,
+    pub parent: Option<String>,
+    pub author_identity: String,
+    pub published_ms: i64,
+    pub text: Option<String>,
+    pub not_shown: Option<CommunityNotShown>,
+    pub checked: LookedAtStanding,
+}
+
+/// What a reply says its author is there, and whether her node could check
+/// it.
+pub enum LookedAtStanding {
+    /// Nothing: an emoji, which anyone may send.
+    NoneNamed,
+    /// A founding member, by the founding record.
+    Founding,
+    /// Somebody a member's node vouched for. Not checked.
+    Unchecked,
+}
+
+/// A community she looked at, and what her node still holds of it.
+pub struct CommunityLook {
+    pub id: String,
+    pub name: Option<String>,
+    /// The node it's read from.
+    pub from: String,
+    pub bytes: i64,
+    /// When it goes.
+    pub until_ms: i64,
 }
 
 /// A community and the nodes to reach it through, from its code (4.7's) or

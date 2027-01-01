@@ -9,6 +9,7 @@ import '../widgets/empty_state.dart';
 import '../widgets/person_tile.dart';
 import '../widgets/post_card.dart';
 import '../widgets/sky_bar.dart';
+import 'community_look_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// The Front Page (ADR 0046 §3.5), behind a switch in Advanced until P12's
@@ -136,8 +137,17 @@ class _FrontPageTabState extends State<FrontPageTab> {
     title: const Text('Subscriptions'),
     subtitle: const Text('The communities your node works for'),
     trailing: const Icon(Icons.chevron_right),
-    onTap: () =>
-        widget.open(SubscriptionsScreen(communities: widget.node.communities)),
+    onTap: () => widget.open(
+      SubscriptionsScreen(
+        communities: widget.node.communities,
+        // In place of the sheet: that's read once she wants to subscribe.
+        onLook: (context, code) => Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => CommunityLookScreen(node: widget.node, code: code),
+          ),
+        ),
+      ),
+    ),
   );
 
   /// The switch between the two views, and under Joined her subscriptions.
