@@ -16,7 +16,8 @@
 //!   falls back to the signer the receiver logged, and a receiver whose
 //!   logged signer differs from the world's is listed.
 //! - **The day's worker** from the assignment the receiver kept, checked
-//!   here again: the endpoint's signature and the profile binding it. The
+//!   here again: the endpoint's signature and the worker's own word that
+//!   it's theirs. The
 //!   world's own map of endpoints to identities is checked against it. A
 //!   shared node's endpoint (part 2) works for several: there the world's
 //!   word for a day is the worker the node had fixed when the harness
@@ -153,7 +154,8 @@ pub enum Cause {
     /// No checked assignment kept for the endpoint-day names the subject,
     /// or the world says the endpoint is someone else's.
     WrongIdentity,
-    /// An assignment names the subject, but no profile binds the endpoint.
+    /// An assignment names the subject, who didn't say the endpoint is
+    /// theirs.
     Unbound,
     /// Everything it served that day was the subject's own.
     OwnPosts,
@@ -196,7 +198,7 @@ impl Cause {
             Cause::NotFoundValid => "a record not yet found valid",
             Cause::Waited => "a record that had waited for another",
             Cause::WrongIdentity => "the wrong identity",
-            Cause::Unbound => "an endpoint no profile bound",
+            Cause::Unbound => "an endpoint nobody bound",
             Cause::Blocked => "an endpoint blocked for bad data or a conflict",
             Cause::Twice => "a day credited twice",
             Cause::NoMember => "records no member stands behind",
@@ -1071,7 +1073,7 @@ pub fn judge_node(world: &World, r: usize, log: &[Logged], before: usize, j: &mu
 
 fn check(
     a: &DayAssignment,
-    profile: Option<&SignedObject>,
+    word: Option<&SignedObject>,
     endpoint: &EndpointId,
     community: &str,
     day: i64,
@@ -1080,22 +1082,22 @@ fn check(
     if a.endpoint != *endpoint || a.community.to_string() != community || a.day != day {
         return fail("it's for another endpoint, community or day");
     }
-    let Some(profile) = profile else {
-        return fail("no profile logged with it");
+    let Some(word) = word else {
+        return fail("no word of the worker's logged with it");
     };
-    let person = match profile.verify() {
-        Ok(Payload::Person(p)) => p,
-        Ok(_) => return fail("its profile isn't one"),
-        Err(e) => return Err((format!("its profile: {e:#}"), false)),
+    let theirs = match word.verify() {
+        Ok(Payload::Serves(s)) => s,
+        Ok(_) => return fail("what came with it doesn't say whose the endpoint is"),
+        Err(e) => return Err((format!("the worker's word: {e:#}"), false)),
     };
     if let Err(e) = a.verify() {
         return Err((format!("{e:#}"), false));
     }
-    if person.actor != a.identity {
-        return fail("the profile is another identity's");
+    if theirs.actor != a.identity {
+        return fail("the word is another identity's");
     }
-    if !osp_proto::work::binds(&person, &a.endpoint) {
-        return Err(("the profile doesn't bind the endpoint".into(), true));
+    if theirs.endpoint != a.endpoint {
+        return Err(("the worker doesn't say the endpoint is theirs".into(), true));
     }
     Ok(())
 }
@@ -1775,12 +1777,12 @@ fn judge_one(
                 } else {
                     h.failed += 1;
                 }
-                if let Some((a, profile)) = answer {
-                    let profile = evidence.get(&profile.to_string());
+                if let Some((a, word)) = answer {
+                    let word = evidence.get(&word.to_string());
                     h.given.push(Given {
                         identity: a.identity,
                         taken_as: None,
-                        check: check(a, profile, endpoint, &community.to_string(), *day),
+                        check: check(a, word, endpoint, &community.to_string(), *day),
                         at_ms: *at_ms,
                     });
                 }
@@ -1791,16 +1793,16 @@ fn judge_one(
                 day,
                 taken_as,
                 assignment,
-                profile,
+                word,
                 at_ms,
                 ..
             } => {
-                let profile = evidence.get(&profile.to_string());
+                let word = evidence.get(&word.to_string());
                 let c = community.to_string();
                 let given = Given {
                     identity: assignment.identity,
                     taken_as: Some(*taken_as),
-                    check: check(assignment, profile, endpoint, &c, *day),
+                    check: check(assignment, word, endpoint, &c, *day),
                     at_ms: *at_ms,
                 };
                 history
@@ -2403,7 +2405,7 @@ fn missed_reason<'k>(
 #[cfg(test)]
 mod tests {
     use osp_proto::{
-        CommunityId, ObjectId, Person, SecretKey, community::CommunityId as C, work::DayAssignment,
+        CommunityId, ObjectId, SecretKey, community::CommunityId as C, work::DayAssignment,
     };
 
     use super::*;
@@ -2470,20 +2472,15 @@ mod tests {
         h
     }
 
-    /// `identity`'s profile, binding Bob's media endpoint if `binds`.
-    fn profile(identity: u8, binds: bool) -> SignedObject {
-        let person = Person {
+    /// `identity`'s word that Bob's media endpoint is theirs if `binds`, or
+    /// that another one is.
+    fn word(identity: u8, binds: bool) -> SignedObject {
+        let theirs = osp_proto::types::Serves {
             actor: key(identity).public(),
-            name: "someone".into(),
-            summary: None,
-            discoverable: false,
-            nodes: if binds { vec![key(3).public()] } else { vec![] },
-            media_endpoints: vec![],
-            icon: None,
-            attachment: Vec::new(),
+            endpoint: if binds { bob() } else { key(4).public() },
             published: "2026-12-01T12:00:00.000Z".into(),
         };
-        SignedObject::sign(&key(identity), &Payload::Person(person)).unwrap()
+        SignedObject::sign(&key(identity), &Payload::Serves(theirs)).unwrap()
     }
 
     fn bob() -> EndpointId {
@@ -2514,13 +2511,13 @@ mod tests {
         }
     }
 
-    /// Bob's endpoint names `worker` for the day, with `worker`'s profile.
+    /// Bob's endpoint names `worker` for the day, with `worker`'s word.
     fn taken(worker: u8, binds: bool) -> Vec<StandingEvent> {
-        let profile = profile(worker, binds);
+        let word = word(worker, binds);
         vec![
             StandingEvent::Evidence {
-                id: profile.id(),
-                object: profile.clone(),
+                id: word.id(),
+                object: word.clone(),
             },
             StandingEvent::WorkerTaken {
                 community: community(),
@@ -2530,7 +2527,7 @@ mod tests {
                 taken_as: TakenAs::Kept { credited: true },
                 limit: None,
                 assignment: DayAssignment::sign(&key(3), community(), DAY, key(worker).public()),
-                profile: profile.id(),
+                word: word.id(),
                 at_ms: T + 1,
             },
         ]
@@ -2778,7 +2775,7 @@ mod tests {
         e.extend(taken(2, true));
         e.push(credited(1, true, T + 1));
         assert_eq!(causes(&judged("Kim", e)), [Cause::WrongIdentity]);
-        // Named Alice, whose profile doesn't bind Bob's endpoint.
+        // Named Alice, whose word isn't of Bob's endpoint.
         let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
         e.extend(taken(1, false));
         e.push(credited(1, true, T + 1));
@@ -4345,15 +4342,15 @@ mod tests {
     }
 
     /// Kim's node asks Bob's endpoint whose day it was and refuses the
-    /// answer: it names Bob, whose profile doesn't bind the endpoint.
+    /// answer: it names Bob, who doesn't say the endpoint is his.
     fn refused_for_the_binding() -> Vec<StandingEvent> {
-        let profile = profile(2, false);
+        let word = word(2, false);
         vec![
             asked(0),
             came(Some(0), CameAs::Stored { woke: 0 }),
             StandingEvent::Evidence {
-                id: profile.id(),
-                object: profile.clone(),
+                id: word.id(),
+                object: word.clone(),
             },
             StandingEvent::WorkerAsked {
                 community: community(),
@@ -4365,11 +4362,11 @@ mod tests {
                 community: community(),
                 endpoint: bob(),
                 day: DAY,
-                why: "the profile doesn't bind the endpoint".into(),
+                why: "the identity doesn't say this endpoint is theirs".into(),
                 refused: true,
                 answer: Some((
                     DayAssignment::sign(&key(3), community(), DAY, key(2).public()),
-                    profile.id(),
+                    word.id(),
                 )),
                 at_ms: T + 2,
             },
@@ -4385,7 +4382,7 @@ mod tests {
                 .map(|m| m.reason)
                 .collect()
         };
-        // Part 6: the harness had Bob's profile bind no media endpoint.
+        // Part 6: the harness had Bob bind no media endpoint.
         let mut unbound = nodes();
         unbound[1].unbound = true;
         assert_eq!(reasons(unbound.clone()), [Reason::Unbound]);
@@ -4398,13 +4395,13 @@ mod tests {
             reasons(nodes())
         );
         // Unbound by the harness, and the answer fails another check (it
-        // names Alice, with Bob's profile): a refused answer still.
+        // names Alice, with Bob's word): a refused answer still.
         let mut other = refused_for_the_binding();
         if let Some(StandingEvent::WorkerFailed { answer, .. }) = other.last_mut() {
-            let profile = profile(2, false);
+            let word = word(2, false);
             *answer = Some((
                 DayAssignment::sign(&key(3), community(), DAY, key(1).public()),
-                profile.id(),
+                word.id(),
             ));
         }
         let j = judged_in(unbound, "Alice", other);
@@ -4509,7 +4506,7 @@ mod tests {
     }
 
     /// Served, asked, lacked and checked; Bob's endpoint names `named`,
-    /// whose profile binds it; and Kim credits `named`.
+    /// whose word it has; and Kim credits `named`.
     fn named(named: u8) -> Vec<StandingEvent> {
         let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
         e.extend(taken(named, true));

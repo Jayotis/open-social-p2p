@@ -1034,11 +1034,12 @@ pub enum CommunityResponse {
         reason: String,
     },
     /// The answer to `worker`: the day's assignment, signed by the
-    /// answering endpoint, and its worker's profile, which binds it. The
-    /// asking node never sends either on.
+    /// answering endpoint, and its worker's word that the endpoint is
+    /// theirs. The asking node never sends either on.
     Worker {
         assignment: crate::work::DayAssignment,
-        profile: crate::SignedObject,
+        /// A [`Serves`](crate::types::Serves), as signed.
+        word: crate::SignedObject,
     },
     /// The answer to `profiles`: those it holds and may give, as signed,
     /// up to [`MAX_GET_PAGE_BYTES`] (at least one). The asking node checks

@@ -94,7 +94,9 @@
 //! owner, Sam and Jo. The node holds one owner's keys, as every node does:
 //! Sam and Jo are keys of the harness's, each with a profile binding the
 //! node and media endpoint Kim's binds, which the node keeps as a profile
-//! received (`Node::keep_profile`). Who it carries each community for is
+//! received (`Node::keep_profile`), and each one's word that the node's
+//! endpoint is theirs (`Node::keep_worker_word`), as its answers to `worker`
+//! carry it. Who it carries each community for is
 //! the node's test-only setting (`Node::set_day_worker_candidates`), which
 //! the harness sets when it subscribes, again after each restart (it's kept
 //! in memory only), and changes twice. Everything past that is the node's
@@ -1384,6 +1386,19 @@ struct Member {
     household: Option<Household>,
 }
 
+/// The word of the identity with `key` that `endpoint` is theirs, for the
+/// node it's on, which doesn't have that key (ADR 0048, 5.1).
+fn worker_word(key: &SecretKey, endpoint: iroh::EndpointId) -> Result<SignedObject> {
+    SignedObject::sign(
+        key,
+        &Payload::Serves(osp_proto::types::Serves {
+            actor: key.public(),
+            endpoint,
+            published: osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64),
+        }),
+    )
+}
+
 /// A shared node's identities and what it carries (part 2).
 #[derive(Debug, Clone)]
 struct Household {
@@ -1392,6 +1407,9 @@ struct Household {
     /// The identities it carries each community of the world for, by
     /// their place in `keys`, as last set. None: not subscribed.
     carries: Vec<Vec<usize>>,
+    /// Each one's word that the node's endpoint is theirs, but the owner's,
+    /// which the node signs itself.
+    words: Vec<SignedObject>,
 }
 
 struct Community {
@@ -2411,6 +2429,10 @@ impl World {
         let Some(h) = &member.household else {
             return;
         };
+        for word in &h.words {
+            // Signed by this harness, so it's one.
+            let _ = member.peer.node.keep_worker_word(word.clone());
+        }
         for (c, identities) in h.carries.iter().enumerate() {
             if !identities.is_empty() {
                 let keys = identities.iter().map(|&i| h.keys[i]).collect();
@@ -2495,8 +2517,10 @@ impl World {
             bail!("the shared node's profile doesn't check out");
         };
         let mut keys = vec![node.identity()];
+        let mut words = Vec::new();
         for name in plan.names.iter().skip(1) {
             let key = SecretKey::generate();
+            words.push(worker_word(&key, self.members[m].peer.media)?);
             let person = osp_proto::Person {
                 actor: key.public(),
                 name: name.clone(),
@@ -2535,6 +2559,7 @@ impl World {
         self.members[m].household = Some(Household {
             keys,
             carries: vec![Vec::new(); self.communities.len()],
+            words,
         });
         // It has run no round and carries nothing yet: no day's worker is
         // fixed, so what it carries applies from today.
@@ -2675,9 +2700,12 @@ impl World {
         ];
         let mut carries = vec![Vec::new(); self.communities.len()];
         carries[c] = vec![1];
+        // His word for the shared node's endpoint is there since he joined it.
+        let words = vec![worker_word(&key, self.members[m].peer.media)?];
         self.members[m].household = Some(Household {
             keys: vec![owner, key.public()],
             carries,
+            words,
         });
         self.set_carried(m);
         self.second = Some(m);
