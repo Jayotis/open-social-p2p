@@ -278,7 +278,7 @@ class PostCard extends StatelessWidget {
               ),
             ),
           for (final media in post.media)
-            _MediaTile(node: node, post: post, media: media),
+            MediaTile(node: node, post: post, media: media),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.xs, 0, Space.xs, Space.xs),
             child: Row(
@@ -313,8 +313,11 @@ class PostCard extends StatelessWidget {
   }
 }
 
-class _MediaTile extends StatelessWidget {
-  const _MediaTile({
+/// A photo, or a video's still, as large as the screen is wide. It opens
+/// whole. Shown, it's fetched by the node if it isn't there yet.
+class MediaTile extends StatelessWidget {
+  const MediaTile({
+    super.key,
     required this.node,
     required this.post,
     required this.media,
