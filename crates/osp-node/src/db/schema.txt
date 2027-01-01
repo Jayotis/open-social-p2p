@@ -9,9 +9,9 @@ index community_failed_by_time on community_failed: CREATE INDEX community_faile
 index community_file_evidence_by_time on community_file_evidence: CREATE INDEX community_file_evidence_by_time ON community_file_evidence(at_ms)
 index community_file_waits_by_time on community_file_waits: CREATE INDEX community_file_waits_by_time ON community_file_waits(at_ms)
 index community_kept_with_by_record on community_kept_with: CREATE INDEX community_kept_with_by_record ON community_kept_with(record)
-index community_live_by_actor on community_live: CREATE INDEX community_live_by_actor ON community_live(actor, scope, community)
 index community_live_by_community on community_live: CREATE INDEX community_live_by_community ON community_live(community, seq)
-index community_live_posters on community_live: CREATE INDEX community_live_posters ON community_live(community, actor, published_ms) WHERE scope = 'content'
+index community_live_posts on community_live: CREATE INDEX community_live_posts ON community_live(community, actor, published_ms) WHERE kind IN ('placement', 'fixture_note')
+index community_live_posts_by_actor on community_live: CREATE INDEX community_live_posts_by_actor ON community_live(actor, community) WHERE kind IN ('placement', 'fixture_note')
 index community_media_by_age on community_media: CREATE INDEX community_media_by_age ON community_media(community, published_ms)
 index community_media_by_community on community_media: CREATE INDEX community_media_by_community ON community_media(community, blob)
 index community_peers_by_kind on community_peers: CREATE INDEX community_peers_by_kind ON community_peers(kind, community)
@@ -38,8 +38,8 @@ index community_referral_asks_by_peer on community_referral_asks: CREATE INDEX c
 index community_referral_asks_by_time on community_referral_asks: CREATE INDEX community_referral_asks_by_time ON community_referral_asks(at_ms)
 index community_replies_by_age on community_replies: CREATE INDEX community_replies_by_age ON community_replies (community, published_ms, id)
 index community_replies_by_day on community_replies: CREATE INDEX community_replies_by_day ON community_replies (community, author, day)
-index community_replies_by_parent on community_replies: CREATE INDEX community_replies_by_parent ON community_replies (parent) WHERE parent IS NOT NULL
-index community_replies_by_thread on community_replies: CREATE INDEX community_replies_by_thread ON community_replies (community, thread)
+index community_replies_by_parent on community_replies: CREATE INDEX community_replies_by_parent ON community_replies (parent, published_ms) WHERE parent IS NOT NULL
+index community_replies_by_thread on community_replies: CREATE INDEX community_replies_by_thread ON community_replies (community, thread, published_ms)
 index community_replies_gone_by_thread on community_replies_gone: CREATE INDEX community_replies_gone_by_thread ON community_replies_gone (thread)
 index community_replies_opened on community_replies: CREATE INDEX community_replies_opened ON community_replies (community, thread, published_ms, id) WHERE opened
 index community_reply_tombstones_by_age on community_reply_tombstones: CREATE INDEX community_reply_tombstones_by_age ON community_reply_tombstones (community, newcomer, made_ms)
@@ -175,6 +175,8 @@ table community_lists_read on community_lists_read: CREATE TABLE community_lists
   index sqlite_autoindex_community_lists_read_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
   index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_looked on community_looked: CREATE TABLE community_looked ( community TEXT NOT NULL, thread TEXT NOT NULL, seq INTEGER NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, thread) ) WITHOUT ROWID
+  index sqlite_autoindex_community_looked_1 unique=1 origin=pk partial=0: community asc BINARY, thread asc BINARY
 table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, published_ms INTEGER NOT NULL, PRIMARY KEY (record, blob) )
   index sqlite_autoindex_community_media_1 unique=1 origin=pk partial=0: record asc BINARY, blob asc BINARY
 table community_members on community_members: CREATE TABLE community_members ( community TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (community, member) )

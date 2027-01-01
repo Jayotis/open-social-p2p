@@ -25,6 +25,7 @@ mod community_file_wait;
 mod community_fill;
 mod community_lacked;
 mod community_leads;
+mod community_lists;
 mod community_opened;
 mod community_placements;
 pub mod community_reading;

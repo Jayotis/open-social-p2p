@@ -3062,18 +3062,19 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
         .is_some();
     if exists {
         // Added to the views later (ADR 0047 item 5): built here, so the
-        // views needn't be.
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS community_live_by_actor
-             ON community_live(actor, scope, community)",
-            [],
-        )?;
-        // And the posts by community and author (ADR 0052): the authors
-        // of a community's posts are read from it, one seek an author.
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS community_live_posters
-             ON community_live(community, actor, published_ms) WHERE scope = 'content'",
-            [],
+        // views needn't be. The authors of a community's posts are read
+        // from the first, one seek an author (ADR 0052), and somebody's
+        // posts anywhere from the second. The two before them had all of
+        // `content`, receipts and sponsorships too.
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS community_live_by_actor;
+             DROP INDEX IF EXISTS community_live_posters;
+             CREATE INDEX IF NOT EXISTS community_live_posts
+                 ON community_live(community, actor, published_ms)
+                 WHERE kind IN ('placement', 'fixture_note');
+             CREATE INDEX IF NOT EXISTS community_live_posts_by_actor
+                 ON community_live(actor, community)
+                 WHERE kind IN ('placement', 'fixture_note');",
         )?;
         return Ok(());
     }

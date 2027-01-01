@@ -278,7 +278,7 @@ class PostCard extends StatelessWidget {
               ),
             ),
           for (final media in post.media)
-            _MediaTile(node: node, post: post, media: media),
+            MediaTile(node: node, post: post, media: media),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.xs, 0, Space.xs, Space.xs),
             child: Row(
@@ -313,21 +313,33 @@ class PostCard extends StatelessWidget {
   }
 }
 
-class _MediaTile extends StatelessWidget {
-  const _MediaTile({
+/// A photo, or a video's still, as large as the screen is wide. It opens
+/// whole. Shown, it's fetched by the node if it isn't there yet.
+class MediaTile extends StatelessWidget {
+  const MediaTile({
+    super.key,
     required this.node,
     required this.post,
     required this.media,
+    this.community,
   });
 
   final HomeNode node;
   final Post post;
   final Media media;
 
+  /// The community the post is shown in, whose nodes its files come from.
+  final String? community;
+
   void _open(BuildContext context) {
     final screen = media.isVideo
-        ? PlayerScreen(node: node, post: post, media: media)
-        : ImageScreen(node: node, media: media);
+        ? PlayerScreen(
+            node: node,
+            post: post,
+            media: media,
+            community: community,
+          )
+        : ImageScreen(node: node, media: media, community: community);
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
   }
 
@@ -361,7 +373,11 @@ class _MediaTile extends StatelessWidget {
                 ),
                 if (thumb != null)
                   FutureBuilder<String>(
-                    future: node.mediaUrl(thumb, 'image/webp'),
+                    future: node.mediaUrl(
+                      thumb,
+                      'image/webp',
+                      community: community,
+                    ),
                     builder: (context, url) => url.hasData
                         ? Image.network(
                             url.data!,

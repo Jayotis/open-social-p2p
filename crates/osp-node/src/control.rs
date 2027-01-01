@@ -91,7 +91,18 @@ impl Core {
             ClientRequest::CommunityFixture { name, members } => {
                 ensure!(local, "only the node's own `osp` makes a test community");
                 ClientResponse::Community {
-                    id: self.found_fixture(name, members)?,
+                    id: self.found_fixture(name, members, Vec::new())?,
+                }
+            }
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            } => {
+                ensure!(local, "only the node's own `osp` makes a test community");
+                ClientResponse::Community {
+                    id: self.found_fixture(name, members, founders)?,
                 }
             }
             #[cfg(feature = "community-fixtures")]
@@ -222,6 +233,38 @@ impl Core {
             ClientRequest::CommunityThread { community, post } => {
                 let (replies, reading) = self.community_thread(&community, &post)?;
                 ClientResponse::CommunityThread { replies, reading }
+            }
+            ClientRequest::CommunityPosts {
+                community,
+                order,
+                after,
+                limit,
+            } => {
+                let (posts, next) = self
+                    .community_posts(community.as_ref(), order, after, limit)
+                    .await?;
+                ClientResponse::CommunityPosts { posts, next }
+            }
+            ClientRequest::CommunityThreadPage {
+                community,
+                post,
+                under,
+                order,
+                after,
+            } => ClientResponse::CommunityThreadPage(Box::new(
+                self.community_thread_page(&community, &post, under, order, after)
+                    .await?,
+            )),
+            ClientRequest::CommunityThreadLooked {
+                community,
+                post,
+                upto,
+            } => {
+                self.community_thread_looked(&community, &post, upto)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityAbout { community } => {
+                ClientResponse::CommunityAbout(Box::new(self.community_about(&community)?))
             }
             ClientRequest::CommunityVisit { community, from } => {
                 let visited = self.visit_community(&community, from).await?;
@@ -1577,6 +1620,7 @@ impl Core {
             attachments.push(AttachmentInfo {
                 local: self.store.has(&a.blob).await?,
                 attachment: a,
+                still: false,
             });
         }
         let me = self.signer.identity();

@@ -46,6 +46,15 @@ pub enum ClientRequest {
         name: String,
         members: Vec<PublicKey>,
     },
+    /// `CommunityFixture` with founders, each one of its members: they may
+    /// recognize Writers (ADR 0048 §5.4), which nobody may in a community
+    /// made without them. For checking the app on lab nodes.
+    #[cfg(feature = "community-fixtures")]
+    CommunityFixtureFounded {
+        name: String,
+        members: Vec<PublicKey>,
+        founders: Vec<PublicKey>,
+    },
     /// Signs a test-only note in a community the node carries, as its
     /// owner, with the file at `attach` on the node's machine if given (an
     /// absolute path). Only in a build with `community-fixtures`, for
@@ -289,6 +298,51 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// A page of the posts this node shows in `community`, or in every
+    /// community its owner subscribes to, each with what it holds of its
+    /// thread (Doc 46, R1). Read from what's here: nothing is asked of
+    /// anyone. Answered with `CommunityPosts`.
+    CommunityPosts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        community: Option<crate::community::CommunityId>,
+        #[serde(default)]
+        order: PostOrder,
+        /// Where the last page ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PostPlace>,
+        /// At most [`MAX_POSTS_PAGE`].
+        limit: u32,
+    },
+    /// A page of the thread `post` starts in `community`, as it's shown
+    /// (Doc 46, R3): the answers to the post, or to the reply `under`, each
+    /// with the first few under it, [`MAX_THREAD_ROWS`] replies at most.
+    /// What the owner blocked and what the project's hide list holds is
+    /// left out. Read from what's here. Answered with
+    /// `CommunityThreadPage`.
+    CommunityThreadPage {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        under: Option<ObjectId>,
+        #[serde(default)]
+        order: ReplyOrder,
+        /// Where the last page of the same answers ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<ReplyPlace>,
+    },
+    /// The owner looked at the thread `post` starts in `community` as it
+    /// was when a `CommunityThreadPage` said `upto`: what came since is new
+    /// the next time. Kept on this node only. Answered with `Ok`.
+    CommunityThreadLooked {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        upto: u64,
+    },
+    /// What a community says of itself, and what this node keeps of it
+    /// (Doc 46, R2). Answered with `CommunityAbout`.
+    CommunityAbout {
+        community: crate::community::CommunityId,
+    },
     /// Read a community without subscribing to it (ADR 0049, 6.4): the
     /// node asks the node at `from`, a media endpoint that carries it, for
     /// its founding record and its placements with their posts, through
@@ -519,6 +573,11 @@ pub enum ClientRequest {
         offset: u64,
         #[serde(default)]
         len: Option<u64>,
+        /// The community whose post it's opened in: one the node lacks comes
+        /// from that community's nodes, and nobody else hears of it (Doc
+        /// 46, R10). Without it, it's fetched as ordinary posts' files are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        community: Option<crate::community::CommunityId>,
     },
     /// Carry on with an upload after a broken connection, or start it if the
     /// node doesn't know it (`osp/client/0` only). Repeats the post's text
@@ -1005,6 +1064,15 @@ pub enum ClientResponse {
         #[serde(default)]
         reading: ThreadReading,
     },
+    /// A page of communities' posts.
+    CommunityPosts {
+        posts: Vec<CommunityPost>,
+        /// Where the next page begins. None after the last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<PostPlace>,
+    },
+    CommunityThreadPage(Box<CommunityThreadPage>),
+    CommunityAbout(Box<CommunityAboutInfo>),
     /// A community as a visit read it (ADR 0049, 6.4): what the node's
     /// private cache holds of it, as the node named in the request
     /// listed it. The node checked each record's signature and what it
@@ -2133,6 +2201,10 @@ pub struct AttachmentInfo {
     pub attachment: Attachment,
     /// Whether this node already has the media.
     pub local: bool,
+    /// Whether it has its still image. Said of communities' posts only,
+    /// whose lists fetch nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2401,6 +2473,228 @@ pub struct ThreadReply {
     /// Absent once its author took it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// Most posts in one page of `CommunityPosts`.
+pub const MAX_POSTS_PAGE: u32 = 50;
+
+/// Most replies in one `CommunityThreadPage`, whatever it's asked for.
+pub const MAX_THREAD_ROWS: usize = 100;
+
+/// Most kinds of reaction listed on one post or reply, those that came
+/// first. The rest are only counted.
+pub const MAX_REACTIONS: usize = 20;
+
+/// In what order `CommunityPosts` lists (Doc 46, R1). Reactions move
+/// nothing in either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostOrder {
+    /// The one with the newest reply first. A post nobody answered counts
+    /// by when it was placed.
+    #[default]
+    Talk,
+    /// The one placed last first.
+    Newest,
+}
+
+/// In what order the answers to one thing are read: by signed date, then
+/// by ID.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyOrder {
+    #[default]
+    Oldest,
+    Newest,
+}
+
+/// Where a page of `CommunityPosts` ended: the last post on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostPlace {
+    /// What the order goes by, in Unix milliseconds.
+    pub ms: i64,
+    pub community: crate::community::CommunityId,
+    pub post: ObjectId,
+}
+
+/// Where a page of answers ended: the last of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyPlace {
+    /// Its signed date, in Unix milliseconds.
+    pub ms: i64,
+    pub reply: ObjectId,
+}
+
+/// Why a post or a reply isn't shown where it stands. What others answered
+/// stays under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotShown {
+    /// Its author deleted it.
+    Deleted,
+    /// Its author took the post out of this community.
+    Withdrawn,
+    /// The post waits for two members' nodes to have seen it, and its
+    /// first 72 hours are over.
+    Unconfirmed,
+    /// The owner blocked it, or whoever wrote it.
+    Blocked,
+    /// The project's hide list holds it (ADR 0042 §6).
+    Listed,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A post placed in a community, as this node shows it (Doc 46).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommunityPost {
+    pub community: crate::community::CommunityId,
+    /// The community's name, where the node has its founding record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_name: Option<String>,
+    pub post: ObjectId,
+    pub author: PublicKey,
+    /// When its author first placed it there, in Unix milliseconds.
+    pub placed_ms: i64,
+    /// The post itself. Absent if it isn't shown, and `not_shown` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<FeedItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
+    /// Two members' nodes have seen it: it stays.
+    #[serde(default)]
+    pub confirmed: bool,
+    /// The owner paused the community: nothing new comes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Since when its thread takes no new replies, in Unix milliseconds.
+    /// None while it's open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_ms: Option<i64>,
+    /// Replies held here, without reactions and those taken back.
+    pub replies: u32,
+    /// Of those, the ones that came since the owner last looked. None if
+    /// they never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_replies: Option<u32>,
+    /// The node knows of replies it doesn't hold, or can't rule them out
+    /// (`ThreadReading`): "24+ replies".
+    #[serde(default)]
+    pub may_lack: bool,
+    /// The newest reply's date, or the post's if it has none.
+    pub talk_ms: i64,
+}
+
+/// A page of a thread as it's shown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommunityThreadPage {
+    pub post: CommunityPost,
+    /// Reactions to the post.
+    #[serde(default)]
+    pub reactions: Reactions,
+    /// For a page `under` a reply: that reply, last, and before it what
+    /// it answers, from the top down, [`MAX_THREAD_ROWS`] at most.
+    #[serde(default)]
+    pub above: Vec<CommunityReply>,
+    /// There is more above the first of those.
+    #[serde(default)]
+    pub above_more: bool,
+    /// Each after what it answers, in the order asked for.
+    pub replies: Vec<CommunityReply>,
+    /// Where the next page of the same answers begins. None after the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<ReplyPlace>,
+    pub reading: ThreadReading,
+    /// What `CommunityThreadLooked` says once the owner has looked.
+    pub upto: u64,
+}
+
+/// A reply as it's shown in a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityReply {
+    pub reply: ObjectId,
+    /// The reply it answers. Absent when it answers the post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ObjectId>,
+    pub author: PublicKey,
+    /// Their name, where the node has a profile of theirs to show here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    /// Their profile picture, only when this node already holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_picture: Option<BlobHash>,
+    /// The owner wrote it.
+    #[serde(default)]
+    pub own: bool,
+    /// Its signed date, in Unix milliseconds.
+    pub published_ms: i64,
+    /// Absent if it isn't shown, and `not_shown` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
+    /// It came since the owner last looked.
+    #[serde(default)]
+    pub is_new: bool,
+    /// How deep it is in this page: 0 answers what the page is about.
+    pub depth: u32,
+    /// Answers to it that are shown, reactions left out.
+    pub answers: u32,
+    /// Of those, the ones not in this page: a page `under` it has them,
+    /// `after` the last that is here.
+    #[serde(default)]
+    pub answers_left: u32,
+    #[serde(default)]
+    pub reactions: Reactions,
+}
+
+/// Reactions to a post or a reply: single emoji that nobody answered, those
+/// that are the same together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reactions {
+    /// The one that came first, first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<Reaction>,
+    /// Reactions of kinds past [`MAX_REACTIONS`].
+    #[serde(default)]
+    pub others: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    /// The owner's own, to take back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<ObjectId>,
+}
+
+/// What a community says of itself, and what this node keeps of it (Doc
+/// 46, R2). No count of members or subscribers: no node knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityAboutInfo {
+    pub community: crate::community::CommunityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// When it was founded, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founded_ms: Option<i64>,
+    pub founders: Vec<CommunityPerson>,
+    /// The rules in its founding record, as text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+    /// Since when this node keeps replies, once it has listed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<DiscussionKept>,
+}
+
+/// Someone in a community, with their name where the node has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPerson {
+    pub actor: PublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A post placed in a community, as a visitor's node read it (ADR 0049,

@@ -76,6 +76,8 @@ The table says what holds today of each part. *In force* means the code on main 
 
 **Taking it back.** The owner can change the answer at any time. Their node then gives the profile to nobody there on account of a reply, and what they write from then on doesn't carry the yes. Another node stops passing it on, and drops its copy, once it holds something they wrote since, or nothing of theirs that said yes.
 
+**Corrected on 2027-01-01: a post is one that stands.** Since stage 6.1 the rule of 2026-12-10 was carried out too widely. A node took everything in the `content` part of a community's records for a post of whoever signed it. That part has receipts, by which a member's node says that it saw somebody else's post and which it signs by itself, and it has sponsorships. So the profile of a member who had never posted could be passed on there. It also went on being passed on after its owner took the last post out. Now only a post counts that is placed there and still kept beside its placement ([ADR 0049, 6.3](0049-community-threads-and-replies.md#63-deletion-withdrawal-and-closing)). A profile that came any other way goes in the next round. No release has communities, so nobody's profile went anywhere by it. A test of stage 6.6's lists found it: Kim, who had only answered, had her name on Jimmy's node.
+
 **Limits.** A node that gets neither keeps what it has, and no rule reaches a copy somebody made. Nodes that hold different replies of one person can answer differently for a while. In `profiles`, the question and its answer are as they were: an older node gives the profiles of people with posts, and nobody else's.
 
 ## Amendment (2026-12-26): the founding record a check brought counts as served

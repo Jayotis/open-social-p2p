@@ -43,6 +43,7 @@ pub(crate) mod community_level;
 #[cfg(test)]
 mod community_level_cost;
 pub(crate) mod community_line;
+pub(crate) mod community_lists;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
 pub(crate) mod community_reading;
@@ -2102,6 +2103,9 @@ const MIGRATIONS: &[&str] = &[
     // was ahead of this node's clock: what a start needs to know them by
     // (ADR 0049, amended 2026-12-31).
     community_horizon::TRACES_STEP,
+    // What the app lists of communities' posts and threads (Doc 46): how
+    // far the owner had seen a thread, and replies read in order of date.
+    community_lists::LISTS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2133,9 +2137,10 @@ CREATE TABLE community_live (
     seq          INTEGER NOT NULL
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
-CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
-CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
-    WHERE scope = 'content';
+CREATE INDEX community_live_posts ON community_live(community, actor, published_ms)
+    WHERE kind IN ('placement', 'fixture_note');
+CREATE INDEX community_live_posts_by_actor ON community_live(actor, community)
+    WHERE kind IN ('placement', 'fixture_note');
 CREATE TABLE community_media (
     record       TEXT NOT NULL,
     community    TEXT NOT NULL,
@@ -2647,6 +2652,7 @@ impl Db {
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
         community_level::keep(&conn)?;
         community_horizon::keep(&conn)?;
+        community_lists::functions(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
@@ -9854,6 +9860,7 @@ pub(crate) mod tests {
                      DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
+                     DROP TABLE community_looked;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

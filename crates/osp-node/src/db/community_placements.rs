@@ -1259,7 +1259,12 @@ pub(in crate::db) mod tests {
 
     /// A sponsorship of `post` by a founder or a Writer of the founding
     /// record.
-    fn sponsor(by: &SecretKey, c: CommunityId, post: &SignedObject, t: i64) -> SignedObject {
+    pub(in crate::db) fn sponsor(
+        by: &SecretKey,
+        c: CommunityId,
+        post: &SignedObject,
+        t: i64,
+    ) -> SignedObject {
         let body = CommunityBody::Sponsorship(Sponsorship {
             post: post.id(),
             author: post.signer(),

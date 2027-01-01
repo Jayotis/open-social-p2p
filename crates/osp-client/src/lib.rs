@@ -30,8 +30,8 @@ use iroh::{
     },
 };
 use osp_proto::{
-    BlobHash, CLIENT_ALPN, CODE_TURNED_DOWN, NOT_ALLOWED, NOT_PAIRED, ObjectId, PairingRelays,
-    PairingTicket, connected,
+    BlobHash, CLIENT_ALPN, CODE_TURNED_DOWN, CommunityId, NOT_ALLOWED, NOT_PAIRED, ObjectId,
+    PairingRelays, PairingTicket, connected,
     framing::{read_frame, write_frame},
     rpc::{
         ClientRequest, ClientResponse, DismissedGroup, EmergingGroup, FeedItem, GroupAnswer,
@@ -1087,11 +1087,22 @@ impl Client {
     /// A URL on 127.0.0.1 that serves a blob from the home node, for the
     /// video player and image widgets. Supports range requests.
     pub async fn media_url(self: &Arc<Self>, blob: &BlobHash, media_type: &str) -> Result<String> {
+        self.media_url_in(None, blob, media_type).await
+    }
+
+    /// `media_url`, for a blob opened in a post of `community`: one the node
+    /// lacks comes from that community's nodes, and nobody else hears of it.
+    pub async fn media_url_in(
+        self: &Arc<Self>,
+        community: Option<&CommunityId>,
+        blob: &BlobHash,
+        media_type: &str,
+    ) -> Result<String> {
         let server = self
             .media
             .get_or_try_init(|| MediaServer::start(Arc::downgrade(self)))
             .await?;
-        Ok(server.url(blob, media_type))
+        Ok(server.url(community, blob, media_type))
     }
 
     /// Waits until the home node has the start of a blob, fetching it if
@@ -1099,7 +1110,16 @@ impl Client {
     /// with the node's reason if it can't get it. A node from before
     /// streaming answers only once it has the whole blob.
     pub async fn wait_for_media(&self, blob: &BlobHash) -> Result<()> {
-        self.read_blob(blob, 0, Some(1)).await?;
+        self.wait_for_media_in(None, blob).await
+    }
+
+    /// `wait_for_media`, for a blob opened in a post of `community`.
+    pub async fn wait_for_media_in(
+        &self,
+        community: Option<CommunityId>,
+        blob: &BlobHash,
+    ) -> Result<()> {
+        self.read_blob(community, blob, 0, Some(1)).await?;
         Ok(())
     }
 
@@ -1107,6 +1127,7 @@ impl Client {
     /// `len` bytes (or up to the end) from `offset`.
     pub(crate) async fn read_blob(
         &self,
+        community: Option<CommunityId>,
         blob: &BlobHash,
         offset: u64,
         len: Option<u64>,
@@ -1115,6 +1136,7 @@ impl Client {
             blob: *blob,
             offset,
             len,
+            community,
         };
         let (mut send, mut recv) = self.send_request(&req).await?;
         send.finish()?;

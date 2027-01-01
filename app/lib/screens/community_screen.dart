@@ -1,0 +1,156 @@
+import 'package:flutter/material.dart';
+
+import '../community_words.dart';
+import '../format.dart';
+import '../node.dart';
+import '../src/rust/api/osp.dart';
+import '../theme.dart';
+import '../widgets/community_post_list.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/sky_bar.dart';
+import 'subscriptions_screen.dart';
+
+/// A community's page (Doc 46, R2): its posts, what it says of itself, and
+/// its rules. No count of members or subscribers: no node knows it.
+class CommunityScreen extends StatefulWidget {
+  const CommunityScreen({
+    super.key,
+    required this.node,
+    required this.id,
+    required this.name,
+  });
+
+  final HomeNode node;
+  final String id;
+
+  /// Its name, or the start of its code, as the screen before had it.
+  final String name;
+
+  @override
+  State<CommunityScreen> createState() => _CommunityScreenState();
+}
+
+class _CommunityScreenState extends State<CommunityScreen> {
+  CommunityAboutView? _about;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final about = await widget.node.app.communityAbout(id: widget.id);
+      if (!mounted) return;
+      setState(() {
+        _about = about;
+        _error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = describeError(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+    length: 3,
+    child: Scaffold(
+      appBar: SkyBar(
+        AppBar(
+          title: Text(_about?.name ?? widget.name),
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: 'Discussions'),
+              Tab(text: 'About'),
+              Tab(text: 'Rules'),
+            ],
+          ),
+        ),
+      ),
+      body: TabBarView(
+        children: [
+          CommunityPostList(
+            node: widget.node,
+            community: widget.id,
+            empty: const EmptyState(
+              icon: Icons.forum_outlined,
+              message:
+                  'No posts of this community on your node yet. They show '
+                  'here as they come.',
+            ),
+          ),
+          _page(_aboutLines),
+          _page(_ruleLines),
+        ],
+      ),
+    ),
+  );
+
+  Widget _page(List<Widget> Function(BuildContext, CommunityAboutView) lines) =>
+      Builder(
+        builder: (context) {
+          final about = _about;
+          if (about == null) {
+            return _error == null
+                ? const Center(child: CircularProgressIndicator())
+                : EmptyState(
+                    icon: Icons.cloud_off,
+                    message: "Couldn't ask your node: $_error",
+                    action: FilledButton(
+                      onPressed: _load,
+                      child: const Text('Try again'),
+                    ),
+                  );
+          }
+          return ListView(
+            padding: const EdgeInsets.all(Space.m),
+            children: lines(context, about),
+          );
+        },
+      );
+
+  List<Widget> _aboutLines(BuildContext context, CommunityAboutView about) {
+    final text = Theme.of(context).textTheme;
+    final communities = widget.node.communities;
+    return [
+      if (about.foundedMs != null) ...[
+        Text('Founded on ${formatDate(at(about.foundedMs!))}'),
+        const SizedBox(height: Space.m),
+      ],
+      if (about.founders.isNotEmpty) ...[
+        Text('Founded by', style: text.titleMedium),
+        const SizedBox(height: Space.xs),
+        for (final p in about.founders) Text(p.name),
+        const SizedBox(height: Space.m),
+      ],
+      for (final line in keptWords(about))
+        Padding(
+          padding: const EdgeInsets.only(bottom: Space.s),
+          child: Text(line),
+        ),
+      const SizedBox(height: Space.s),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.dns_outlined),
+        title: const Text('Your subscription'),
+        subtitle: const Text('What your node does for it, its room, leaving'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) =>
+                SubscriptionScreen(communities: communities, id: widget.id),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _ruleLines(BuildContext context, CommunityAboutView about) => [
+    if (about.rules.isEmpty)
+      const Text('This community was founded without written rules.')
+    else
+      SelectableText(about.rules),
+  ];
+}

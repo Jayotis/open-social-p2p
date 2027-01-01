@@ -4,6 +4,7 @@ import '../format.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
+import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/person_tile.dart';
 import '../widgets/post_card.dart';
@@ -11,9 +12,10 @@ import '../widgets/sky_bar.dart';
 import 'subscriptions_screen.dart';
 
 /// The Front Page (ADR 0046 §3.5), behind a switch in Advanced until P12's
-/// core is done (Doc 42). For now it holds her subscriptions' row, where
-/// stage 6's Joined view will be (Doc 44, R2), and Discover, which holds
-/// only the emerging groups: people the node sees resharing each other's
+/// core is done (Doc 42). It has two views: Joined, the posts of the
+/// communities she subscribes to, with the row that opens her
+/// subscriptions (Doc 46, R1), and Discover, which holds only the emerging
+/// groups: people the node sees resharing each other's
 /// posts under an `@-` tag. Each is a local observation. Nobody is a member
 /// of it and answering sends nothing.
 class FrontPageTab extends StatefulWidget {
@@ -34,6 +36,8 @@ String namesOf(List<FoundPerson> people) =>
     people.map((p) => p.name).join(', ');
 
 class _FrontPageTabState extends State<FrontPageTab> {
+  /// Joined, or Discover.
+  bool _joined = true;
   final _groups = <DiscoverGroup>[];
 
   /// Answers given here since the page was read, by handle: Interested,
@@ -133,6 +137,30 @@ class _FrontPageTabState extends State<FrontPageTab> {
         widget.open(SubscriptionsScreen(communities: widget.node.communities)),
   );
 
+  /// The switch between the two views, and under Joined her subscriptions.
+  Widget _header() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(
+            value: true,
+            label: Text('Joined'),
+            icon: Icon(Icons.forum_outlined),
+          ),
+          ButtonSegment(
+            value: false,
+            label: Text('Discover'),
+            icon: Icon(Icons.explore_outlined),
+          ),
+        ],
+        selected: {_joined},
+        onSelectionChanged: (to) => setState(() => _joined = to.single),
+      ),
+      if (_joined) _subscriptions(),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final node = widget.node;
@@ -143,11 +171,13 @@ class _FrontPageTabState extends State<FrontPageTab> {
         icon: Icons.explore_outlined,
         message: 'Pair this phone with your node to see what it discovers.',
       );
+    } else if (_joined) {
+      body = CommunityPostList(node: node, header: _header());
     } else if (!_read && _error != null) {
       body = ListView(
         padding: const EdgeInsets.all(Space.m),
         children: [
-          _subscriptions(),
+          _header(),
           EmptyState(
             icon: Icons.cloud_off,
             message: "Couldn't ask your node: $_error",
@@ -162,7 +192,7 @@ class _FrontPageTabState extends State<FrontPageTab> {
       body = ListView(
         padding: const EdgeInsets.all(Space.m),
         children: [
-          _subscriptions(),
+          _header(),
           const Padding(
             padding: EdgeInsets.all(Space.l),
             child: Center(child: CircularProgressIndicator()),
@@ -175,10 +205,8 @@ class _FrontPageTabState extends State<FrontPageTab> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 96),
           children: [
-            _subscriptions(),
+            _header(),
             const SizedBox(height: Space.m),
-            Text('Discover', style: text.titleLarge),
-            const SizedBox(height: Space.xs),
             Text(
               'Groups your node noticed: people resharing each other\'s '
               'posts under the same @- tag. Seen from your node only, so '

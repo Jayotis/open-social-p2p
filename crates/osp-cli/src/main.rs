@@ -520,6 +520,11 @@ enum CommunityCommand {
         /// Identities that may post in it, one per `--member`
         #[arg(long = "member", required = true)]
         members: Vec<PublicKey>,
+        /// Its founders, each one of its members, one per `--founder`: they
+        /// may recognize Writers, which nobody may in a community made
+        /// without any
+        #[arg(long = "founder")]
+        founders: Vec<PublicKey>,
     },
     /// Post a test note in a community your node carries, as yourself, with
     /// a file from this machine if --attach names one. Only in a test build
@@ -639,6 +644,24 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         reply: osp_proto::ObjectId,
     },
+    /// The posts your node shows in a community, or in every one you
+    /// subscribe to, the latest talk first, as the app lists them
+    Posts {
+        community: Option<osp_proto::CommunityId>,
+        /// The newest post first
+        #[arg(long)]
+        newest: bool,
+    },
+    /// A page of a post's thread as the app shows it: 20 answers to the
+    /// post, or to the reply --under names, with the first under each
+    Page {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        #[arg(long)]
+        under: Option<osp_proto::ObjectId>,
+    },
+    /// What a community says of itself
+    About { community: osp_proto::CommunityId },
     /// The replies your node holds under a post placed in the community
     Thread {
         community: osp_proto::CommunityId,
@@ -1107,9 +1130,18 @@ async fn main() -> Result<()> {
         },
         Command::Carrier { change } => return carrier(&home, change, cli.json).await,
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Fixture { name, members }) => {
-            ClientRequest::CommunityFixture { name, members }
-        }
+        Command::Community(CommunityCommand::Fixture {
+            name,
+            members,
+            founders,
+        }) => match founders.is_empty() {
+            true => ClientRequest::CommunityFixture { name, members },
+            false => ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            },
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Note {
             community,
@@ -1227,6 +1259,34 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unreply { community, reply }) => {
             ClientRequest::CommunityReplyDelete { community, reply }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Posts { community, newest }) => {
+            ClientRequest::CommunityPosts {
+                community,
+                order: match newest {
+                    true => osp_proto::rpc::PostOrder::Newest,
+                    false => osp_proto::rpc::PostOrder::Talk,
+                },
+                after: None,
+                limit: osp_proto::rpc::MAX_POSTS_PAGE,
+            }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Page {
+            community,
+            post,
+            under,
+        }) => ClientRequest::CommunityThreadPage {
+            community,
+            post,
+            under,
+            order: osp_proto::rpc::ReplyOrder::Oldest,
+            after: None,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::About { community }) => {
+            ClientRequest::CommunityAbout { community }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Thread { community, post }) => {
@@ -2983,6 +3043,62 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 println!("{line}");
             }
         }
+        ClientResponse::CommunityPosts { posts, next } => {
+            if posts.is_empty() {
+                println!("Your node shows no posts there.");
+            }
+            for p in &posts {
+                println!("{}", community_post_line(p));
+            }
+            if next.is_some() {
+                println!("There are more.");
+            }
+        }
+        ClientResponse::CommunityThreadPage(page) => {
+            println!("{}", community_post_line(&page.post));
+            print_reactions("", &page.reactions);
+            for line in thread_reading_lines(&page.reading) {
+                println!("{line}");
+            }
+            for r in page.above.iter().chain(&page.replies) {
+                let indent = "  ".repeat(r.depth as usize + 1);
+                println!(
+                    "{indent}{}  {}: {}{}",
+                    r.reply,
+                    r.author_name
+                        .as_deref()
+                        .map_or_else(|| r.author.fmt_short().to_string(), plain),
+                    match (&r.text, r.not_shown) {
+                        (Some(text), _) => plain(text),
+                        (None, why) => not_shown_words(why),
+                    },
+                    if r.is_new { " [new]" } else { "" }
+                );
+                print_reactions(&indent, &r.reactions);
+                if r.answers_left > 0 {
+                    println!("{indent}  {} more under it", r.answers_left);
+                }
+            }
+            if page.next.is_some() {
+                println!("There are more.");
+            }
+        }
+        ClientResponse::CommunityAbout(about) => {
+            println!(
+                "{}",
+                about.name.as_deref().map_or("No name here".into(), plain)
+            );
+            for p in &about.founders {
+                println!(
+                    "Founded by {} ({})",
+                    p.name.as_deref().map_or("somebody".into(), plain),
+                    p.actor.fmt_short()
+                );
+            }
+            for line in about.rules.lines() {
+                println!("{}", plain(line));
+            }
+        }
         ClientResponse::CommunityThread { replies, reading } => {
             for line in thread_reading_lines(&reading) {
                 println!("{line}");
@@ -4036,6 +4152,59 @@ fn print_peers(peers: &[PeerRecord]) {
 }
 
 /// A reply as shown in a terminal, its words made plain.
+/// A post in a community, in one line.
+fn community_post_line(p: &osp_proto::rpc::CommunityPost) -> String {
+    let said = match &p.item {
+        Some(item) => plain(&item.content),
+        None => not_shown_words(p.not_shown),
+    };
+    let more = if p.may_lack { "+" } else { "" };
+    let new = match p.new_replies {
+        Some(n) if n > 0 => format!(", {n} new"),
+        _ => String::new(),
+    };
+    let closed = if p.closed_ms.is_some() {
+        ", closed"
+    } else {
+        ""
+    };
+    format!(
+        "{}  {}: {said} [{}{more} replies{new}{closed}]",
+        p.post,
+        p.item
+            .as_ref()
+            .and_then(|i| i.actor_name.as_deref())
+            .map_or_else(|| p.author.fmt_short().to_string(), plain),
+        p.replies
+    )
+}
+
+/// Why something isn't shown where it stands.
+fn not_shown_words(why: Option<osp_proto::rpc::NotShown>) -> String {
+    use osp_proto::rpc::NotShown;
+    match why {
+        Some(NotShown::Deleted) => "[Deleted]",
+        Some(NotShown::Withdrawn) => "[Taken out by its author]",
+        Some(NotShown::Unconfirmed) => "[Not confirmed]",
+        Some(NotShown::Blocked) => "[Someone you blocked]",
+        Some(NotShown::Listed) => "[On the project's hide list]",
+        Some(NotShown::Unknown) | None => "[Not shown]",
+    }
+    .into()
+}
+
+fn print_reactions(indent: &str, r: &osp_proto::rpc::Reactions) {
+    if r.kinds.is_empty() {
+        return;
+    }
+    let kinds: Vec<String> = r
+        .kinds
+        .iter()
+        .map(|k| format!("{} {}", plain(&k.emoji), k.count))
+        .collect();
+    println!("{indent}  {}", kinds.join("  "));
+}
+
 fn print_reply(r: &ReplyInfo) {
     let hidden = match r.state {
         ReplyStatus::Hidden => "  [hidden]",
