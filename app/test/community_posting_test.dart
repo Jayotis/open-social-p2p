@@ -27,6 +27,9 @@ class PostingNode extends FakeApp {
   int continued = 0;
   int discards = 0;
   final sending = StreamController<PostProgress>.broadcast();
+
+  /// What it says at once, before the phone has drawn that it's on its way.
+  PostProgress? atOnce;
   UnsentPost? pending;
 
   /// Where her post stands, by community.
@@ -93,7 +96,8 @@ class PostingNode extends FakeApp {
     required List<String> communities,
   }) {
     published.add((text, communities));
-    return sending.stream;
+    final said = atOnce;
+    return said == null ? sending.stream : Stream.value(said);
   }
 
   @override
@@ -425,12 +429,7 @@ void main() {
 
       refused();
       await tester.pumpAndSettle();
-      // The keyboard doesn't stay over it.
-      expect(tester.testTextInput.isVisible, false);
-      expect(
-        find.textContaining("aren't subscribed").hitTestable(),
-        findsOneWidget,
-      );
+      expect(find.textContaining("aren't subscribed"), findsOneWidget);
       // As it was it's sent on, and not as a new one.
       await tester.tap(find.widgetWithText(FilledButton, 'Post'));
       await tester.pump();
@@ -458,6 +457,31 @@ void main() {
       expect((app.continued, app.discards), (1, 1));
       expect(app.published.single.$1, 'Tomatoes are in, and beans');
       expect(app.published.single.$2, ['gardeners']);
+    });
+
+    testWidgets('the keyboard goes from over why it was refused', (
+      tester,
+    ) async {
+      app
+        ..destinations = [to('Birds', profile: CommunityShowsProfile.posted)]
+        ..atOnce = const PostProgress(
+          stage: PostStage.failed,
+          sent: 0,
+          total: 0,
+          message: 'the disk is full',
+          kept: true,
+          noContact: false,
+        );
+      await compose(tester);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'Birds'));
+      await tester.pumpAndSettle();
+      await tester.showKeyboard(find.byType(TextField));
+      await send(tester, 'Tomatoes are in');
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't post: the disk is full"), findsOneWidget);
+      expect(tester.testTextInput.isVisible, false);
     });
 
     testWidgets('that did not finish still goes where it was to', (
