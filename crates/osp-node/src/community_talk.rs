@@ -891,7 +891,7 @@ impl Pull<'_> {
                 }
                 pulled.stored += 1;
                 self.carried(obj, beside, &sent.answer)?;
-                self.core.author_heard(obj)?;
+                self.core.author_heard(obj, self.peer)?;
             }
         }
         self.core.db.credit_answers(now_ms())

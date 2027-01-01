@@ -630,20 +630,22 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
-            if from.is_some() {
-                self.author_heard(obj)?;
+            if let Some(from) = from {
+                self.author_heard(obj, from)?;
             }
         }
         Ok(received)
     }
 
-    /// The record `obj` of an author's came from a peer and is stored:
-    /// she's back (part F).
-    pub(crate) fn author_heard(&self, obj: &SignedObject) -> Result<()> {
-        if let Ok(Payload::Community(record)) = obj.stored_payload()
-            && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
-        {
-            self.author_back(&record.actor, back)?;
+    /// The record `obj` of an author's came from the peer `from` and is
+    /// stored: she's back (part F), and `from` is whom to ask about her if
+    /// this node lacks her profile.
+    pub(crate) fn author_heard(&self, obj: &SignedObject, from: EndpointId) -> Result<()> {
+        if let Ok(Payload::Community(record)) = obj.stored_payload() {
+            self.note_profile_lead(&record.community_of(obj.id()), &record, from)?;
+            if let Some(back) = osp_proto::parse_rfc3339_ms(&record.published) {
+                self.author_back(&record.actor, back)?;
+            }
         }
         Ok(())
     }

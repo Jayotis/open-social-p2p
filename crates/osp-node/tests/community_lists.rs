@@ -336,8 +336,9 @@ async fn a_post_and_its_thread_are_read_page_by_page_on_each_node() {
 /// Jimmy's stops passing it on as well, and her name is gone there in the
 /// round after.
 ///
-/// Alice's node, where the post came from, is off after that, so that Kim's
-/// is the only one Jimmy's can ask.
+/// Alice's node is there all along, has none of this, and is one that
+/// Jimmy's could ask. His asks Kim's, which handed over her reply: after an
+/// ask in vain the next would be an hour away.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     osp_node::community::set_network_wait(Duration::from_millis(500));
@@ -371,7 +372,6 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     };
     call(&alice, place).await;
     pull(&[&kim, &jimmy, &alice, &kim, &jimmy]).await;
-    assert!(net.set_online(alices, false));
     let asked = || jimmy.community_diag().profiles.authors_asked;
     let about_alice = asked();
 

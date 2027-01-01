@@ -56,7 +56,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2027-01-01): a profile goes with a reply only if its author said so
 
-**Decided by the maintainer on 2027-01-01,** in the review of [Doc 46](../46-p12-6-6-app-requirements.md): "explicit consent to distribute a profile, with disclosure of what the profile contains. Reacting alone must not silently authorize distribution." It extends the rule of 2026-12-10 ([reaching the author](#amendment-2026-12-10-ordinary-distribution-now-preservation-later), item 5), by which only people with a post in a community have their profile passed on there. That rule stays: posting is consent, and the app says what goes along before someone's first post in a community. Not built yet.
+**Decided by the maintainer on 2027-01-01,** in the review of [Doc 46](../46-p12-6-6-app-requirements.md): "explicit consent to distribute a profile, with disclosure of what the profile contains. Reacting alone must not silently authorize distribution." It extends the rule of 2026-12-10 ([reaching the author](#amendment-2026-12-10-ordinary-distribution-now-preservation-later), item 5), by which only people with a post in a community have their profile passed on there. That rule stays: posting is consent, and the app says what goes along before someone's first post in a community. [Built](#as-built-2027-01-01) for replies and reactions on the same day.
 
 **What a profile holds,** and what the app names before it asks: the name and picture, the text and links its owner put on it, the home nodes it names, and how those are reached (ADRs 0024 and 0032).
 
@@ -71,10 +71,18 @@ The table says what holds today of each part. *In force* means the code on main 
 
 - **The newest** is the one with the latest signed date, then the highest ID. Live is held, and not taken back by its author.
 - **Asking, answering and checking** are as in item 5: from the community's media endpoint with its binding, 16 people to a question, kept apart from followed people's profiles and out of every list and search. Authors of posts come first in a question, since files are reached through their profiles.
-- **A node keeps at most 500 repliers' profiles for a community** (provisional), those who wrote last. Free identities can each have a profile, and none of them may push out an author's.
+- **A node keeps at most 500 repliers' profiles for a community** (provisional): members' first, then those a member's node vouched for, then newcomers', and in each group those who wrote last. Free identities can each have a profile, and none of them may push out an author's or a member's.
 - **The profile goes when its last reason does.**
 
 **Taking it back.** The owner can change the answer at any time. Their node then gives the profile to nobody there on account of a reply, and what they write from then on doesn't carry the yes. Another node stops passing it on, and drops its copy, once it holds something they wrote since, or nothing of theirs that said yes.
+
+#### As built (2027-01-01)
+
+`db/community_writing.rs` has the rule, `community_authors.rs` the questions and answers. Three things were settled on the way:
+
+- **The peer that's asked is the one that handed over the reply, or the post.** Before, it was one picked at random, and after an ask in vain the next was an hour away. On the first lab community, of four nodes, all three readers' nodes asked somebody who didn't have Kim's profile, and nobody asked hers. The one that handed something over asked the node it had it from in its turn, back to the writer's own, so it has the profile as a rule. It costs no more questions than before. Which peer it was is kept in memory: after a restart it's one at random again.
+- **The owner's "no" counts on their own node at once,** whatever their last reply still says.
+- **Somebody's name goes from another node's screens in the round after** it holds something they wrote without the yes. It stops passing the profile on with that reply itself.
 
 **Corrected on 2027-01-01: a post is one that stands.** Since stage 6.1 the rule of 2026-12-10 was carried out too widely. A node took everything in the `content` part of a community's records for a post of whoever signed it. That part has receipts, by which a member's node says that it saw somebody else's post and which it signs by itself, and it has sponsorships. So the profile of a member who had never posted could be passed on there. It also went on being passed on after its owner took the last post out. Now only a post counts that is placed there and still kept beside its placement ([ADR 0049, 6.3](0049-community-threads-and-replies.md#63-deletion-withdrawal-and-closing)). A profile that came any other way goes in the next round. No release has communities, so nobody's profile went anywhere by it. A test of stage 6.6's lists found it: Kim, who had only answered, had her name on Jimmy's node.
 

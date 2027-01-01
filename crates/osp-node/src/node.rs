@@ -587,6 +587,9 @@ pub(crate) struct Core {
     /// never both: a round chooses the requests to sign and signs them in
     /// one turn, and the owner's cancel waits for it.
     pub(crate) placing: std::sync::Mutex<()>,
+    /// Whom to ask about people whose profiles this node lacks (ADR 0047,
+    /// amended 2027-01-01).
+    pub(crate) profile_leads: crate::community_authors::ProfileLeads,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -1064,6 +1067,7 @@ impl Node {
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
             placing: std::sync::Mutex::new(()),
+            profile_leads: Default::default(),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,

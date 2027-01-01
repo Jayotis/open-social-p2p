@@ -22,11 +22,19 @@
 //! endpoints after its peers (`SourceTier::Author`), under the same words
 //! against a source any peer is under. If an author's node can't be
 //! reached there, the peers are asked for a newer profile, once due.
+//!
+//! The peer it asks is the one that handed over what an author wrote, if
+//! there's one (`ProfileLeads`): that one asked the node it had it from in
+//! its turn, back to the author's own, so as a rule it has the profile. One
+//! picked at random seldom does while a profile is new, and after an ask in
+//! vain the next is an hour away.
+
+use std::collections::HashMap;
 
 use anyhow::{Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use osp_proto::{
-    BlobHash, EndpointBinding, EndpointKind, Payload, SignedObject,
+    BlobHash, CommunityBody, CommunityRecord, EndpointBinding, EndpointKind, Payload, SignedObject,
     community::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, MAX_GET_PAGE_BYTES,
         MAX_PROFILES,
@@ -42,7 +50,83 @@ use crate::{
     store::{Observed, Outcome},
 };
 
+/// People whose hand-over is remembered at once, in all communities. Past
+/// it somebody is asked about at random, as without one.
+const MAX_LEADS: usize = 4_096;
+
+/// Which peer handed over what somebody wrote that lets their profile go,
+/// for those whose profile this node lacks. Kept until they're asked about,
+/// and in memory: after a restart a peer is picked at random.
+#[derive(Default)]
+pub(crate) struct ProfileLeads(std::sync::Mutex<HashMap<(CommunityId, PublicKey), EndpointId>>);
+
+impl ProfileLeads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(CommunityId, PublicKey), EndpointId>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Of `who`, those somebody handed over in `community`, and who did.
+    fn of(&self, community: &CommunityId, who: &[PublicKey]) -> HashMap<PublicKey, EndpointId> {
+        let leads = self.lock();
+        who.iter()
+            .filter_map(|a| Some((*a, *leads.get(&(*community, *a))?)))
+            .collect()
+    }
+
+    fn forget(&self, community: &CommunityId, who: &[PublicKey]) {
+        let mut leads = self.lock();
+        for a in who {
+            leads.remove(&(*community, *a));
+        }
+    }
+}
+
+/// Whether what `record` says lets its author's profile go: a post, or a
+/// reply that says yes.
+fn lets_a_profile_go(record: &CommunityRecord) -> bool {
+    match &record.body {
+        CommunityBody::Placement(_) => true,
+        CommunityBody::Reply(reply) => reply.profile,
+        #[cfg(feature = "community-fixtures")]
+        CommunityBody::FixtureNote(_) => true,
+        _ => false,
+    }
+}
+
+/// Which of `ready` to ask: the one that handed over most of those asked
+/// about, or the first if none did.
+fn whom_to_ask(ready: &[EndpointId], leads: &HashMap<PublicKey, EndpointId>) -> Option<EndpointId> {
+    let gave = |p: &EndpointId| leads.values().filter(|l| *l == p).count();
+    // The first of the most, so that `ready`'s order decides between equals.
+    ready.iter().rev().max_by_key(|p| gave(p)).copied()
+}
+
 impl Core {
+    /// `from` handed over `record`, which is stored: if it lets its
+    /// author's profile go and this node has none of them, `from` is whom
+    /// to ask about them.
+    pub(crate) fn note_profile_lead(
+        &self,
+        community: &CommunityId,
+        record: &CommunityRecord,
+        from: EndpointId,
+    ) -> Result<()> {
+        if !lets_a_profile_go(record)
+            || record.actor == self.signer.identity()
+            || self.db.newest_author_profile(&record.actor)?.is_some()
+        {
+            return Ok(());
+        }
+        let key = (*community, record.actor);
+        let mut leads = self.profile_leads.lock();
+        if leads.len() < MAX_LEADS || leads.contains_key(&key) {
+            leads.insert(key, from);
+        }
+        Ok(())
+    }
+
     /// The answer to `profiles` from `asker`: the newest profile held of
     /// each of `authors` with a post in `community` here, this node's owner
     /// included, up to `MAX_GET_PAGE_BYTES`. None unless `from` binds
@@ -105,9 +189,10 @@ impl Core {
     }
 
     /// After a round's pulls of `community`: asks one of its reachable
-    /// peers, at random among those not waited for as busy, about the
-    /// authors due, from this node's community media endpoint, and keeps
-    /// the profiles that check out. Nothing without a media endpoint.
+    /// peers not waited for as busy about the authors due, from this node's
+    /// community media endpoint, and keeps the profiles that check out. The
+    /// peer is the one that handed over most of what they wrote, or one at
+    /// random. Nothing without a media endpoint.
     pub(crate) async fn ask_profiles(&self, community: &CommunityId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
@@ -135,10 +220,20 @@ impl Core {
         }
         let mut ready = self.db.reachable_ready(community, now)?;
         ready.retain(|p| !self.busy.waiting(p, now));
-        let Some(peer) = crate::community::shuffled(ready).into_iter().next() else {
+        let ready = crate::community::shuffled(ready);
+        let leads = self.profile_leads.of(community, &authors);
+        let Some(peer) = whom_to_ask(&ready, &leads) else {
             return Ok(());
         };
+        // Those another ready peer handed over are asked about there, in a
+        // later round.
+        authors.retain(|a| {
+            leads
+                .get(a)
+                .is_none_or(|lead| *lead == peer || !ready.contains(lead))
+        });
         self.db.note_authors_asked(&authors, now)?;
+        self.profile_leads.forget(community, &authors);
         let diag = &self.community_diag;
         diag.profiles_asked(authors.len());
         let req = CommunityRequest::Profiles {
@@ -371,5 +466,30 @@ impl Core {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::SecretKey;
+
+    use super::*;
+
+    /// The peer that handed over the most is asked, one that isn't ready
+    /// never, and without any the first of those picked at random.
+    #[test]
+    fn whoever_handed_over_what_people_wrote_is_asked_about_them() {
+        let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let [a, b, c, away] = [1, 2, 3, 4].map(key);
+        let gave = |of: &[(u8, PublicKey)]| of.iter().map(|(n, p)| (key(*n), *p)).collect();
+        let ready = [a, b, c];
+        assert_eq!(whom_to_ask(&ready, &gave(&[])), Some(a));
+        assert_eq!(
+            whom_to_ask(&ready, &gave(&[(10, c), (11, b), (12, c)])),
+            Some(c)
+        );
+        assert_eq!(whom_to_ask(&ready, &gave(&[(10, c), (11, b)])), Some(b));
+        assert_eq!(whom_to_ask(&ready, &gave(&[(10, away)])), Some(a));
+        assert_eq!(whom_to_ask(&[], &gave(&[(10, a)])), None);
     }
 }
