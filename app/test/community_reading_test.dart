@@ -72,6 +72,34 @@ class FakeApp implements OspApp {
   @override
   Future<List<CommunitySub>> communitySubscriptions() async => subs;
 
+  /// The files asked for, each with the community it was opened in.
+  final opened = <(String?, String)>[];
+
+  @override
+  Future<String> mediaUrl({
+    required String blob,
+    required String mediaType,
+  }) async {
+    opened.add((null, blob));
+    throw Exception('no files here');
+  }
+
+  @override
+  Future<String> communityMediaUrl({
+    required String id,
+    required String blob,
+    required String mediaType,
+  }) async {
+    opened.add((id, blob));
+    throw Exception('no files here');
+  }
+
+  @override
+  Future<void> block({required String kind, required String id}) async {}
+
+  @override
+  SavedFeed? savedFeed() => null;
+
   @override
   Future<CommunityBudgetState> communityBudget() async =>
       const CommunityBudgetState(
@@ -91,14 +119,19 @@ class FakeApp implements OspApp {
 const day = Duration(days: 1);
 final start = DateTime(2026, 12, 1, 12).millisecondsSinceEpoch;
 
-Post ordinary(String id, String author, String text) => Post(
+Post ordinary(
+  String id,
+  String author,
+  String text, [
+  List<Media> media = const [],
+]) => Post(
   regions: const [],
   id: id,
   author: author,
   authorIdentity: 'id-$author',
   published: '2026-12-01T00:00:00Z',
   text: text,
-  media: const [],
+  media: media,
   resharerHosts: false,
   liked: false,
   opened: false,
@@ -112,6 +145,8 @@ CommunityPostItem posted(
   int? fresh,
   bool mayLack = false,
   int? closedMs,
+  bool paused = false,
+  List<Media> media = const [],
   CommunityNotShown? gone,
 }) => CommunityPostItem(
   community: 'gardeners',
@@ -120,9 +155,10 @@ CommunityPostItem posted(
   authorIdentity: 'id-$author',
   author: author,
   placedMs: start,
-  post: gone == null ? ordinary(id, author, text) : null,
+  post: gone == null ? ordinary(id, author, text, media) : null,
   notShown: gone,
   confirmed: true,
+  paused: paused,
   closedMs: closedMs,
   replies: replies,
   newReplies: fresh,
@@ -302,6 +338,78 @@ void main() {
         tester.getTopLeft(find.text('Second')).dy,
         lessThan(tester.getTopLeft(find.text('First')).dy),
       );
+      expect(find.text("Show what's new"), findsNothing);
+    });
+
+    testWidgets('asks for no file but a still that is on her node', (
+      tester,
+    ) async {
+      Media photo(String blob, {bool? still}) => Media(
+        isVideo: false,
+        blob: blob,
+        mediaType: 'image/webp',
+        size: 1000,
+        width: 4,
+        height: 3,
+        thumbnailBlob: 'still-$blob',
+        onNode: true,
+        stillOnNode: still,
+      );
+      app.posts = (_, _, _) => CommunityPostsPage(
+        posts: [
+          posted('a', media: [photo('one', still: true)]),
+          posted('b', media: [photo('two')]),
+        ],
+      );
+      await joined(tester);
+      expect(app.opened, [('gardeners', 'still-one')]);
+    });
+
+    testWidgets('a paused community is marked, and the order she chose is '
+        'kept', (tester) async {
+      final asked = <bool>[];
+      app.posts = (_, newest, _) {
+        asked.add(newest);
+        return CommunityPostsPage(posts: [posted('a', paused: true)]);
+      };
+      await joined(tester);
+      expect(find.text('Paused'), findsOneWidget);
+      await tester.tap(find.text('Latest talk'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Newest posts first'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await joined(tester);
+      expect(asked.first, false);
+      expect(asked.last, true);
+      expect(find.text('Newest posts'), findsOneWidget);
+      expectPlainWords(tester);
+    });
+
+    testWidgets("somebody's post is gone once she blocked them in its "
+        'thread', (tester) async {
+      var list = [posted('a', author: 'Bob'), posted('b', text: 'Second')];
+      app.posts = (_, _, _) => CommunityPostsPage(posts: list);
+      app.replies = (_, _) => view([], post: list.first);
+      await joined(tester);
+      await tester.tap(find.text('Bob'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More about Bob'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Block Bob'));
+      await tester.pumpAndSettle();
+      app.replies = (_, _) => view(
+        [],
+        post: posted('a', author: 'Bob', gone: CommunityNotShown.blocked),
+      );
+      list = [list.last];
+      await tester.tap(find.text('Block'));
+      await tester.pumpAndSettle();
+      expect(find.text('Someone you blocked'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Bob'), findsNothing);
+      expect(find.text('Second'), findsOneWidget);
       expect(find.text("Show what's new"), findsNothing);
     });
 
@@ -504,6 +612,16 @@ void main() {
       await tester.tap(find.text('See the whole thread'));
       await tester.pumpAndSettle();
       expect(app.threadsAsked.last, (null, null));
+
+      // She leaves the whole thread, which counts as seen, and then the
+      // page about one branch, which doesn't: what's new elsewhere stays.
+      expect(app.looked, isEmpty);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(app.looked, [('tomatoes', 7)]);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(app.looked, [('tomatoes', 7)]);
     });
 
     testWidgets('new replies wait for her, and a button goes to the next', (

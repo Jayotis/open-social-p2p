@@ -321,16 +321,25 @@ class MediaTile extends StatelessWidget {
     required this.node,
     required this.post,
     required this.media,
+    this.community,
   });
 
   final HomeNode node;
   final Post post;
   final Media media;
 
+  /// The community the post is shown in, whose nodes its files come from.
+  final String? community;
+
   void _open(BuildContext context) {
     final screen = media.isVideo
-        ? PlayerScreen(node: node, post: post, media: media)
-        : ImageScreen(node: node, media: media);
+        ? PlayerScreen(
+            node: node,
+            post: post,
+            media: media,
+            community: community,
+          )
+        : ImageScreen(node: node, media: media, community: community);
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
   }
 
@@ -364,7 +373,11 @@ class MediaTile extends StatelessWidget {
                 ),
                 if (thumb != null)
                   FutureBuilder<String>(
-                    future: node.mediaUrl(thumb, 'image/webp'),
+                    future: node.mediaUrl(
+                      thumb,
+                      'image/webp',
+                      community: community,
+                    ),
                     builder: (context, url) => url.hasData
                         ? Image.network(
                             url.data!,

@@ -5,10 +5,18 @@ import '../src/rust/api/osp.dart';
 
 /// A photo at full size, with pinch to zoom.
 class ImageScreen extends StatelessWidget {
-  const ImageScreen({super.key, required this.node, required this.media});
+  const ImageScreen({
+    super.key,
+    required this.node,
+    required this.media,
+    this.community,
+  });
 
   final HomeNode node;
   final Media media;
+
+  /// The community the post is opened in, whose nodes the photo comes from.
+  final String? community;
 
   @override
   Widget build(BuildContext context) {
@@ -19,7 +27,11 @@ class ImageScreen extends StatelessWidget {
         foregroundColor: Colors.white,
       ),
       body: FutureBuilder<String>(
-        future: node.mediaUrl(media.blob, media.mediaType),
+        future: node.mediaUrl(
+          media.blob,
+          media.mediaType,
+          community: community,
+        ),
         builder: (context, url) {
           if (!url.hasData) {
             return const Center(child: CircularProgressIndicator());

@@ -17,11 +17,15 @@ class PlayerScreen extends StatefulWidget {
     required this.node,
     required this.post,
     required this.media,
+    this.community,
   });
 
   final HomeNode node;
   final Post post;
   final Media media;
+
+  /// The community the post is opened in, whose nodes the video comes from.
+  final String? community;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -60,11 +64,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
         // until the node has the start; the rest arrives as it plays.
         if (!mounted) return;
         setState(() => _stage = 'Your node is getting this video…');
-        await widget.node.app.waitForMedia(blob: media.blob);
+        final app = widget.node.app;
+        await switch (widget.community) {
+          null => app.waitForMedia(blob: media.blob),
+          final id => app.waitForCommunityMedia(id: id, blob: media.blob),
+        };
       }
       if (!mounted) return;
       setState(() => _stage = 'Starting…');
-      final url = await widget.node.mediaUrl(media.blob, media.mediaType);
+      final url = await widget.node.mediaUrl(
+        media.blob,
+        media.mediaType,
+        community: widget.community,
+      );
       if (!mounted) return;
       final controller = VideoPlayerController.networkUrl(Uri.parse(url));
       _controller = controller;

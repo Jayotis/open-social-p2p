@@ -45,9 +45,12 @@ class _CommunityPostListState extends State<CommunityPostList> {
   final _scroll = ScrollController();
   List<CommunityPostItem>? _posts;
   CommunityPostPlace? _next;
-  bool _newest = false;
+  late bool _newest = widget.node.newestPostsFirst;
   bool _loading = false;
   String? _error;
+
+  /// What she had blocked when the list was last read whole.
+  int _blocked = 0;
 
   /// The first page as it is now, if its order differs from what's shown.
   CommunityPostsPage? _waiting;
@@ -77,10 +80,12 @@ class _CommunityPostListState extends State<CommunityPostList> {
     if (_loading || widget.node.paired == null) return;
     setState(() => _loading = true);
     final newest = _newest;
+    final blocked = widget.node.blocked;
     try {
       final page = await _read(null);
       if (!mounted || newest != _newest) return;
       setState(() {
+        _blocked = blocked;
         _posts = page.posts;
         _next = page.next;
         _waiting = null;
@@ -124,6 +129,9 @@ class _CommunityPostListState extends State<CommunityPostList> {
   Future<void> _refresh() async {
     final shown = _posts;
     if (shown == null || _loading) return _load();
+    // What she blocked since goes at once, and not when she asks for what's
+    // new.
+    if (_blocked != widget.node.blocked) return _load();
     final CommunityPostsPage page;
     try {
       page = await _read(null);
@@ -172,6 +180,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
 
   void _order(bool newest) {
     if (newest == _newest) return;
+    widget.node.setNewestPostsFirst(newest);
     setState(() {
       _newest = newest;
       _posts = null;
@@ -410,7 +419,11 @@ class CommunityPostTile extends StatelessWidget {
                 ],
                 if (post.media.isNotEmpty) ...[
                   const SizedBox(height: Space.s),
-                  _Still(node: node, media: post.media),
+                  _Still(
+                    node: node,
+                    community: item.community,
+                    media: post.media,
+                  ),
                 ],
               ],
               const SizedBox(height: Space.s),
@@ -442,6 +455,16 @@ class CommunityPostTile extends StatelessWidget {
                     const SizedBox(width: Space.xs),
                     Text('Closed', style: quiet),
                   ],
+                  if (item.paused) ...[
+                    const SizedBox(width: Space.s),
+                    Icon(
+                      Icons.pause_circle_outline,
+                      size: 16,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: Space.xs),
+                    Text('Paused', style: quiet),
+                  ],
                 ],
               ),
             ],
@@ -455,9 +478,14 @@ class CommunityPostTile extends StatelessWidget {
 /// The first photo of a post in a list, or its video's still, only if her
 /// node has it already: a list fetches nothing. Otherwise what there is.
 class _Still extends StatelessWidget {
-  const _Still({required this.node, required this.media});
+  const _Still({
+    required this.node,
+    required this.community,
+    required this.media,
+  });
 
   final HomeNode node;
+  final String community;
   final List<Media> media;
 
   @override
@@ -486,9 +514,13 @@ class _Still extends StatelessWidget {
                 semanticLabel: 'With a $what',
               ),
             ),
-            if (first.onNode && thumb != null)
+            if (thumb != null && (first.stillOnNode ?? false))
               FutureBuilder<String>(
-                future: node.mediaUrl(thumb, 'image/webp'),
+                future: node.mediaUrl(
+                  thumb,
+                  'image/webp',
+                  community: community,
+                ),
                 builder: (context, url) => url.hasData
                     ? Image.network(
                         url.data!,
@@ -497,7 +529,7 @@ class _Still extends StatelessWidget {
                       )
                     : const SizedBox.shrink(),
               ),
-            if (first.isVideo && first.onNode)
+            if (first.isVideo && (first.stillOnNode ?? false))
               const Center(
                 child: Icon(
                   Icons.play_circle_outline,
