@@ -515,16 +515,36 @@ pub fn founding_members(
         .collect()
 }
 
-/// The files the harness had written, by hash.
-pub fn files_written(did: &[Did]) -> impl Iterator<Item = String> + '_ {
+/// The files the harness had written, by hash, and the previews made of
+/// them, each with the node whose owner wrote the post that names it.
+fn files_by(did: &[Did]) -> impl Iterator<Item = (&str, &String)> {
     did.iter()
         .filter_map(|did| match did {
-            Did::Wrote { blobs, .. } => Some(blobs.as_slice()),
-            Did::Filed { blob, .. } => Some(std::slice::from_ref(blob)),
+            Did::Wrote {
+                node,
+                blobs,
+                previews,
+                ..
+            } => Some((node, blobs.as_slice(), previews.as_slice())),
+            Did::Filed { node, blob, .. } => {
+                Some((node, std::slice::from_ref(blob), [].as_slice()))
+            }
             _ => None,
         })
-        .flatten()
-        .cloned()
+        .flat_map(|(node, blobs, previews)| {
+            blobs
+                .iter()
+                .chain(previews)
+                .map(|blob| (node.as_str(), blob))
+        })
+}
+
+/// The files the harness had written, by hash, and the previews made of
+/// them: what a day of work may rest on. The previews were left out until
+/// the end of 2026, and a day that rested on one alone was unverified
+/// (`docs/testing/p12-threads.md`).
+pub fn files_written(did: &[Did]) -> impl Iterator<Item = String> + '_ {
+    files_by(did).map(|(_, blob)| blob.clone())
 }
 
 /// The UTC day of `at_ms`, as a node notes days of work.
@@ -585,29 +605,21 @@ fn nodes_of(w: &Described) -> Vec<standing::NodeInfo> {
 }
 
 /// Who wrote what, as the harness knows it: each record's signer from
-/// the register, and each file's author from the post the harness had
-/// written with it.
+/// the register, and each file's author, and each preview's, from the post
+/// the harness had written with it.
 fn authors_of(w: &Described) -> HashMap<String, iroh::PublicKey> {
     let mut authors: HashMap<String, iroh::PublicKey> = w
         .recs
         .iter()
         .filter_map(|r| Some((r.id.clone(), r.author.parse().ok()?)))
         .collect();
-    for did in w.did {
-        let (node, blobs) = match did {
-            Did::Wrote { node, blobs, .. } => (node, blobs.as_slice()),
-            Did::Filed { node, blob, .. } => (node, std::slice::from_ref(blob)),
-            _ => continue,
-        };
-        if let Some(author) = w
-            .nodes
-            .iter()
-            .find(|n| n.name == *node)
-            .and_then(|n| n.identity.parse().ok())
-        {
-            authors.extend(blobs.iter().map(|blob| (blob.clone(), author)));
-        }
-    }
+    let whose: HashMap<&str, iroh::PublicKey> = w
+        .nodes
+        .iter()
+        .filter_map(|n| Some((n.name.as_str(), n.identity.parse().ok()?)))
+        .collect();
+    authors
+        .extend(files_by(w.did).filter_map(|(node, blob)| Some((blob.clone(), *whose.get(node)?))));
     authors
 }
 
@@ -1888,12 +1900,14 @@ mod tests {
         }
     }
 
-    /// World D: the files that the world under the talk had posted are
-    /// written down for the judge. A day that rests on one is verified for
-    /// whoever carried it and wrong for its own author, and one that
-    /// nothing wrote down verifies nothing.
+    /// A day that rests on a file is verified for whoever carried it and
+    /// wrong for its own author, and one that nothing wrote down verifies
+    /// nothing. The files are those that the world under the talk had
+    /// posted (world D), and the preview a node made of a picture: whose it
+    /// is goes by the post that names it. Listed as the pictures alone were
+    /// until the end of 2026, the same day is unverified.
     #[test]
-    fn a_file_of_the_world_under_the_talk_is_work_for_all_but_its_author() {
+    fn a_file_or_a_preview_is_work_for_all_but_its_author() {
         let dir = tempfile::tempdir().unwrap();
         let c: CommunityId = community().parse().unwrap();
         let blob = osp_proto::BlobHash::from_bytes([9; 32]);
@@ -1923,15 +1937,23 @@ mod tests {
         let nodes = run_nodes();
         let recs = run_recs();
         let members = HashMap::from([(community(), vec![key(1)])]);
-        let judged = |author: Option<&str>| {
-            let did: Vec<Did> = author
-                .map(|node| Did::Filed {
-                    node: node.into(),
-                    blob: blob.to_string(),
-                    at_ms: START,
-                })
-                .into_iter()
-                .collect();
+        let filed = |node: &str| Did::Filed {
+            node: node.into(),
+            blob: blob.to_string(),
+            at_ms: START,
+        };
+        let picture = osp_proto::BlobHash::from_bytes([8; 32]).to_string();
+        let wrote = |node: &str, previews: Vec<String>| Did::Wrote {
+            node: node.into(),
+            post: "a post with a picture".into(),
+            text_bytes: 10,
+            file_bytes: 4096,
+            blobs: vec![picture.clone()],
+            previews,
+            at_ms: START,
+        };
+        let judged = |did: Option<Did>| {
+            let did: Vec<Did> = did.into_iter().collect();
             let read = read_register(&recs, &members, std::iter::empty(), files_written(&did));
             let v = verify(&Described {
                 dir: dir.path(),
@@ -1950,9 +1972,17 @@ mod tests {
             let causes: Vec<Cause> = v.wrong.iter().map(|w| w.cause).collect();
             (v.verified_days, v.unverified_days, causes)
         };
-        assert_eq!(judged(Some("Alice")), (1, 0, vec![]));
-        assert_eq!(judged(Some("Bob")), (0, 0, vec![Cause::OwnPosts]));
+        let own = (0, 0, vec![Cause::OwnPosts]);
+        assert_eq!(judged(Some(filed("Alice"))), (1, 0, vec![]));
+        assert_eq!(judged(Some(filed("Bob"))), own);
         assert_eq!(judged(None), (0, 1, vec![]));
+        let preview = vec![blob.to_string()];
+        assert_eq!(
+            judged(Some(wrote("Alice", preview.clone()))),
+            (1, 0, vec![])
+        );
+        assert_eq!(judged(Some(wrote("Bob", preview))), own);
+        assert_eq!(judged(Some(wrote("Alice", vec![]))), (0, 1, vec![]));
     }
 
     /// Every node's tables are compared with its log, both ways, and a
