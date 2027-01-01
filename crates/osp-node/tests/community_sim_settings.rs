@@ -431,6 +431,7 @@ async fn a_node_serves_only_whom_and_what_its_settings_say() {
         scope: Scope::Content,
         after: 0,
         epoch: String::new(),
+        since_ms: None,
     };
     let from_sam = listed(kims_node.ask_community(sams, list.clone()).await.unwrap());
     assert_eq!(from_sam, [sams_note]);
@@ -444,7 +445,7 @@ async fn a_node_serves_only_whom_and_what_its_settings_say() {
         )
         .await
         .unwrap();
-    let CommunityResponse::Records { records } = got else {
+    let CommunityResponse::Records { records, .. } = got else {
         panic!("not records: {got:?}");
     };
     assert_eq!(
@@ -464,7 +465,7 @@ async fn a_node_serves_only_whom_and_what_its_settings_say() {
         .await
         .unwrap();
     assert!(
-        matches!(&got, CommunityResponse::Records { records } if records.is_empty()),
+        matches!(&got, CommunityResponse::Records { records, .. } if records.is_empty()),
         "{got:?}"
     );
     let to_sam = listed(sams_node.ask_community(alices, list).await.unwrap());

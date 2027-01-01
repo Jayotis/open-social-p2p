@@ -96,6 +96,7 @@ impl ProtocolHandler for Passerby {
             let answer = match req {
                 CommunityRequest::Get { .. } => CommunityResponse::Records {
                     records: Vec::new(),
+                    beside: Vec::new(),
                 },
                 _ => CommunityResponse::Error {
                     message: "not asked for here".into(),

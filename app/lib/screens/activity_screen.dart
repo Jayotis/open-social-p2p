@@ -27,7 +27,8 @@ const activityPage = 50;
 /// while the Front Page shows, what your communities need you to know (ADR
 /// 0048 §5.7). What's read is kept on the node, so every phone agrees:
 /// what's shown here is marked read once it's shown, and stays marked unread
-/// on screen until the next time.
+/// on screen until the next time. It's read again whenever she comes back to
+/// it, from a page over it or from outside the app.
 class ActivityScreen extends StatefulWidget {
   const ActivityScreen({super.key, required this.node, required this.open});
 
@@ -40,32 +41,92 @@ class ActivityScreen extends StatefulWidget {
   State<ActivityScreen> createState() => _ActivityScreenState();
 }
 
-class _ActivityScreenState extends State<ActivityScreen> {
+class _ActivityScreenState extends State<ActivityScreen>
+    with WidgetsBindingObserver {
   List<ActivityItem> _entries = [];
   bool _more = false;
   bool _loading = true;
   String? _error;
 
+  bool _inBackground = false;
+
+  /// How many reads were begun. Two can be under way, and only what the last
+  /// one brings counts.
+  int _reads = 0;
+
+  /// It's to be read again as soon as she sees it: she was away when it was
+  /// last read, or that failed.
+  bool _due = false;
+
+  /// When her node had last answered the app as a read failed: it's asked
+  /// again once it has answered since.
+  DateTime? _answered;
+
   HomeNode get _node => widget.node;
+
+  /// The app is on the screen, with nothing over this page.
+  bool get _seen =>
+      !_inBackground && (ModalRoute.of(context)?.isCurrent ?? true);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _node.addListener(_nodeTold);
     unawaited(clearActivityNotice());
     _node.checkStatus();
     _load();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _node.removeListener(_nodeTold);
+    super.dispose();
+  }
+
+  /// The two states the app itself goes by (`HomeNode`).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _inBackground = true;
+    } else if (state == AppLifecycleState.resumed && _inBackground) {
+      _inBackground = false;
+      _due = true;
+      _readIfDue();
+    }
+  }
+
+  /// Among other things, what was over this page may be gone.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _readIfDue();
+  }
+
+  /// Her node may have answered since a read failed, as while the phone's
+  /// Wi-Fi was waking.
+  void _nodeTold() {
+    if (_node.lastContact != _answered) _readIfDue(again: true);
+  }
+
+  void _readIfDue({bool again = false}) {
+    if (_due && _seen) unawaited(_load(keepEarlier: true, again: again));
+  }
+
   /// Reads the newest entries. With [keepEarlier], the ones after them that
-  /// she had asked for stay.
-  Future<void> _load({bool keepEarlier = false}) async {
+  /// she had asked for stay. One that fails is made [again] when her node
+  /// next answers, and that once.
+  Future<void> _load({bool keepEarlier = false, bool again = false}) async {
+    final read = ++_reads;
+    _due = false;
     setState(() => _loading = true);
     try {
       final page = await _node.app.activity(
         limit: activityPage,
         communities: _node.frontPage,
       );
-      if (!mounted) return;
+      if (!mounted || read != _reads) return;
       // One of them that changed is among the newest now.
       final keys = {for (final e in page.entries) e.key};
       final last = page.entries.lastOrNull?.seq;
@@ -79,11 +140,20 @@ class _ActivityScreenState extends State<ActivityScreen> {
         if (earlier.isEmpty) _more = page.more;
         _error = null;
       });
+      // She has left meanwhile: nothing of it is taken for seen.
+      if (!_seen) {
+        _due = true;
+        return;
+      }
+      unawaited(clearActivityNotice());
       await _markShown(page.entries);
     } catch (e) {
-      if (mounted) setState(() => _error = describeError(e));
+      if (!mounted || read != _reads) return;
+      setState(() => _error = describeError(e));
+      _due = !again;
+      _answered = _node.lastContact;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && read == _reads) setState(() => _loading = false);
     }
   }
 

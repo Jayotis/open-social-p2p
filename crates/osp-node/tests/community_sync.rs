@@ -85,9 +85,7 @@ fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
 }
 
 fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
-    let body = CommunityBody::Delete(CommunityDelete {
-        object: target.id(),
-    });
+    let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
     sign(by, Some(community), body)
 }
 
@@ -244,7 +242,8 @@ async fn a_record_from_alice_reaches_kim_through_bob() {
     // A new epoch on Bob: Kim lists from the start, and fetches nothing.
     bob.new_community_epoch().unwrap();
     let pulled = pull(&kim).await;
-    assert_eq!(pulled.new_epochs, 5, "a cursor per scope: {pulled:?}");
+    // Six scopes since discussion has one of its own (ADR 0049, 6.0f).
+    assert_eq!(pulled.new_epochs, 6, "a cursor per scope: {pulled:?}");
     assert_eq!(pulled.listed, 4, "{pulled:?}");
     assert_eq!(pulled.fetched, 0, "{pulled:?}");
     // And then carries on from where that left it.

@@ -67,7 +67,7 @@ fn held<T>(
 
 /// Whether the recognition `r` counts, by what it names
 /// ([`writer::recognition_check`]).
-fn recognition_counts(
+pub(super) fn recognition_counts(
     tx: &Transaction,
     community: &CommunityId,
     r: &RecognitionFacts,
@@ -151,7 +151,7 @@ fn issued_by(tx: &Transaction, community: &CommunityId, owner: &PublicKey) -> Re
 /// The Writer basis the owner's sponsorship names now: the founding record,
 /// or the latest recognition of them they accepted and haven't resigned
 /// that counts by what it names.
-fn owner_writer_basis(
+pub(super) fn owner_writer_basis(
     tx: &Transaction,
     community: &CommunityId,
     owner: &PublicKey,
@@ -549,9 +549,7 @@ mod tests {
         );
 
         let take_back = |by: &SecretKey, target: &SignedObject| {
-            let body = CommunityBody::Delete(CommunityDelete {
-                object: target.id(),
-            });
+            let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
             sign_at(by, Some(c), body, at(7))
         };
         for (by, target) in [(&alice, &open_one), (&bob, &w)] {

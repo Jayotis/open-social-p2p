@@ -47,8 +47,10 @@ use crate::{
     config::StorageConfig,
     db::{
         community_announce::SOURCE_ANNOUNCED_FOR_MS,
-        community_budget::{MAX_FORMER, RecordBytes},
+        community_budget::{MAX_FORMER, OrdinaryRecords, RecordBytes},
         community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence},
+        community_discussion::Discussion,
+        community_walk::ExpiredVouchers,
         now_ms,
     },
     node::Core,
@@ -73,10 +75,41 @@ pub(crate) struct Room {
     /// Communities where a record of the owner's own found no room since
     /// the budget or their limit last changed (Doc 44, R2).
     pub(crate) own_refused: Mutex<BTreeSet<CommunityId>>,
+    /// Communities whose lists were started over for room: the room for
+    /// records each had then, or the least it has had since, in bytes.
+    /// One that is behind starts its lists over again once there's a
+    /// tenth of its room more than that (`Core::refresh_record_rooms`).
+    /// Kept while the node runs: after a restart it tries once more.
+    pub(crate) tried_room: Mutex<std::collections::BTreeMap<CommunityId, u64>>,
+    /// Each community's horizon for discussion, if it has one (ADR 0049,
+    /// 6.0c): the date its node lists discussion after. Where it starts
+    /// and how room moves it come with replies (6.2); until then no
+    /// community has one unless a test sets it.
+    pub(crate) horizons: Mutex<std::collections::BTreeMap<CommunityId, i64>>,
+    /// Where this node is in reading each community's lists again for the
+    /// newcomers' talk it passed by (`community_room_again`).
+    pub(crate) turns:
+        Mutex<std::collections::BTreeMap<CommunityId, crate::community_room_again::Turn>>,
+    /// For the simulator's log: how each community's newcomers stood to
+    /// their room when it was last logged.
+    #[cfg(feature = "sim")]
+    pub(crate) newcomers_stood: Mutex<std::collections::BTreeMap<CommunityId, NewcomersStood>>,
     /// Community files being fetched now, and the most there have been at
     /// once.
     pub(crate) fetching: AtomicUsize,
     pub(crate) most_fetching: AtomicUsize,
+}
+
+/// How what newcomers hold of a community's discussion stands to their
+/// room (`StandingEvent::NewcomersRoom`).
+#[cfg(feature = "sim")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewcomersStood {
+    pub pressed: bool,
+    /// The room for one more of their replies, in bytes.
+    pub most: u64,
+    /// The rows of what left the node's discussions by then.
+    pub gone: Option<i64>,
 }
 
 impl Room {
@@ -89,6 +122,11 @@ impl Room {
             records: Mutex::new(Default::default()),
             unanswered: Mutex::new(BTreeSet::new()),
             own_refused: Mutex::new(BTreeSet::new()),
+            tried_room: Mutex::new(Default::default()),
+            horizons: Mutex::new(Default::default()),
+            turns: Mutex::new(Default::default()),
+            #[cfg(feature = "sim")]
+            newcomers_stood: Mutex::new(Default::default()),
             fetching: AtomicUsize::new(0),
             most_fetching: AtomicUsize::new(0),
         }
@@ -433,9 +471,41 @@ pub(crate) struct Share {
     /// The share it would have if it wanted more: what its records may
     /// grow to.
     pub ceiling: u64,
+    /// The files it would fetch and doesn't hold: what the files' side of
+    /// the split with discussion wants (ADR 0049, 6.0d).
+    pub lacks: u64,
     pub records: RecordBytes,
+    /// Of `records`, what its discussion holds: replies with their texts,
+    /// their deletes, declarations and tombstones, and what waits for
+    /// it (ADR 0049, 6.0d).
+    pub discussion: u64,
+    /// What `discussion` is made of, as the store keeps it: what of it
+    /// could go for another record is reckoned from this.
+    pub talk: crate::db::community_discussion::DiscussionBytes,
     /// The owner's cap on it.
     pub limit: Option<u64>,
+}
+
+impl Share {
+    /// Discussion's side of the split with files: half of what the share
+    /// has left after the community's other records (ADR 0049, 6.0d). The
+    /// share is this round's, so it's what discussion gives way down to
+    /// when the community wants more than its share.
+    pub(crate) fn discussion_half(&self) -> u64 {
+        self.share
+            .saturating_sub(self.records.all.saturating_sub(self.discussion))
+            / 2
+    }
+
+    /// The same half of what the community may grow to, its ceiling: what
+    /// a reply that comes is given room within, and what the tombstones'
+    /// tenth is of. A share is no more than the community holds and would
+    /// fetch, so a quiet community's is all in use.
+    pub(crate) fn discussion_room(&self) -> u64 {
+        self.ceiling
+            .saturating_sub(self.records.all.saturating_sub(self.discussion))
+            / 2
+    }
 }
 
 /// The room left for fetching in one round.
@@ -579,6 +649,8 @@ impl Core {
             let found = self.fill_wanted_bytes(&sub.community)?;
             let media_want = media + wanted + found;
             let records = self.db.community_record_bytes(&sub.community)?;
+            let talk = self.db.discussion_bytes(&sub.community)?;
+            let discussion = talk.all();
             let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
             // One resumed after a pause for room wants what its essential
             // records took, until they're back (ADR 0047, amended
@@ -602,13 +674,16 @@ impl Core {
                 records,
                 limit,
                 parts,
+                discussion,
+                talk,
+                wanted + found,
             ));
         }
         let wants: Vec<(CommunityId, u64)> = rows.iter().map(|r| (r.0, r.2)).collect();
         let shares = shares_of(&wants, quota);
         let total: u64 = rows.iter().map(|r| r.1).sum();
         let mut out = HashMap::new();
-        for (c, held, want, records, limit, parts) in rows {
+        for (c, held, want, records, limit, parts, discussion, talk, lacks) in rows {
             let more: Vec<(CommunityId, u64)> = wants
                 .iter()
                 .map(|&(o, w)| (o, if o == c { limit.unwrap_or(quota) } else { w }))
@@ -622,7 +697,10 @@ impl Core {
                     share: shares.get(&c).copied().unwrap_or(0),
                     want,
                     ceiling,
+                    lacks,
                     records,
+                    discussion,
+                    talk,
                     limit,
                 },
             );
@@ -750,7 +828,33 @@ impl Core {
             .sum();
         let wanted = short > budget.left;
         for (c, s) in &budget.shares {
-            if s.held <= s.share {
+            // Discussion gives way to files down to half (ADR 0049,
+            // 6.0d): when the community wants more than its share, which
+            // is when a wanted file doesn't fit, and discussion holds more
+            // than half of what's left after the records, its oldest tips
+            // go, down to half.
+            let half = s.discussion_half();
+            let talk = Discussion {
+                owner: Some(owner.as_str()),
+                half,
+                now,
+            };
+            let mut talked = 0;
+            if s.want > s.share && s.discussion > half {
+                let over = (s.discussion - half).min(s.want - s.share);
+                talked = self
+                    .db
+                    .ask_for_room(&talk, c, over, false)?
+                    .map_or(0, |given| given.removed);
+                if talked > 0 {
+                    debug!(
+                        community = %c.fmt_short(),
+                        bytes = talked,
+                        "discussion past its half: its oldest replies let go for files"
+                    );
+                }
+            }
+            if s.held - talked.min(s.held) <= s.share {
                 continue;
             }
             let must = total > budget.quota || s.limit.is_some_and(|l| s.held > l);
@@ -783,24 +887,48 @@ impl Core {
                     "over its share of a lowered budget: copies let go"
                 );
             }
-            if s.records.all <= s.share {
+            // Its records alone are past its share: discussion is asked
+            // before the other records, which come before it in the order
+            // of room (6.0d).
+            let mut all = s.records.all.saturating_sub(talked);
+            if all > s.share {
+                let gone = self
+                    .db
+                    .ask_for_room(&talk, c, all - s.share, false)?
+                    .map_or(0, |given| given.removed);
+                all = all.saturating_sub(gone);
+            }
+            if all <= s.share {
                 continue;
             }
-            // Over with its essential records alone: the oldest expired
-            // vouchers go first, chain links too, and the node is a partial
+            // The budget asks, each part of the records answers (ADR
+            // 0049, 6.0d; `GivesRoom`). The ordinary records: others'
+            // before the owner's.
+            let ordinary = OrdinaryRecords {
+                owner: Some(owner.as_str()),
+                keep_owner: false,
+            };
+            // Over with its essential records alone: standing is asked
+            // for its expired vouchers, all of what's over or nothing. The
+            // oldest go first, chain links too, and the node is a partial
             // history carrier from then (ADR 0048, "Keeping the chain").
+            // One a held record is kept with stays, as an ordinary record
+            // (ADR 0049, 6.0a): it's among those removed next, after the
+            // record that names it.
             let trimmed = if s.records.essential > s.share {
+                let over = s.records.essential - s.share;
                 self.db
-                    .trim_voucher_chain(c, s.records.essential - s.share, now)?
+                    .ask_for_room(&ExpiredVouchers { now }, c, over, true)?
             } else {
                 None
             };
-            if let Some(gone) = trimmed {
-                let rest = self.db.remove_ordinary_records(
-                    c,
-                    (s.records.all - gone).saturating_sub(s.share),
-                    Some(owner.as_str()),
-                )?;
+            if let Some(trimmed) = trimmed {
+                let gone = trimmed.removed;
+                let over = all.saturating_sub(gone).saturating_sub(s.share);
+                let rest = self
+                    .db
+                    .ask_for_room(&ordinary, c, over, false)?
+                    .map_or(0, |given| given.removed);
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),
@@ -823,11 +951,10 @@ impl Core {
                     "its essential records don't fit its share: paused, and its records removed"
                 );
             } else {
-                let gone = self.db.remove_ordinary_records(
-                    c,
-                    s.records.all - s.share,
-                    Some(owner.as_str()),
-                )?;
+                let gone = self
+                    .db
+                    .ask_for_room(&ordinary, c, all - s.share, false)?
+                    .map_or(0, |given| given.removed);
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),

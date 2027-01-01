@@ -25,8 +25,8 @@ use iroh::{
     Endpoint, EndpointAddr, PublicKey,
     address_lookup::{DnsAddressLookup, MemoryLookup, PkarrResolver},
     endpoint::{
-        ConnectOptions, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
-        TransportErrorCode, VarInt, presets,
+        ConnectOptions, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
+        RecvStream, SendStream, TransportErrorCode, VarInt, presets,
     },
 };
 use osp_proto::{
@@ -103,6 +103,37 @@ impl std::fmt::Display for NoContact {
         )
     }
 }
+
+/// Whether the home node answers (`Client::check_node`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeCheck {
+    /// It does, whatever it said: an error it answers with is an answer.
+    Answered,
+    /// It does, but doesn't know this device any more, as after `osp unpair`.
+    NotPaired,
+    /// No connection to it, or none that brought an answer, and why.
+    NoAnswer(String),
+}
+
+/// Why the home node wasn't heard, kept apart from every other error, as one
+/// of this device's own or one the node answered with. Its words are shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotHeard {
+    /// It turned this device away.
+    NotPaired,
+    NoAnswer(String),
+}
+
+impl std::fmt::Display for NotHeard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPaired => f.write_str(NOT_PAIRED),
+            Self::NoAnswer(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for NotHeard {}
 
 /// How the client reaches the network.
 #[derive(Debug, Clone)]
@@ -303,6 +334,13 @@ pub struct ConnectionInfo {
     pub rtt_ms: Option<u64>,
 }
 
+/// A dial's failure, for those that waited for it: an error can't be copied.
+#[derive(Debug, Clone)]
+enum DialFailed {
+    NotHeard(NotHeard),
+    Other(String),
+}
+
 pub struct Client {
     dir: PathBuf,
     endpoint: Endpoint,
@@ -314,7 +352,7 @@ pub struct Client {
     conn: tokio::sync::Mutex<Option<Connection>>,
     /// When a dial last failed, and why: the answer for callers that were
     /// waiting for it.
-    dial_failed: Mutex<Option<(Instant, String)>>,
+    dial_failed: Mutex<Option<(Instant, DialFailed)>>,
     /// Wakes a dial in progress, to give it up.
     stop_dial: tokio::sync::Notify,
     media: tokio::sync::OnceCell<MediaServer>,
@@ -499,6 +537,43 @@ impl Client {
     /// of `Error` becomes an `Err` with the node's message, and a node that
     /// turned this device away is said to with `NOT_PAIRED`.
     pub async fn request(&self, req: &ClientRequest) -> Result<ClientResponse> {
+        check(self.reply_to(req).await?)
+    }
+
+    /// Whether the home node answers, asked for its status. A node that
+    /// can't be reached is told from one that answers, whatever it answers,
+    /// and from a fault of this device's own, which is the `Err`.
+    pub async fn check_node(&self) -> Result<NodeCheck> {
+        ensure!(self.pairing().is_some(), "not paired with a home node");
+        let e = match self.reply_to(&ClientRequest::Status).await {
+            // It can say so in a reply too, just after it forgot the device.
+            Ok(ClientResponse::Error { message }) if message == NOT_PAIRED => {
+                return Ok(NodeCheck::NotPaired);
+            }
+            Ok(_) => return Ok(NodeCheck::Answered),
+            Err(e) => e,
+        };
+        if let Some(why) = e.downcast_ref::<NotHeard>() {
+            return Ok(match why {
+                NotHeard::NotPaired => NodeCheck::NotPaired,
+                NotHeard::NoAnswer(why) => NodeCheck::NoAnswer(why.clone()),
+            });
+        }
+        // Bytes came that this side can't read, as from a newer node.
+        if e.chain().any(|cause| cause.is::<serde_json::Error>()) {
+            return Ok(NodeCheck::Answered);
+        }
+        // The connection broke before the answer was in.
+        if e.chain()
+            .any(|cause| cause.is::<ConnectionError>() || cause.is::<std::io::Error>())
+        {
+            return Ok(NodeCheck::NoAnswer(format!("{e:#}")));
+        }
+        Err(e)
+    }
+
+    /// The home node's reply to `req`, an `Error` one as any other.
+    async fn reply_to(&self, req: &ClientRequest) -> Result<ClientResponse> {
         let timeout = match req {
             // Someone else's thread is read from their node (ADR 0028),
             // which can take a while.
@@ -514,13 +589,12 @@ impl Client {
             read_reply(&mut recv, timeout).await
         }
         .await;
-        match replied {
-            Ok(resp) => check(resp),
-            // A node reached straight at its address closes the connection
-            // just after the handshake, so the request is what fails.
-            Err(_) if self.closed_as_unknown() => bail!(NOT_PAIRED),
-            Err(e) => Err(e),
+        // A node reached straight at its address closes the connection just
+        // after the handshake, so the request is what fails.
+        if replied.is_err() && self.closed_as_unknown() {
+            return Err(NotHeard::NotPaired.into());
         }
+        replied
     }
 
     /// Fetches the feed and saves a copy for offline use.
@@ -1134,7 +1208,10 @@ impl Client {
         if let Some((at, why)) = &*self.lock_dial_failed()
             && *at >= asked
         {
-            bail!("{why}");
+            return Err(match why {
+                DialFailed::NotHeard(why) => why.clone().into(),
+                DialFailed::Other(why) => anyhow!("{why}"),
+            });
         }
         let node = self.pairing().context("not paired with a home node")?.node;
         let dialled = tokio::select! {
@@ -1147,7 +1224,11 @@ impl Client {
                 Ok(conn)
             }
             Err(e) => {
-                *self.lock_dial_failed() = Some((Instant::now(), format!("{e:#}")));
+                let why = match e.downcast_ref::<NotHeard>() {
+                    Some(why) => DialFailed::NotHeard(why.clone()),
+                    None => DialFailed::Other(format!("{e:#}")),
+                };
+                *self.lock_dial_failed() = Some((Instant::now(), why));
                 Err(e)
             }
         }
@@ -1163,17 +1244,24 @@ impl Client {
                 .endpoint
                 .connect_with_opts(node.clone(), CLIENT_ALPN, options)
                 .await?;
-            anyhow::Ok(connecting.await)
+            Ok(connecting.await)
         };
         let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
             .map_err(|_| {
-                anyhow!(
+                NotHeard::NoAnswer(format!(
                     "the home node didn't answer within {} seconds",
                     CONNECT_TIMEOUT.as_secs()
-                )
-            })?
-            .context("can't reach the home node")?;
+                ))
+            })?;
+        let connected = match connected {
+            Ok(connected) => connected,
+            // Nothing says where it is now.
+            Err(e @ ConnectWithOptsError::NoAddress { .. }) => {
+                return Err(cant_reach(&e).into());
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context("can't reach the home node")),
+        };
         match connected {
             Ok(conn) => Ok(conn),
             // Reached, and turned away: with a code, the code; without one, a
@@ -1182,8 +1270,14 @@ impl Client {
                 if pairing {
                     bail!(CODE_TURNED_DOWN)
                 }
-                bail!(NOT_PAIRED)
+                Err(NotHeard::NotPaired.into())
             }
+            // This side ended it.
+            Err(ConnectingError::ConnectionError {
+                source: ConnectionError::LocallyClosed,
+                ..
+            }) => bail!("stopped connecting to the home node"),
+            Err(e @ ConnectingError::ConnectionError { .. }) => Err(cant_reach(&e).into()),
             Err(e) => Err(anyhow::Error::new(e).context("can't reach the home node")),
         }
     }
@@ -1204,7 +1298,7 @@ impl Client {
         self.pairing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_dial_failed(&self) -> std::sync::MutexGuard<'_, Option<(Instant, String)>> {
+    fn lock_dial_failed(&self) -> std::sync::MutexGuard<'_, Option<(Instant, DialFailed)>> {
         self.dial_failed.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -1268,11 +1362,22 @@ async fn read_reply(recv: &mut RecvStream, timeout: Duration) -> Result<ClientRe
     tokio::time::timeout(timeout, read_frame(recv))
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            NotHeard::NoAnswer(format!(
                 "the home node didn't reply within {} seconds",
                 timeout.as_secs()
-            )
+            ))
         })?
+}
+
+/// No connection to the home node came about, and every cause of it.
+fn cant_reach(e: &(dyn std::error::Error + 'static)) -> NotHeard {
+    let mut why = "can't reach the home node".to_string();
+    let mut cause = Some(e);
+    while let Some(e) = cause {
+        why = format!("{why}: {e}");
+        cause = e.source();
+    }
+    NotHeard::NoAnswer(why)
 }
 
 /// Whether a connection ended as the home node's direct endpoint ends one from

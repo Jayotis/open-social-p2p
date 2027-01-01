@@ -83,6 +83,11 @@ With the list on, the node fetches it once a day over Tor, so fetching tells the
 
 The official apps check the list's signature against the project's key, which is built into them, and hide listed posts too. The owner can turn the list off on their own node under Advanced. The app then says, under Advanced, that the project's list isn't applied.
 
+**In communities** (decided by the maintainer, 2027-01-01). Listed files are refused there already. Listed posts and replies aren't yet: reading the code for [stage 6.6](../46-p12-6-6-app-requirements.md) showed that nothing in a community's records is checked against the list. Two changes:
+
+- **Not shown,** with stage 6.6. A listed post stays out of the lists, and in a thread the words "Hidden by the project's list" stand in for a listed post or reply, with what others answered under it.
+- **Not passed on,** as a change of its own, before the first real community in stage 9. A node with the list on gives no other node a listed post, or a listed reply's text. The signed record itself stays, as it does after a delete, so the thread keeps its shape.
+
 **Exceptions by person.** The owner can tell their node not to hide one person's posts: from that person's profile ("Don't hide their posts"), or `osp hide-list except`. The list then leaves that person's posts, and reshares of them, in view on the owner's node and phones, and their listed files may be fetched for the owner to see. The node still never passes a listed file on to anyone, whoever posted it. Advanced lists the people excepted, to take an exception back. The owner's own posts are never hidden, so they need no exception.
 
 **The key.** The list is signed by a project key kept off every node and off the release machines. It isn't the maintainer's own identity. A new key comes with a new release.

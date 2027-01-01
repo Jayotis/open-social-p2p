@@ -1,7 +1,8 @@
 /// Activity's notifications on Android (ADR 0038 §3): now and then, while the
 /// app isn't on screen, it asks its node what's new and says so. An iPhone
 /// would need Apple's push service, which needs a server, so there Activity
-/// shows when the app is opened.
+/// shows when the app is opened. The same check warns her when her node
+/// doesn't answer (node_warning.dart).
 library;
 
 import 'dart:io';
@@ -16,6 +17,7 @@ import 'package:workmanager/workmanager.dart';
 import 'activity_words.dart';
 import 'device_key.dart';
 import 'node.dart';
+import 'node_warning.dart';
 import 'src/rust/api/osp.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -91,21 +93,35 @@ NotificationDetails _details(List<String> lines) => NotificationDetails(
   ),
 );
 
-Future<void> _initPlugin({void Function()? onTap}) => _plugin.initialize(
-  settings: const InitializationSettings(
-    android: AndroidInitializationSettings('ic_stat_activity'), // not shown
-  ),
-  onDidReceiveNotificationResponse: onTap == null
-      ? null
-      : (response) {
-          if (response.payload == _payload) onTap();
-        },
-);
+/// What a notification of the checks opens.
+enum NoticeKind { activity, node }
+
+/// Null for a notification that isn't theirs.
+NoticeKind? _kindOf(NotificationResponse? response) =>
+    switch (response?.payload) {
+      _payload => NoticeKind.activity,
+      nodeWarningPayload => NoticeKind.node,
+      _ => null,
+    };
+
+Future<void> _initPlugin({void Function(NoticeKind kind)? onTap}) =>
+    _plugin.initialize(
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('ic_stat_activity'), // not shown
+      ),
+      onDidReceiveNotificationResponse: onTap == null
+          ? null
+          : (response) {
+              if (_kindOf(response) case final kind?) onTap(kind);
+            },
+    );
 
 /// Starts the checks, on Android. [onTap] runs when a notification is tapped
-/// while the app is running. Returns whether the app was opened by one.
-Future<bool> startActivityChecks({required void Function() onTap}) async {
-  if (!Platform.isAndroid) return false;
+/// while the app is running. Returns which one opened the app, if one did.
+Future<NoticeKind?> startActivityChecks({
+  required void Function(NoticeKind kind) onTap,
+}) async {
+  if (!Platform.isAndroid) return null;
   try {
     await _initPlugin(onTap: onTap);
     await Workmanager().initialize(activityCheckDispatcher);
@@ -118,12 +134,13 @@ Future<bool> startActivityChecks({required void Function() onTap}) async {
       existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
     );
     final launch = await _plugin.getNotificationAppLaunchDetails();
-    return (launch?.didNotificationLaunchApp ?? false) &&
-        launch?.notificationResponse?.payload == _payload;
+    return (launch?.didNotificationLaunchApp ?? false)
+        ? _kindOf(launch?.notificationResponse)
+        : null;
   } catch (e) {
     // Activity still shows in the app.
     debugPrint('activity checks: $e');
-    return false;
+    return null;
   }
 }
 
@@ -152,9 +169,14 @@ Future<void> stopActivityChecks() async {
   }
 }
 
-/// Takes the notification away, as once Activity is open.
+/// Whether Activity has a notification here: on Android. The tests turn it on
+/// to read what Android would be told.
+@visibleForTesting
+bool hasActivityNotice = Platform.isAndroid;
+
+/// Takes the notification away, as once Activity is open: Activity's alone.
 Future<void> clearActivityNotice() async {
-  if (!Platform.isAndroid) return;
+  if (!hasActivityNotice) return;
   try {
     await _plugin.cancel(id: _notificationId);
   } catch (e) {
@@ -163,6 +185,10 @@ Future<void> clearActivityNotice() async {
 }
 
 ReceivePort? _onScreen;
+
+/// Whether the app is on screen, asked from the background too.
+bool _appOnScreen() =>
+    IsolateNameServer.lookupPortByName(_onScreenName) != null;
 
 /// Notes whether the app is on screen, for the checks in the background.
 void setOnScreen(bool on) {
@@ -192,10 +218,11 @@ void activityCheckDispatcher() {
   });
 }
 
-/// One check: what the node has that's new, said once.
+/// One check: whether the node answers, and what it has that's new, each
+/// said once.
 Future<void> checkActivity() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (IsolateNameServer.lookupPortByName(_onScreenName) != null) return;
+  if (_appOnScreen()) return;
   // Never makes a key: the app does that, when it's opened.
   final key = await const PhoneSecretStore().read(deviceKeyName);
   if (key == null) return;
@@ -209,6 +236,13 @@ Future<void> checkActivity() async {
   try {
     if (app.pairedNode() == null) return;
     await _initPlugin();
+    // Before Activity, and whatever becomes of it.
+    final answers = await NodeWarning(dir.path).check(
+      ask: app.checkNode,
+      hasInternet: phoneHasInternet,
+      onScreen: _appOnScreen,
+    );
+    if (!answers) return;
     // Nothing of communities is told while the Front Page is off.
     final communities = HomeNode.frontPageSwitch(dir.path).existsSync();
     final status = await app.status();

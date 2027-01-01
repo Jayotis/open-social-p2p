@@ -59,7 +59,8 @@ class CommunityMembership {
 
   final MembershipStanding standing;
 
-  /// When it lapsed, or when she left.
+  /// When it lapsed, or when she left. Null for a lapse whose date her node
+  /// no longer has: it lets go of old vouches, and the date goes with them.
   final DateTime? since;
 
   /// When she's a member again after leaving. Null if she won't be one
@@ -209,7 +210,9 @@ String membershipWords(
       "You're a ${_role(m)} in $community. Your membership renews on its own "
           'while your node keeps helping.',
     MembershipStanding.lapsed => [
-      'Your membership lapsed${day(m.since)}.',
+      m.since == null
+          ? 'Your membership lapsed, and your node no longer has the date.'
+          : 'Your membership lapsed${day(m.since)}.',
       if (paused)
         'It can come back once you resume the community, when your node has '
             'helped other members again.'
@@ -330,10 +333,14 @@ const stopWritingWords = [
   "It's public. To be a Writer again you need a new offer from a moderator.",
 ];
 
-/// Added when leaving is public and she's more than a Reader.
-String? leavingEndsRoleWords(MemberRole? role) => switch (role) {
+/// Added when leaving is public and she's more than a Reader. Once her
+/// membership lapsed she isn't a Writer, and would be one again with it; an
+/// office she still holds.
+String? leavingEndsRoleWords(CommunityMembership? m) => switch (m?.role) {
   null || MemberRole.reader => null,
-  _ =>
+  MemberRole.writer when !m!.isMember =>
+    "You won't be a Writer again either: if you rejoin, it's as a Reader.",
+  final role =>
     "It also ends your being a ${role.word}: if you rejoin, it's as a "
         'Reader.',
 };

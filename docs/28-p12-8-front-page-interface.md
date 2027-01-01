@@ -28,7 +28,7 @@ Front Page and Media are distinct primary navigation buttons, not modes buried i
 
 Front Page has three views:
 - **Joined:** discussions from subscribed communities, including those where the person has not yet earned Reader standing.
-- **New:** recently discovered eligible community discussions, chronologically ordered from the node's available records, subject to moderation and personal filters.
+- **New:** recently discovered eligible community discussions, chronologically ordered from the node's available records, subject to moderation and personal filters. *It waits for stage 9 (the maintainer, 2027-01-01): until communities can be found, it would repeat Joined.*
 - **Discover:** established communities and emerging groups found by the home node; search and exploration, not a popularity ranking of posts.
 
 Cards identify community, author, original content and available discussion information. Open exact community placement rather than conflate independent discussions. Show counts/freshness honestly; the node is not a complete global index. No Hot/Top rankings or Like-based ranking introduced; [ADR 0038](decisions/0038-likes-and-activity.md) remains unchanged. Preserve current ordinary Home and Universe behavior.

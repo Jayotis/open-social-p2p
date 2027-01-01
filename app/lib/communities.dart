@@ -258,8 +258,8 @@ class CommunitySubscription {
 
   final List<CommunityCondition> conditions;
 
-  /// Whether she's a recognized member, so that unsubscribing would sign a
-  /// public withdrawal.
+  /// Unsubscribing would sign a public withdrawal: she's a recognized member,
+  /// or has been one since she last left.
   final bool recognizedMember;
 
   /// How its check goes, while it's Checking. An older node doesn't say.
@@ -844,9 +844,11 @@ String shareWords(CommunitySubscription s) {
 
 /// `Subscribed 3 weeks ago`.
 String sinceWords(CommunitySubscription s, DateTime now) {
-  final days = now
-      .difference(DateTime.fromMillisecondsSinceEpoch(s.sinceMs))
-      .inDays;
+  // Dates on the phone's calendar, not periods of 24 hours: the next morning
+  // it was yesterday. Counted in UTC, where no day has 23 or 25 hours.
+  DateTime date(DateTime t) => DateTime.utc(t.year, t.month, t.day);
+  final since = DateTime.fromMillisecondsSinceEpoch(s.sinceMs);
+  final days = date(now.toLocal()).difference(date(since)).inDays;
   if (days < 1) return 'Subscribed today';
   if (days == 1) return 'Subscribed yesterday';
   if (days < 14) return 'Subscribed $days days ago';
@@ -1005,11 +1007,16 @@ const unsubscribeWords =
     'unless another community or your own posts keep them. Your own '
     "posts' files stay.";
 
-/// Added for a recognized member.
-const leavingIsPublicWords =
-    "You're a member here, so leaving is public: your node signs a "
-    "withdrawal other members' nodes will see. Rejoining takes at least "
-    '24 hours.';
+/// Added when leaving is public: for a member, and for somebody who has been
+/// one since she last left, as when her membership [m] lapsed. That she is one
+/// is said only if her node says so: an older one doesn't tell the two apart.
+String leavingIsPublicWords(CommunityMembership? m) => m?.isMember ?? false
+    ? "You're a member here, so leaving is public: your node signs a "
+          "withdrawal other members' nodes will see. Rejoining takes at least "
+          '24 hours.'
+    : "You've been a member here, so leaving is public: your node signs a "
+          "withdrawal members' nodes will see. Rejoining takes at least 24 "
+          'hours.';
 
 /// What lowering the budget does, said before she confirms.
 const loweringWords =

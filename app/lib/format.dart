@@ -46,6 +46,11 @@ String formatAgo(DateTime time, {DateTime? now}) {
   if (diff.inHours < 1) return '${diff.inMinutes} min ago';
   if (diff.inDays < 1) return '${diff.inHours} h ago';
   if (diff.inDays < 7) return '${diff.inDays} d ago';
+  return formatDate(time);
+}
+
+/// `2026-12-26`.
+String formatDate(DateTime time) {
   final local = time.toLocal();
   return '${local.year}-${_two(local.month)}-${_two(local.day)}';
 }

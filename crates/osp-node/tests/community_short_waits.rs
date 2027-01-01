@@ -91,6 +91,12 @@ async fn time_passes(by: Duration) {
 /// waits as built, and Lee's, the control, with none, subscribe through
 /// Bob's, each on a 2 Mbit/s link.
 ///
+/// Alice has posted a note by then, so Bob's node has her profile, which
+/// names her node, the only one b can come from. A node asks one of its
+/// peers at random for an author's profile, and Kim's and Lee's introduce
+/// themselves in their first round: asked for only once b is posted, the
+/// question could go to one of them, which hasn't got it.
+///
 /// Alice posts file b. Each node asks hers, which sends part of it and
 /// goes away: each knows b exists. Then each has Bob's node's claim to b,
 /// which isn't true, and asks it: at Kim's node, Bob's no is a short wait
@@ -115,9 +121,12 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
         panic!("no community");
     };
     let alices = media(&alice).await;
+    alice.post_community_note(&id, "Hello", vec![]).unwrap();
     bob.set_community_quota(MB).await.unwrap();
     bob.subscribe_community(&id, Some(alices)).await.unwrap();
     bob.pull_communities().await.unwrap();
+    let profiles = bob.community_diag().profiles;
+    assert_eq!(profiles.taken, 1, "no profile of Alice's: {profiles:?}");
     let bobs = media(&bob).await;
     let slow = Link {
         down_bps: 2_000_000,

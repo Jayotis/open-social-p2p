@@ -731,6 +731,35 @@ void main() {
       expect(sinceWords(_sub(days: 90), testNow), 'Subscribed 3 months ago');
     });
 
+    test('since when is told by the date, not by 24 hours', () {
+      String words(DateTime since, DateTime now) =>
+          sinceWords(_sub(since: since), now);
+      final evening = DateTime(2026, 12, 25, 23, 50);
+      // Minutes or hours later, and the day after all the same.
+      expect(
+        words(evening, DateTime(2026, 12, 26, 0, 10)),
+        'Subscribed yesterday',
+      );
+      expect(
+        words(DateTime(2026, 12, 25, 9, 43), DateTime(2026, 12, 26, 9, 36)),
+        'Subscribed yesterday',
+      );
+      expect(
+        words(evening, DateTime(2026, 12, 25, 23, 59)),
+        'Subscribed today',
+      );
+      // 47 hours, and two dates on.
+      expect(
+        words(DateTime(2026, 12, 24, 23), DateTime(2026, 12, 26, 22)),
+        'Subscribed 2 days ago',
+      );
+      // Through a day of 23 hours, where clocks go forward.
+      expect(
+        words(DateTime(2026, 3, 7, 12), DateTime(2026, 3, 9, 1)),
+        'Subscribed 2 days ago',
+      );
+    });
+
     testWidgets('each condition the node names has its words, and what she '
         'can do', (tester) async {
       // Doc 44, R2: the words as the requirements give them.
@@ -919,7 +948,7 @@ void main() {
       await tap(tester, 'Unsubscribe');
       expect(find.text('Unsubscribe from Gardeners?'), findsOne);
       expect(find.text(unsubscribeWords), findsOne);
-      expect(find.text(leavingIsPublicWords), findsOne);
+      expect(find.textContaining('leaving is public'), findsOne);
       expect(node.sent, [
         'cancel gardeners',
       ], reason: 'nothing before she says');
@@ -1512,7 +1541,7 @@ void main() {
       expect(find.text('Unsubscribe from Gardeners?'), findsOne);
       expect(find.text(unsubscribeWords), findsOne);
       // A plain subscriber: leaving signs nothing public.
-      expect(find.text(leavingIsPublicWords), findsNothing);
+      expect(find.textContaining('leaving is public'), findsNothing);
       expect(node.sent, isEmpty);
 
       await tester.tap(find.widgetWithText(TextButton, 'Unsubscribe'));
@@ -1532,17 +1561,31 @@ void main() {
         tester,
         SubscriptionScreen(communities: communities, id: 'gardeners'),
       );
-      node.subs = [_sub(member: true)];
-      await tester.tap(find.text('Unsubscribe'));
-      await tester.pumpAndSettle();
-      expect(find.text(unsubscribeWords), findsOne);
-      expect(find.text(leavingIsPublicWords), findsOne);
-      expect(
-        find.textContaining('Rejoining takes at least 24 hours'),
-        findsOne,
+      const member = CommunityMembership(
+        standing: MembershipStanding.member,
+        role: MemberRole.reader,
       );
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
+      // An older node says only that leaving is public, which it is too for
+      // somebody who isn't a member any more.
+      for (final (membership, who) in [
+        (member, "You're"),
+        (null, "You've been"),
+      ]) {
+        node.subs = [_sub(member: true, membership: membership)];
+        await tester.tap(find.text('Unsubscribe'));
+        await tester.pumpAndSettle();
+        expect(find.text(unsubscribeWords), findsOne);
+        expect(
+          find.textContaining('$who a member here, so leaving is public'),
+          findsOne,
+        );
+        expect(
+          find.textContaining('Rejoining takes at least 24 hours'),
+          findsOne,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
       expect(node.sent, isEmpty);
     });
 

@@ -1,6 +1,6 @@
 //! What an owner is told of their own membership, from earning it to what
 //! came of leaving (ADR 0048 §5.7), on the simulated network, as an app
-//! reads it. It moves the clock 61 days, so it's a test file of its own.
+//! reads it. It moves the clock 91 days, so it's a test file of its own.
 
 use std::{
     path::{Path, PathBuf},
@@ -113,9 +113,11 @@ async fn told(node: &Node) -> Vec<String> {
 /// a member. Her node helps theirs on three days, both vouch for her, and
 /// she's a Reader: her page says so, and her Activity, once. Nobody's node
 /// needs hers for a month and her membership lapses, and her Activity no
-/// longer says she's a member. She leaves while the other nodes are off,
+/// longer says she's a member. A month on, her node has let go of both
+/// vouchers, and the day it lapsed with them: she's told that it lapsed, and
+/// no day. She leaves while the other nodes are off, publicly all the same,
 /// and 30 days later she's told that nobody confirmed it: it couldn't be
-/// delivered. Bob, who left a month before her, had his confirmed by one
+/// delivered. Bob, who left two months before her, had his confirmed by one
 /// node. That's fewer than 3, so his node stops after 30 days too, and he's
 /// told that one did.
 #[tokio::test(flavor = "multi_thread")]
@@ -193,10 +195,16 @@ async fn an_owner_is_told_of_a_membership_earned_lapsed_and_left() {
     kim.pull_communities().await.unwrap();
     let (now, _) = stands(&kim).await;
     assert!(
-        matches!(now[..], [(MembershipStatus::Lapsed { .. }, role)] if role == reader),
+        matches!(now[..], [(MembershipStatus::Lapsed { at_ms: Some(_) }, role)] if role == reader),
         "{now:?}"
     );
     assert!(told(&kim).await.is_empty(), "it isn't so now");
+
+    advance_days(30);
+    kim.pull_communities().await.unwrap();
+    let no_day = MembershipStatus::Lapsed { at_ms: None };
+    assert_eq!(stands(&kim).await, (vec![(no_day, reader)], Vec::new()));
+    assert!(told(&kim).await.is_empty());
 
     for node in [alices, media(&bob).await] {
         assert!(net.set_online(node, false));

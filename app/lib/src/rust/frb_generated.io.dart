@@ -389,6 +389,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NetworkTotals dco_decode_network_totals(dynamic raw);
 
   @protected
+  NodeAnswer dco_decode_node_answer(dynamic raw);
+
+  @protected
   NodeInfo dco_decode_node_info(dynamic raw);
 
   @protected
@@ -1013,6 +1016,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   NetworkTotals sse_decode_network_totals(SseDeserializer deserializer);
+
+  @protected
+  NodeAnswer sse_decode_node_answer(SseDeserializer deserializer);
 
   @protected
   NodeInfo sse_decode_node_info(SseDeserializer deserializer);
@@ -1775,6 +1781,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_network_totals(NetworkTotals self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_node_answer(NodeAnswer self, SseSerializer serializer);
 
   @protected
   void sse_encode_node_info(NodeInfo self, SseSerializer serializer);

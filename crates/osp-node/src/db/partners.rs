@@ -88,6 +88,25 @@ impl Db {
         bytes: u64,
         now: i64,
     ) -> Result<()> {
+        self.credit_partner_since(swarm, node, endpoint, way, bytes, now, now)
+    }
+
+    /// The same for what was sent at `at` and counts only `now`, once all
+    /// that came with it has been checked (`community_answers`). It's of the
+    /// day it was sent on, and has faded since. If the node has sent bad
+    /// data after it, it no longer counts, as nothing before that does
+    /// ([`Db::bad_partner`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn credit_partner_since(
+        &self,
+        swarm: &impl Swarm,
+        node: &EndpointId,
+        endpoint: &EndpointId,
+        way: Way,
+        bytes: u64,
+        at: i64,
+        now: i64,
+    ) -> Result<()> {
         if bytes == 0 {
             return Ok(());
         }
@@ -98,24 +117,26 @@ impl Db {
             "DELETE FROM partners WHERE faded_ms < ?1 AND bad_until_ms < ?2",
             params![now - FORGET_AFTER.as_millis() as i64, now],
         )?;
-        let known: Option<(f64, f64, i64)> = tx
+        let known: Option<(f64, f64, i64, i64)> = tx
             .query_row(
-                "SELECT served_me, served_it, faded_ms FROM partners
+                "SELECT served_me, served_it, faded_ms, bad_until_ms FROM partners
                  WHERE swarm = ?1 AND node = ?2",
                 params![swarm, id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         let (mut me, mut it) = match known {
-            Some((me, it, at)) => (faded(me, at, now), faded(it, at, now)),
+            Some((.., bad_until)) if at < bad_until - BAD_FOR_MS => return Ok(()),
+            Some((me, it, at, _)) => (faded(me, at, now), faded(it, at, now)),
             None => {
                 make_room(&tx, &swarm, now)?;
                 (0.0, 0.0)
             }
         };
+        let bytes = faded(bytes as f64, at, now);
         match way {
-            Way::ServedMe => me += bytes as f64,
-            Way::ServedIt => it += bytes as f64,
+            Way::ServedMe => me += bytes,
+            Way::ServedIt => it += bytes,
         }
         tx.execute(
             "INSERT INTO partners (swarm, node, endpoint, served_me, served_it, faded_ms)
@@ -127,7 +148,7 @@ impl Db {
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO partner_days (swarm, node, way, day) VALUES (?1, ?2, ?3, ?4)",
-            params![swarm, id, way as i64, day_of(now)],
+            params![swarm, id, way as i64, day_of(at)],
         )?;
         tx.execute(
             "DELETE FROM partner_days WHERE day <= ?1",
@@ -434,5 +455,58 @@ mod tests {
             .unwrap();
         assert_eq!(days(&db, &kim, &alice, Way::ServedMe), 2);
         assert_eq!(days(&db, &kim, &alice, Way::ServedIt), 2);
+    }
+
+    /// What came one evening may count only later, once all of it has been
+    /// checked. It's of the day it came on, and has faded as long as what
+    /// was credited then at once.
+    #[test]
+    fn work_credited_later_is_of_its_own_day_and_faded_since() {
+        let kim = key();
+        let alice = key();
+        let (evening, later) = (DAY_MS - 1, 15 * DAY_MS);
+        let credit = |db: &Db, at, now| {
+            db.credit_partner_since(&kim, &alice, &alice, Way::ServedMe, 1000, at, now)
+                .unwrap();
+        };
+        let on_record = |order: [(i64, i64); 2]| {
+            let (_dir, db) = db();
+            for (at, now) in order {
+                credit(&db, at, now);
+            }
+            let work = rows(&db.conn(), &kim.swarm_key(), later).unwrap()[0].work;
+            (days(&db, &kim, &alice, Way::ServedMe), work)
+        };
+        let in_turn = on_record([(evening, evening), (later, later)]);
+        assert!((in_turn.1 - 1500.0).abs() < 0.1, "{in_turn:?}");
+        for late in [
+            on_record([(later, later), (evening, later)]),
+            on_record([(evening, later), (later, later)]),
+        ] {
+            assert_eq!((in_turn.0, late.0), (2, 2));
+            assert!((late.1 - in_turn.1).abs() < 1e-9, "{late:?}");
+        }
+    }
+
+    /// Bad data takes away a node's work so far. What it sent before that
+    /// and what counts only after it is no exception. What it sends then
+    /// counts again once the 30 days are over, as before.
+    #[test]
+    fn work_from_before_bad_data_doesnt_come_back_when_it_counts_later() {
+        let (_dir, db) = db();
+        let kim = key();
+        let mallory = key();
+        let (before, bad, after) = (DAY_MS, DAY_MS + 1, DAY_MS + 2);
+        let credit = |at| {
+            let me = Way::ServedMe;
+            db.credit_partner_since(&kim, &mallory, &mallory, me, 1000, at, after)
+                .unwrap();
+            days(&db, &kim, &mallory, Way::ServedMe)
+        };
+        db.bad_partner(&kim, &mallory, &mallory, bad).unwrap();
+        assert_eq!(credit(before), 0);
+        assert!(db.partners(&kim, bad + BAD_FOR_MS).unwrap().is_empty());
+        assert_eq!(credit(bad), 1);
+        assert_eq!(db.partners(&kim, bad + BAD_FOR_MS).unwrap().len(), 1);
     }
 }

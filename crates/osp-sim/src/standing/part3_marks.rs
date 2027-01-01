@@ -392,7 +392,7 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
             unlike.push(format!("way {}: {}", way.number(), differs.join(", ")));
         }
         let rules = earned::Rules::new(&run.nodes, &run.harness, &run.events);
-        let world = judge::World::new(&run.nodes, &run.harness, &run.events);
+        let world = judge::World::new(&run.nodes, &run.harness, &run.events).of_run(&run.meta);
         let judged = judge::judge_as(
             &world,
             &run.events,

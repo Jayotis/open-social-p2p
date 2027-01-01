@@ -197,9 +197,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
-  /// Asks the node first whether she's a recognized member here, so the
-  /// confirmation says what leaving will really do. If the node doesn't
-  /// answer, nothing is sent and nothing is kept to send later.
+  /// Asks the node first where she stands here, so the confirmation says what
+  /// leaving will really do. If the node doesn't answer, nothing is sent and
+  /// nothing is kept to send later.
   Future<void> _unsubscribe() async {
     final c = widget.communities;
     setState(() => _waiting = true);
@@ -214,8 +214,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       says: [
         unsubscribeWords,
         if (s.recognizedMember) ...[
-          leavingIsPublicWords,
-          ?leavingEndsRoleWords(s.membership?.role),
+          leavingIsPublicWords(s.membership),
+          ?leavingEndsRoleWords(s.membership),
         ],
       ],
       action: 'Unsubscribe',

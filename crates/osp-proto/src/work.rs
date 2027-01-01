@@ -35,6 +35,13 @@ const WORKER_DOMAIN: &[u8] = b"osp-worker-v0:";
 /// bad data, or changed its answer, earns no work there.
 pub const KEPT_MS: i64 = 30 * DAY_MS;
 
+/// How long what came in one answer waits for a record of it that's
+/// checked only after it's stored, a voucher, or one that names some (ADR
+/// 0048, 5.1b): half a day from when it came. An endpoint names a day's
+/// worker until the end of the next day ([`answers_for`]), so what's
+/// credited only then can still be asked about for half a day or more.
+pub const CHECK_WAIT_MS: i64 = DAY_MS / 2;
+
 /// The UTC day `ms` falls on, counted from the Unix epoch.
 pub fn day_of(ms: i64) -> i64 {
     ms.div_euclid(DAY_MS)

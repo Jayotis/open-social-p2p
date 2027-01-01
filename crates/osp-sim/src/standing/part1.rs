@@ -1300,7 +1300,27 @@ pub struct Meta {
     /// it is read by when it started (`judge::Crediting::of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crediting: Option<judge::Crediting>,
+    /// Its nodes credit a voucher once a walk has found it valid (ADR 0048,
+    /// 5.1b, amended 2026-12-30). A run that doesn't say so is judged by the
+    /// rule before (`judge::Rule`).
+    #[serde(default)]
+    pub vouchers_once_valid: bool,
+    /// And any record once a recognized member's standing is found behind it
+    /// (amended 2026-12-31).
+    #[serde(default)]
+    pub records_once_valid: bool,
     pub wall_secs: u64,
+}
+
+impl Meta {
+    /// The rule its nodes credited records by.
+    pub fn rule(&self) -> judge::Rule {
+        match (self.vouchers_once_valid, self.records_once_valid) {
+            (_, true) => judge::Rule::Shown,
+            (true, false) => judge::Rule::Vouchers,
+            (false, false) => judge::Rule::Stored,
+        }
+    }
 }
 
 /// What a report of one seed opens with when the world's other seeds are
@@ -4974,6 +4994,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         held_back: std::env::var("OSP_SEEDS_HELD_BACK").ok(),
         displaced_marks: Some(DisplacedMarks::Two),
         crediting: Some(judge::Crediting::Apart),
+        vouchers_once_valid: true,
+        records_once_valid: true,
         wall_secs: started.elapsed().as_secs(),
     };
     std::fs::write(
@@ -5399,7 +5421,7 @@ fn report(
         );
     }
 
-    let world = judge::World::new(&nodes, &harness, &events);
+    let world = judge::World::new(&nodes, &harness, &events).of_run(&meta);
     let judged = judge::judge_as(
         &world,
         &events,
@@ -5638,6 +5660,9 @@ fn crediting(
         "Each day a node credited is checked against ADR 0048's rules, from what that node logged asking for and receiving, with authors from the world (who the harness had post, who signed each voucher), the day's worker from the assignment the node kept, checked again here, and blocks from the bad-data and conflict events. Days credited from a fixture's work aren't natural work and aren't judged: {}.\n",
         j.fixture_credits
     );
+    if let Some(earlier) = meta.rule().earlier() {
+        let _ = writeln!(out, "{earlier}\n");
+    }
     let criteria = judge::Crediting::of(meta);
     let fixed = criteria.fixed_worker(meta);
     let named_days: BTreeSet<(usize, &str, &str, i64)> = j

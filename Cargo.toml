@@ -37,7 +37,7 @@ noq-udp = { version = "1.4", default-features = false } # the same
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 qr2term = "0.3"
 ring = "0.17" # already used by iroh; encrypts backup files (ADR 0009)
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 rustix = { version = "1", features = ["fs"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] } # already used by iroh; the hide list over HTTPS through Tor (ADR 0042)
 serde = { version = "1", features = ["derive"] }
