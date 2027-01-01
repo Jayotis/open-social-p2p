@@ -339,6 +339,23 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 **Not in it yet:** what she read last while her node can't be reached ([R9](#r9-honest-state-and-the-phone-away-from-its-node)). It comes after step 3.
 
+### Step 2: writing (2027-01-01)
+
+The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.
+
+**Words added to the question about her profile,** because without them it promised too much: "People who know you already, as those who follow you, see your name either way." They have her profile from her own node. For the same reason the line under her first reaction says "People who don't know you see 8a88e3dd74", and not "Others".
+
+**Read where the requirements left room:**
+
+- **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
+- **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
+- **A profile's picture shows where her node has it already.** It isn't fetched through a community.
+- **What she was writing is kept on the phone for each reply she was answering,** the 50 she left last. Her node isn't told.
+- **A reply whose answer got lost on the way isn't sent twice:** the thread is read again first, and if it's there the field is emptied.
+- **The founder's *Close* and *Reopen*** are offered to founders alone.
+
+**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
+
 ## Not in 6.6
 
 | What | Where it goes |
