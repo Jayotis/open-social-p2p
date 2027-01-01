@@ -1044,7 +1044,7 @@ mod tests {
     use super::*;
     use crate::db::{
         community_placements::tests::{
-            HOUR, at, place, post, sponsor, sponsored, take, take_placed,
+            HOUR, at, place, post, sponsor, sponsored, take, take_placed, withdraw,
         },
         community_replies::tests::{listening, talk},
         community_walk::tests::key,
@@ -1447,6 +1447,9 @@ mod tests {
         assert!(stands(0, &t.w.bob, now) && !stands(0, &t.w.alice, now));
         let last = now + 1 + PLACE_WITHIN_MS;
         assert!(stands(1, &t.w.bob, last) && !stands(1, &t.w.bob, last + 1));
+        let gone = withdraw(&t.w.bob, c, &signed[2], now + HOUR);
+        take(&db, &gone, now + HOUR).unwrap();
+        assert!(!stands(2, &t.w.bob, now + HOUR));
         // Ten in 14 days: again when the first of them is past.
         let again = db.sponsors_again_at(&c, &bob, now + HOUR).unwrap().unwrap();
         assert_eq!(again, now + PLACE_WITHIN_MS + 1);

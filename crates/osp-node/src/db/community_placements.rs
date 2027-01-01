@@ -1330,7 +1330,12 @@ pub(in crate::db) mod tests {
         sign_at(by, Some(c), body, t)
     }
 
-    fn withdraw(by: &SecretKey, c: CommunityId, s: &SignedObject, t: i64) -> SignedObject {
+    pub(in crate::db) fn withdraw(
+        by: &SecretKey,
+        c: CommunityId,
+        s: &SignedObject,
+        t: i64,
+    ) -> SignedObject {
         let body = CommunityBody::SponsorshipWithdrawal(SponsorshipWithdrawal {
             sponsorship: s.id(),
         });
