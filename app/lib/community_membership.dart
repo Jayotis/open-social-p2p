@@ -340,7 +340,7 @@ String? leavingEndsRoleWords(CommunityMembership? m) => switch (m?.role) {
   null || MemberRole.reader => null,
   MemberRole.writer when !m!.isMember =>
     "You won't be a Writer again either: if you rejoin, it's as a Reader.",
-  final role? =>
+  final role =>
     "It also ends your being a ${role.word}: if you rejoin, it's as a "
         'Reader.',
 };
