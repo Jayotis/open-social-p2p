@@ -8,6 +8,7 @@ import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/not_given.dart';
 import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
 import '../widgets/where_to_post.dart';
@@ -203,16 +204,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
         builder: (context) {
           final about = _about;
           if (about == null) {
-            return _error == null
-                ? const Center(child: CircularProgressIndicator())
-                : EmptyState(
-                    icon: Icons.cloud_off,
-                    message: "Couldn't ask your node: $_error",
-                    action: FilledButton(
-                      onPressed: _load,
-                      child: const Text('Try again'),
-                    ),
-                  );
+            return NotGiven(node: widget.node, error: _error, onAgain: _load);
           }
           return ListView(
             // Room for the button under the last line.

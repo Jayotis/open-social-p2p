@@ -368,6 +368,11 @@ String readBeforeWords(DateTime read, {required bool away, DateTime? now}) {
   ].join(' ');
 }
 
+/// In place of something of her node's, while it can't be reached and the
+/// phone has nothing of it from before.
+const notKeptWords =
+    "Your node can't be reached now, and this isn't kept on your phone.";
+
 // ---- links (R6) ----
 
 /// Before the first link into a community.

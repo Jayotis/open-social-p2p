@@ -9,6 +9,7 @@ import '../screens/community_thread_screen.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import 'empty_state.dart';
+import 'not_given.dart';
 import 'person_avatar.dart';
 import 'while_seen.dart';
 
@@ -59,6 +60,12 @@ class _CommunityPostListState extends State<CommunityPostList> {
   /// look because the node can't be reached (Doc 46, R9).
   DateTime? _readAt;
 
+  /// When the node last gave what's shown.
+  DateTime? _seenAt;
+
+  /// The phone said what it kept, or that it kept nothing.
+  bool _lookedHere = false;
+
   @override
   void initState() {
     super.initState();
@@ -87,6 +94,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
     final blocked = widget.node.blocked;
     // At once: finding that it doesn't answer can take a while.
     if (!_online) await _fromPhone();
+    if (mounted) setState(() => _lookedHere = true);
     try {
       final page = await _read(null);
       if (!mounted || newest != _newest) return;
@@ -96,6 +104,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
         _next = page.next;
         _waiting = null;
         _readAt = null;
+        _seenAt = DateTime.now();
         _error = null;
       });
     } catch (e) {
@@ -167,6 +176,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
       return;
     }
     if (!mounted || !identical(shown, _posts)) return;
+    _seenAt = DateTime.now();
     if (shown.isEmpty) {
       // Nothing is there that could move.
       setState(() {
@@ -293,15 +303,12 @@ class _CommunityPostListState extends State<CommunityPostList> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ?widget.header,
-      if (_readAt case final read?)
-        Padding(
+      if (_posts != null)
+        ReadBefore(
+          node: widget.node,
+          kept: _readAt,
+          seen: _seenAt,
           padding: const EdgeInsets.symmetric(vertical: Space.s),
-          child: Text(
-            readBeforeWords(
-              read,
-              away: widget.node.reachability == Reachability.offline,
-            ),
-          ),
         ),
       if (_posts?.isNotEmpty ?? false)
         // As high with the button as without, however large the letters are:
@@ -348,22 +355,13 @@ class _CommunityPostListState extends State<CommunityPostList> {
   );
 
   Widget _bottom(BuildContext context) {
-    final error = _error;
-    if (error != null) {
-      return EmptyState(
-        icon: Icons.cloud_off,
-        message: "Couldn't ask your node: $error",
-        action: FilledButton(
-          onPressed: _posts == null ? _load : _more,
-          child: const Text('Try again'),
-        ),
-      );
-    }
     final posts = _posts;
-    if (posts == null) {
-      return const Padding(
-        padding: EdgeInsets.all(Space.l),
-        child: Center(child: CircularProgressIndicator()),
+    if (posts == null || _error != null) {
+      return NotGiven(
+        node: widget.node,
+        error: _error,
+        onAgain: posts == null ? _load : _more,
+        looking: !_lookedHere,
       );
     }
     if (posts.isEmpty) {
