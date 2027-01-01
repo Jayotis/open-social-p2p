@@ -1967,10 +1967,10 @@ impl OspApp {
     /// The owner's answer to whether their profile goes to this community's
     /// nodes with what they write there, given after they were told what it
     /// holds.
-    pub async fn community_show_profile(&self, id: String, show: bool) -> Result<()> {
+    pub async fn community_show_profile(&self, id: String, shown: bool) -> Result<()> {
         self.ok(ClientRequest::CommunityShowProfile {
             community: community_id(&id)?,
-            show,
+            show: shown,
         })
         .await
     }

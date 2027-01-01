@@ -240,7 +240,7 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiOspOspAppCommunityShowProfile({
     required OspApp that,
     required String id,
-    required bool show_,
+    required bool shown,
   });
 
   Future<CommunitySub> crateApiOspOspAppCommunitySubscribe({
@@ -1693,7 +1693,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<void> crateApiOspOspAppCommunityShowProfile({
     required OspApp that,
     required String id,
-    required bool show_,
+    required bool shown,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1704,7 +1704,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(id, serializer);
-          sse_encode_bool(show_, serializer);
+          sse_encode_bool(shown, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1717,7 +1717,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiOspOspAppCommunityShowProfileConstMeta,
-        argValues: [that, id, show_],
+        argValues: [that, id, shown],
         apiImpl: this,
       ),
     );
@@ -1726,7 +1726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiOspOspAppCommunityShowProfileConstMeta =>
       const TaskConstMeta(
         debugName: "OspApp_community_show_profile",
-        argNames: ["that", "id", "show_"],
+        argNames: ["that", "id", "shown"],
       );
 
   @override
@@ -10964,11 +10964,11 @@ class OspAppImpl extends RustOpaque implements OspApp {
   /// holds.
   Future<void> communityShowProfile({
     required String id,
-    required bool show_,
+    required bool shown,
   }) => RustLib.instance.api.crateApiOspOspAppCommunityShowProfile(
     that: this,
     id: id,
-    show_: show_,
+    shown: shown,
   );
 
   /// Subscribes from a community's code, as `community_code` reads it. The

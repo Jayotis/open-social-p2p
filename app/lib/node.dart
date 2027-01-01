@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'activity_notifications.dart';
 import 'communities.dart';
 import 'community_bridge.dart';
+import 'community_notes.dart';
 import 'connection_lights.dart';
 import 'device_key.dart';
 import 'format.dart';
@@ -40,6 +41,9 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Where the files of a post being sent are kept.
   final UploadsFolder uploads;
+
+  /// What she was writing in communities. None in tests that don't set it.
+  CommunityNotes? notes;
 
   NodeInfo? paired;
   Reachability _reachability = Reachability.unknown;
@@ -388,6 +392,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     node._zoomHintShown = File('$dir/zoom-hint-shown');
     node._askedToNotify = File('$dir/asked-to-notify');
     node.warning = NodeWarning(dir);
+    node.notes = CommunityNotes(File('$dir/community-notes.json'));
     node.zoomHintDue = !node._zoomHintShown!.existsSync();
     node._termsFile = File('$dir/terms-agreed');
     node._hideListFile = File('$dir/hide-list-answer');
@@ -927,6 +932,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     await warning?.answered();
     await app.forget();
     await uploads.clean();
+    notes?.forget();
     unsent = null;
     unsentStatus = null;
     unsentPublished = false;

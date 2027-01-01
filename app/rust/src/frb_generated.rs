@@ -1809,7 +1809,7 @@ fn wire__crate__api__osp__OspApp_community_show_profile_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>,
             >>::sse_decode(&mut deserializer);
             let api_id = <String>::sse_decode(&mut deserializer);
-            let api_show = <bool>::sse_decode(&mut deserializer);
+            let api_shown = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1834,7 +1834,7 @@ fn wire__crate__api__osp__OspApp_community_show_profile_impl(
                         let output_ok = crate::api::osp::OspApp::community_show_profile(
                             &*api_that_guard,
                             api_id,
-                            api_show,
+                            api_shown,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

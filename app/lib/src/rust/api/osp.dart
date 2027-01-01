@@ -179,7 +179,7 @@ abstract class OspApp implements RustOpaqueInterface {
   /// The owner's answer to whether their profile goes to this community's
   /// nodes with what they write there, given after they were told what it
   /// holds.
-  Future<void> communityShowProfile({required String id, required bool show_});
+  Future<void> communityShowProfile({required String id, required bool shown});
 
   /// Subscribes from a community's code, as `community_code` reads it. The
   /// node asks the nodes it names for the founding record in that order.

@@ -7,6 +7,7 @@ import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
 import 'subscriptions_screen.dart';
 
@@ -51,6 +52,52 @@ class _CommunityScreenState extends State<CommunityScreen> {
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
     }
+  }
+
+  String get _me => widget.node.paired?.identity ?? '';
+
+  /// Shows her profile with what she writes here, or stops that.
+  Future<void> _changeProfile(CommunityAboutView about) async {
+    final bool? show;
+    if (about.profile == CommunityShowsProfile.yes) {
+      final stop = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Stop showing your profile here?'),
+          content: const Text(stopShowingWords),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Stop showing it'),
+            ),
+          ],
+        ),
+      );
+      show = stop == true ? false : null;
+    } else {
+      show = await askShowProfile(
+        context,
+        community: about.name ?? widget.name,
+        identity: _me,
+      );
+    }
+    if (show == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.node.app.communityShowProfile(id: widget.id, shown: show);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't reach your node: ${describeError(e)}"),
+        ),
+      );
+      return;
+    }
+    await _load();
   }
 
   @override
@@ -131,6 +178,19 @@ class _CommunityScreenState extends State<CommunityScreen> {
           child: Text(line),
         ),
       const SizedBox(height: Space.s),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.badge_outlined),
+        title: const Text('Your profile here'),
+        subtitle: Text(profileHereWords(about.profile, _me)),
+        trailing: about.profile == CommunityShowsProfile.posted
+            ? null
+            : const Icon(Icons.chevron_right),
+        // A post there took it along, and there's no taking that back.
+        onTap: about.profile == CommunityShowsProfile.posted
+            ? null
+            : () => _changeProfile(about),
+      ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.dns_outlined),
