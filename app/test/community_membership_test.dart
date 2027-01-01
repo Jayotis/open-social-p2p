@@ -532,20 +532,62 @@ void main() {
 
     testWidgets('leaving tells a Writer that it ends that too, and a Reader '
         'nothing of it', (tester) async {
+      const public =
+          "You're a member here, so leaving is public: your node signs a "
+          "withdrawal other members' nodes will see. Rejoining takes at least "
+          '24 hours.';
       const ends =
           "It also ends your being a Writer: if you rejoin, it's as a Reader.";
       await page(tester, _member(role: MemberRole.writer));
       await tap(tester, 'Unsubscribe');
-      expect(find.text(leavingIsPublicWords), findsOne);
+      expect(find.text(public), findsOne);
       expect(find.text(ends), findsOne);
       expectHonestWords(tester);
       await tap(tester, 'Cancel');
 
       await page(tester, _member());
       await tap(tester, 'Unsubscribe');
-      expect(find.text(leavingIsPublicWords), findsOne);
+      expect(find.text(public), findsOne);
       expect(find.textContaining('It also ends'), findsNothing);
       await tap(tester, 'Cancel');
+      expect(node.sent, isEmpty);
+    });
+
+    testWidgets('leaving is public too once her membership lapsed, and nothing '
+        'says that she is a member, or a Writer', (tester) async {
+      const public =
+          "You've been a member here, so leaving is public: your node signs a "
+          "withdrawal members' nodes will see. Rejoining takes at least 24 "
+          'hours.';
+      const asReader = "if you rejoin, it's as a Reader.";
+      for (final (role, more) in [
+        (MemberRole.reader, null),
+        (MemberRole.writer, "You won't be a Writer again either: $asReader"),
+        // The office she still holds, as her page says.
+        (MemberRole.founder, 'It also ends your being a Founder: $asReader'),
+      ]) {
+        // Also when her node no longer has the date.
+        for (final since in [DateTime(2026, 11, 3), null]) {
+          await page(
+            tester,
+            CommunityMembership(
+              standing: MembershipStanding.lapsed,
+              since: since,
+              role: role,
+            ),
+          );
+          await tap(tester, 'Unsubscribe');
+          expect(find.text(public), findsOne);
+          expect(find.textContaining("You're a member"), findsNothing);
+          expect(
+            find.textContaining(asReader),
+            findsExactly(more == null ? 0 : 1),
+          );
+          if (more != null) expect(find.text(more), findsOne);
+          expectHonestWords(tester);
+          await tap(tester, 'Cancel');
+        }
+      }
       expect(node.sent, isEmpty);
     });
   });

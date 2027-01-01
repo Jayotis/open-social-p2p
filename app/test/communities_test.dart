@@ -948,7 +948,7 @@ void main() {
       await tap(tester, 'Unsubscribe');
       expect(find.text('Unsubscribe from Gardeners?'), findsOne);
       expect(find.text(unsubscribeWords), findsOne);
-      expect(find.text(leavingIsPublicWords), findsOne);
+      expect(find.textContaining('leaving is public'), findsOne);
       expect(node.sent, [
         'cancel gardeners',
       ], reason: 'nothing before she says');
@@ -1541,7 +1541,7 @@ void main() {
       expect(find.text('Unsubscribe from Gardeners?'), findsOne);
       expect(find.text(unsubscribeWords), findsOne);
       // A plain subscriber: leaving signs nothing public.
-      expect(find.text(leavingIsPublicWords), findsNothing);
+      expect(find.textContaining('leaving is public'), findsNothing);
       expect(node.sent, isEmpty);
 
       await tester.tap(find.widgetWithText(TextButton, 'Unsubscribe'));
@@ -1561,17 +1561,31 @@ void main() {
         tester,
         SubscriptionScreen(communities: communities, id: 'gardeners'),
       );
-      node.subs = [_sub(member: true)];
-      await tester.tap(find.text('Unsubscribe'));
-      await tester.pumpAndSettle();
-      expect(find.text(unsubscribeWords), findsOne);
-      expect(find.text(leavingIsPublicWords), findsOne);
-      expect(
-        find.textContaining('Rejoining takes at least 24 hours'),
-        findsOne,
+      const member = CommunityMembership(
+        standing: MembershipStanding.member,
+        role: MemberRole.reader,
       );
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
+      // An older node says only that leaving is public, which it is too for
+      // somebody who isn't a member any more.
+      for (final (membership, who) in [
+        (member, "You're"),
+        (null, "You've been"),
+      ]) {
+        node.subs = [_sub(member: true, membership: membership)];
+        await tester.tap(find.text('Unsubscribe'));
+        await tester.pumpAndSettle();
+        expect(find.text(unsubscribeWords), findsOne);
+        expect(
+          find.textContaining('$who a member here, so leaving is public'),
+          findsOne,
+        );
+        expect(
+          find.textContaining('Rejoining takes at least 24 hours'),
+          findsOne,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
       expect(node.sent, isEmpty);
     });
 

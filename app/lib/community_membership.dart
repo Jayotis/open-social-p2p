@@ -330,10 +330,14 @@ const stopWritingWords = [
   "It's public. To be a Writer again you need a new offer from a moderator.",
 ];
 
-/// Added when leaving is public and she's more than a Reader.
-String? leavingEndsRoleWords(MemberRole? role) => switch (role) {
+/// Added when leaving is public and she's more than a Reader. Once her
+/// membership lapsed she isn't a Writer, and would be one again with it; an
+/// office she still holds.
+String? leavingEndsRoleWords(CommunityMembership? m) => switch (m?.role) {
   null || MemberRole.reader => null,
-  _ =>
+  MemberRole.writer when !m!.isMember =>
+    "You won't be a Writer again either: if you rejoin, it's as a Reader.",
+  final role? =>
     "It also ends your being a ${role.word}: if you rejoin, it's as a "
         'Reader.',
 };
