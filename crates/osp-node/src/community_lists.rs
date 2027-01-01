@@ -612,11 +612,12 @@ mod tests {
     }
 
     /// No answer holds more than 100 replies, whatever the thread is like.
-    /// This one has a chain of 300, each under the one before, and 150 more
-    /// answers to the post with four under every third of them. Followed
-    /// from each place that says there's more, all of it is read. A page
-    /// about a reply far down has the 50 it stands under, and the page about
-    /// the first of those the ones above.
+    /// This one has a chain of 300, each under the one before, 20 answers to
+    /// the last of those with three under each, and 150 more answers to the
+    /// post with four under every third of them. Followed from each place
+    /// that says there's more, all of it is read. A page about a reply far
+    /// down has the 50 it stands under, and the page about the first of those
+    /// the ones above.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_answer_about_a_thread_holds_more_than_a_hundred_replies() {
         let dir = tempfile::tempdir().unwrap();
@@ -685,9 +686,13 @@ mod tests {
         for _ in 0..300 {
             chain.push(says(chain.last().copied()));
         }
-        for n in 0..150 {
-            let answer = says(None);
-            for _ in 0..if n % 3 == 0 { 4 } else { 0 } {
+        for n in 0..170 {
+            let (under, more) = match n {
+                0..20 => (chain.last().copied(), 3),
+                _ => (None, if n % 3 == 0 { 4 } else { 0 }),
+            };
+            let answer = says(under);
+            for _ in 0..more {
                 says(Some(answer));
             }
         }
