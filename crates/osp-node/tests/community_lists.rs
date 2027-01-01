@@ -6,6 +6,9 @@
 //! Jimmy reacts, and each reads the same thread on their own node: the
 //! post, the reply with its author, the reaction counted apart.
 //!
+//! Somebody who only replies has their profile passed on if they said so,
+//! and while they do (ADR 0047, amended 2027-01-01).
+//!
 //! And the one that guards who is asked what. Kim follows Dan, who has
 //! nothing to do with Gardeners. She opens a file of Alice's in Gardeners
 //! that her node lacks. It comes by the community's own way, and Dan's node
@@ -25,13 +28,16 @@ use osp_node::{
     simnet::{Link, SimNet},
 };
 use osp_proto::{
-    BlobHash, CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey,
-    SignedObject,
-    community::FixtureFounding,
+    BlobHash, CommunityBody, CommunityId, CommunityRecord, EndpointBinding, EndpointKind, ObjectId,
+    Payload, PublicKey, SecretKey, SignedObject,
+    community::{CommunityRequest, CommunityResponse, FixtureFounding},
     rpc::{
         ClientRequest, ClientResponse, CommunityPost, CommunityThreadPage, PostOrder, ReplyOrder,
     },
 };
+
+#[path = "support/stranger.rs"]
+mod stranger;
 
 /// Longest a test waits for something that's sure to come.
 const SURE: Duration = Duration::from_secs(60);
@@ -317,6 +323,124 @@ async fn a_post_and_its_thread_are_read_page_by_page_on_each_node() {
         .await;
     assert!(matches!(refused, ClientResponse::Error { .. }));
     for node in [alice, kim, jimmy] {
+        node.shutdown().await.unwrap();
+    }
+}
+
+/// Kim has no post in Gardeners. She reacts and replies, and Jimmy's node
+/// holds both, has no name for her, and asks nobody for one. She says yes:
+/// what she wrote before doesn't say so, and with her next reply his node
+/// gets her profile from hers. Bob's node, which never meets Kim's, gets it
+/// from Jimmy's. Then she says no. Her own node gives it to nobody from
+/// that moment, whatever her last reply still says. With the next one
+/// Jimmy's stops passing it on as well, and her name is gone there in the
+/// round after.
+///
+/// Alice's node, where the post came from, is off after that, so that Kim's
+/// is the only one Jimmy's can ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
+    osp_node::community::set_network_wait(Duration::from_millis(500));
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(663);
+    let alice = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let jimmy = start(dir.path(), &net, "Jimmy").await;
+    let (a, k) = (alice.identity(), kim.identity());
+    let community = found(&alice, vec![a], vec![a, k]).await;
+    let (alices, kims, jimmys) = (media(&alice).await, media(&kim).await, media(&jimmy).await);
+    for node in [&kim, &jimmy] {
+        node.subscribe_community(&community, Some(alices))
+            .await
+            .unwrap();
+    }
+    for (node, endpoint) in [(&jimmy, kims), (&kim, jimmys)] {
+        call(
+            node,
+            ClientRequest::CommunityContact {
+                community,
+                endpoint,
+            },
+        )
+        .await;
+    }
+    let tomatoes = post_photo(&alice, dir.path(), "Tomatoes").await;
+    let place = ClientRequest::CommunityPlace {
+        community,
+        post: tomatoes,
+    };
+    call(&alice, place).await;
+    pull(&[&kim, &jimmy, &alice, &kim, &jimmy]).await;
+    assert!(net.set_online(alices, false));
+    let asked = || jimmy.community_diag().profiles.authors_asked;
+    let about_alice = asked();
+
+    // What the reader at `node` sees of who wrote what.
+    let names = async |node: &Node| -> Vec<Option<String>> {
+        let page = thread(node, community, tomatoes, None).await;
+        page.replies.into_iter().map(|r| r.author_name).collect()
+    };
+    let shows = async |show: bool| {
+        call(
+            &kim,
+            ClientRequest::CommunityShowProfile { community, show },
+        )
+        .await;
+    };
+    // Whether Kim's node gives her profile to somebody who asks it.
+    let gives = async |from: &EndpointId| -> bool {
+        let (stranger, node) = (SecretKey::generate(), SecretKey::generate());
+        let now = osp_proto::clock::now_ms() as u64;
+        let question = CommunityRequest::Profiles {
+            community,
+            authors: vec![k],
+            from: EndpointBinding::new(&node, &stranger, EndpointKind::Media, now),
+        };
+        match stranger::ask(&net, &stranger, *from, &question).await {
+            CommunityResponse::Profiles { profiles } => !profiles.is_empty(),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    reply(&kim, community, tomatoes, None, "🍅").await;
+    reply(&kim, community, tomatoes, None, "Mine too").await;
+    pull(&[&jimmy]).await;
+    assert_eq!(names(&jimmy).await, [None]);
+    assert!(!gives(&kims).await);
+
+    // She says yes, and what she wrote before stays as she signed it.
+    shows(true).await;
+    pull(&[&jimmy]).await;
+    assert_eq!(names(&jimmy).await, [None]);
+    assert!(!gives(&kims).await);
+    assert_eq!(asked(), about_alice, "asked about Kim before she said yes");
+    reply(&kim, community, tomatoes, None, "And basil").await;
+    pull(&[&jimmy]).await;
+    let kims_name = Some("Kim".to_string());
+    assert_eq!(names(&jimmy).await, [kims_name.clone(), kims_name.clone()]);
+    assert_eq!(asked(), about_alice + 1);
+    assert!(gives(&kims).await && gives(&jimmys).await);
+
+    // It's passed on among the community's nodes.
+    assert!(net.set_online(kims, false));
+    let bob = start(dir.path(), &net, "Bob").await;
+    bob.subscribe_community(&community, Some(jimmys))
+        .await
+        .unwrap();
+    pull(&[&bob]).await;
+    assert_eq!(names(&bob).await, [kims_name.clone(), kims_name]);
+    assert!(net.set_online(kims, true));
+
+    // She says no: at once on her own node, and elsewhere with what she
+    // writes next.
+    shows(false).await;
+    assert!(!gives(&kims).await);
+    reply(&kim, community, tomatoes, None, "And dill").await;
+    pull(&[&jimmy]).await;
+    assert!(!gives(&jimmys).await);
+    pull(&[&jimmy]).await;
+    assert_eq!(names(&jimmy).await, [None, None, None]);
+    for node in [alice, kim, jimmy, bob] {
         node.shutdown().await.unwrap();
     }
 }

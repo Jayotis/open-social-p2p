@@ -13,17 +13,20 @@ use std::{
     time::Duration,
 };
 
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr, endpoint::presets};
+use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
-    simnet::{self, Link, SimNet},
+    simnet::{Link, SimNet},
 };
 use osp_proto::{
     BlobHash, EndpointBinding, EndpointKind, SecretKey,
-    community::{COMMUNITY_ALPN, CommunityId, CommunityMedia, CommunityRequest, CommunityResponse},
-    framing::{read_frame, write_frame},
+    community::{CommunityId, CommunityMedia, CommunityRequest, CommunityResponse},
     rpc::{ClientRequest, ClientResponse},
 };
+
+#[path = "support/stranger.rs"]
+mod stranger;
+use stranger::ask;
 
 const MB: u64 = 1 << 20;
 
@@ -67,32 +70,6 @@ async fn post(alice: &Node, id: &CommunityId, root: &Path, name: &str) -> Commun
 
 async fn held(node: &Node, blob: &BlobHash) -> bool {
     !node.community_file(blob).await.unwrap().1.is_empty()
-}
-
-/// A stranger's question to `peer`'s media endpoint from the endpoint
-/// with `key`, on a connection of its own.
-async fn ask(
-    net: &SimNet,
-    key: &SecretKey,
-    peer: EndpointId,
-    req: &CommunityRequest,
-) -> CommunityResponse {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .clear_ip_transports()
-        .add_custom_transport(net.link(Link::default()).transport(key.public()))
-        .secret_key(key.clone())
-        .bind()
-        .await
-        .unwrap();
-    let addr = EndpointAddr::from_parts(peer, [TransportAddr::Custom(simnet::addr(peer))]);
-    let conn = endpoint.connect(addr, COMMUNITY_ALPN).await.unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    write_frame(&mut send, req).await.unwrap();
-    send.finish().unwrap();
-    let answer = read_frame(&mut recv).await.unwrap();
-    conn.close(0u32.into(), b"done");
-    answer
 }
 
 /// Alice's node founds Gardeners and posts file a. Bob's node, with room
