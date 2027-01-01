@@ -329,6 +329,18 @@ fn signed_samples() -> Vec<Sample> {
             )
             .unwrap(),
         ),
+        signed(
+            "Serves",
+            &SignedObject::sign(
+                &key(KIM),
+                &Payload::Serves(Serves {
+                    actor: kim,
+                    endpoint: key(12).public(),
+                    published: at(3),
+                }),
+            )
+            .unwrap(),
+        ),
     ];
     for (kind, name) in [
         (VouchKind::Reshare, "Vouch reshare"),
