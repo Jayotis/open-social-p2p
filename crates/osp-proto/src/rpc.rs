@@ -432,6 +432,29 @@ pub enum ClientRequest {
         #[serde(default)]
         upload: Option<UploadId>,
     },
+    /// `Post`, for a post that's to be placed in `communities` as well (Doc
+    /// 46, R4): at most [`MAX_POST_COMMUNITIES`], and on its author's
+    /// profile either way. The node keeps what's left to do, also while a
+    /// video is prepared and across a restart, and `FeedItem::places` says
+    /// how each goes. A request of its own, so that a node from before it
+    /// says so, and doesn't post without them.
+    PostIn {
+        communities: Vec<crate::community::CommunityId>,
+        content: String,
+        #[serde(default)]
+        attachments: Vec<PathBuf>,
+        #[serde(default)]
+        uploads: Vec<Upload>,
+        #[serde(default)]
+        upload: Option<UploadId>,
+    },
+    /// Where the owner may post: every community they subscribe to, for a
+    /// new post, or for their `post` that's out already. Answered with
+    /// `CommunityDestinations`.
+    CommunityDestinations {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post: Option<ObjectId>,
+    },
     Feed {
         #[serde(default = "default_feed_limit")]
         limit: u32,
@@ -604,6 +627,9 @@ pub enum ClientRequest {
         upload: UploadId,
         content: String,
         uploads: Vec<Upload>,
+        /// As in `PostIn`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        communities: Vec<crate::community::CommunityId>,
     },
     /// Drop an unfinished upload and the bytes the node holds of it
     /// (`osp/client/0` only).
@@ -1069,6 +1095,10 @@ pub enum ClientResponse {
     /// A reply just signed.
     Replied {
         reply: ObjectId,
+    },
+    /// Where the owner may post.
+    CommunityDestinations {
+        communities: Vec<Destination>,
     },
     /// The reply wasn't signed, and why, by name.
     NotReplied {
@@ -2215,6 +2245,99 @@ pub struct FeedItem {
     /// as [`PersonInfo::picture`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_picture: Option<BlobHash>,
+    /// For one of the owner's own posts, the communities they asked for it
+    /// to be placed in, and where it stands in each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<PlacedIn>,
+}
+
+/// Communities one post can be sent to at once.
+pub const MAX_POST_COMMUNITIES: usize = 20;
+
+/// Where a post of the owner's stands in one community (Doc 46, R4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedIn {
+    pub community: crate::community::CommunityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub state: PlacedState,
+    /// Why it isn't there yet, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<NotPlacedYet>,
+    /// Until when one too few members' nodes saw in time is shown, in Unix
+    /// milliseconds. In the past, it isn't any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacedState {
+    /// Asked for, and not signed yet: nobody has it there.
+    Waiting,
+    /// There, and two members' nodes have yet to see it, within its first
+    /// day.
+    Unconfirmed,
+    /// There, and it stays.
+    Confirmed,
+    /// Its first day went by without two members' nodes.
+    TooFew,
+    /// Its author took it out.
+    TakenOut,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why the owner's node hasn't placed a post they asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotPlacedYet {
+    /// No node has read this one's list of posts there in the last day.
+    NobodyRead,
+    /// Nothing is in its way: the next round places it.
+    NextRound,
+    /// The community is paused here.
+    Paused,
+    /// What the owner may do there isn't known yet.
+    Settling,
+    /// They need a sponsor for it, and have none.
+    NeedsSponsor,
+    /// It was placed there less than a day ago.
+    TooSoon,
+    /// It's there already.
+    There,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A community the owner subscribes to, and whether they may post there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    pub community: crate::community::CommunityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub may: MayPost,
+    /// Whether their profile goes to that community's nodes already. A post
+    /// takes it along.
+    #[serde(default)]
+    pub profile: ShowsProfile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MayPost {
+    Yes,
+    /// Somebody who may has to sponsor each post of theirs.
+    NeedsSponsor,
+    /// What they may do there isn't known here yet.
+    Settling,
+    /// Paused here.
+    Paused,
+    /// The post is there already, or on its way.
+    There,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

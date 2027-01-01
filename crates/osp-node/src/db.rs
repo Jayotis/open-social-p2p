@@ -8,8 +8,8 @@ use std::{collections::HashMap, path::Path, sync::Mutex, time::UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use osp_proto::{
-    Announce, BlobHash, BoundEndpoint, Delete, EarlierKeys, EndpointBinding, EndpointKind, Key,
-    Note, ObjectId, Payload, Person, SignedObject,
+    Announce, BlobHash, BoundEndpoint, CommunityId, Delete, EarlierKeys, EndpointBinding,
+    EndpointKind, Key, Note, ObjectId, Payload, Person, SignedObject,
     machine::{ListingEntry, ListingItem, MAX_LISTING_PAGE_BYTES, MachineRecord},
     rpc::{FollowInfo, PeerCounts, StorageInfo, Upload, UploadId},
     universe::{EVENT_HOURS, Event, EventWhat},
@@ -46,6 +46,7 @@ pub(crate) mod community_line;
 pub(crate) mod community_lists;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
+pub(crate) mod community_posting;
 pub(crate) mod community_reading;
 pub(crate) mod community_reopened;
 pub(crate) mod community_replies;
@@ -2110,6 +2111,8 @@ const MIGRATIONS: &[&str] = &[
     // What goes with a reply written in the app (Doc 46): whether its
     // author's profile does, and whether a node has read it.
     community_writing::WRITING_STEP,
+    // The communities a post whose files are on their way is for (Doc 46).
+    community_posting::POSTING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2491,6 +2494,8 @@ pub struct UploadRow {
     pub state: UploadState,
     /// When it last started, stopped or changed state.
     pub updated_ms: i64,
+    /// The communities its post goes to (Doc 46, R4).
+    pub communities: Vec<CommunityId>,
 }
 
 /// How far an upload got.
@@ -6090,17 +6095,24 @@ impl Db {
         id: &UploadId,
         content: &str,
         files: &[Upload],
+        communities: &[CommunityId],
         now: i64,
     ) -> Result<bool> {
+        let communities = match communities {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
         let n = self.conn().execute(
-            "INSERT OR IGNORE INTO uploads (device, id, content, files, state, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, 'receiving', ?5)",
+            "INSERT OR IGNORE INTO uploads
+                 (device, id, content, files, state, updated_ms, communities)
+             VALUES (?1, ?2, ?3, ?4, 'receiving', ?5, ?6)",
             params![
                 device.to_string(),
                 id.to_string(),
                 content,
                 serde_json::to_string(files)?,
-                now
+                now,
+                communities
             ],
         )?;
         Ok(n > 0)
@@ -6109,7 +6121,7 @@ impl Db {
     pub fn upload(&self, device: &EndpointId, id: &UploadId) -> Result<Option<UploadRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT device, id, content, files, state, outcome, updated_ms FROM uploads
+            "SELECT device, id, content, files, state, outcome, updated_ms, communities FROM uploads
              WHERE device = ?1 AND id = ?2",
         )?;
         stmt.query_row(params![device.to_string(), id.to_string()], upload_columns)
@@ -6122,7 +6134,7 @@ impl Db {
     pub fn uploads(&self) -> Result<Vec<UploadRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT device, id, content, files, state, outcome, updated_ms FROM uploads
+            "SELECT device, id, content, files, state, outcome, updated_ms, communities FROM uploads
              ORDER BY updated_ms, rowid",
         )?;
         let rows = stmt.query_map([], upload_columns)?;
@@ -6297,7 +6309,16 @@ impl Db {
 }
 
 /// An `uploads` row as stored: device, id, content, files, state, outcome, updated_ms.
-type UploadColumns = (String, String, String, String, String, Option<String>, i64);
+type UploadColumns = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+);
 
 fn upload_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadColumns> {
     Ok((
@@ -6308,11 +6329,12 @@ fn upload_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadColumns> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 fn parse_upload(columns: UploadColumns) -> Result<UploadRow> {
-    let (device, id, content, files, state, outcome, updated_ms) = columns;
+    let (device, id, content, files, state, outcome, updated_ms, communities) = columns;
     Ok(UploadRow {
         device: device.parse()?,
         id: id.parse()?,
@@ -6320,6 +6342,10 @@ fn parse_upload(columns: UploadColumns) -> Result<UploadRow> {
         files: serde_json::from_str(&files)?,
         state: UploadState::from_columns(&state, outcome)?,
         updated_ms,
+        communities: match communities {
+            Some(list) => serde_json::from_str(&list)?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -9865,6 +9891,7 @@ pub(crate) mod tests {
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     ALTER TABLE uploads DROP COLUMN communities;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

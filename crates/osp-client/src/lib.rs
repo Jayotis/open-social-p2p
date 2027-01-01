@@ -212,6 +212,9 @@ pub struct PendingPost {
     pub files: Vec<PendingFile>,
     /// When the post was started (RFC 3339).
     pub started: String,
+    /// The communities it goes to as well (Doc 46, R4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub communities: Vec<CommunityId>,
 }
 
 /// A file of a pending post, with what it looked like when the post began.
@@ -224,7 +227,7 @@ pub struct PendingFile {
 }
 
 impl PendingPost {
-    fn new(content: String, files: &[PathBuf]) -> Result<Self> {
+    fn new(content: String, files: &[PathBuf], communities: Vec<CommunityId>) -> Result<Self> {
         let mut id = [0u8; 32];
         getrandom::fill(&mut id)
             .map_err(|e| anyhow::anyhow!("no secure random numbers available: {e}"))?;
@@ -236,6 +239,7 @@ impl PendingPost {
                 .map(|path| PendingFile::read(path))
                 .collect::<Result<_>>()?,
             started: osp_proto::now_rfc3339(),
+            communities,
         })
     }
 
@@ -904,7 +908,19 @@ impl Client {
         files: &[PathBuf],
         progress: impl Fn(PostProgress),
     ) -> Result<ObjectId> {
-        let pending = PendingPost::new(content, files)?;
+        self.post_in(content, files, Vec::new(), progress).await
+    }
+
+    /// `post_with`, for a post that goes to `communities` as well. They're
+    /// kept with it, and go to the node with it.
+    pub async fn post_in(
+        &self,
+        content: String,
+        files: &[PathBuf],
+        communities: Vec<CommunityId>,
+        progress: impl Fn(PostProgress),
+    ) -> Result<ObjectId> {
+        let pending = PendingPost::new(content, files, communities)?;
         write_json(&self.dir.join(PENDING_POST), &pending)?;
         self.send_post(&pending, true, progress).await
     }
@@ -1031,19 +1047,28 @@ impl Client {
         progress: &impl Fn(PostProgress),
         contact: &mut bool,
     ) -> Result<Attempt> {
-        let req = if first {
-            ClientRequest::Post {
-                content: pending.content.clone(),
+        let content = pending.content.clone();
+        let (uploads, communities) = (pending.uploads(), pending.communities.clone());
+        let req = match (first, communities.is_empty()) {
+            (true, true) => ClientRequest::Post {
+                content,
                 attachments: Vec::new(),
-                uploads: pending.uploads(),
+                uploads,
                 upload: Some(pending.upload),
-            }
-        } else {
-            ClientRequest::ResumeUpload {
+            },
+            (true, false) => ClientRequest::PostIn {
+                communities,
+                content,
+                attachments: Vec::new(),
+                uploads,
+                upload: Some(pending.upload),
+            },
+            (false, _) => ClientRequest::ResumeUpload {
                 upload: pending.upload,
-                content: pending.content.clone(),
-                uploads: pending.uploads(),
-            }
+                content,
+                uploads,
+                communities,
+            },
         };
         let (mut send, mut recv) = self.send_request(&req).await?;
         let from = if first {

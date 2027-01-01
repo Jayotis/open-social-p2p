@@ -227,6 +227,9 @@ enum Command {
         /// Image or video to attach (repeatable). Transcoded to 720p before publishing.
         #[arg(long, short)]
         attach: Vec<PathBuf>,
+        /// A community to place it in as well (repeatable)
+        #[arg(long = "in", value_name = "COMMUNITY")]
+        communities: Vec<osp_proto::CommunityId>,
     },
     /// Show your feed, newest first
     Feed {
@@ -1371,16 +1374,33 @@ async fn main() -> Result<()> {
             }
             ClientRequest::ShareCard { named }
         }
-        Command::Post { text, attach } => ClientRequest::Post {
-            content: text,
+        Command::Post {
+            text: content,
+            attach,
+            communities,
+        } => {
             // The daemon has its own working directory, so send absolute paths.
-            attachments: attach
+            let attachments = attach
                 .iter()
                 .map(|p| p.canonicalize().with_context(|| format!("{}", p.display())))
-                .collect::<Result<_>>()?,
-            uploads: Vec::new(),
-            upload: None,
-        },
+                .collect::<Result<_>>()?;
+            let (uploads, upload) = (Vec::new(), None);
+            match communities.is_empty() {
+                true => ClientRequest::Post {
+                    content,
+                    attachments,
+                    uploads,
+                    upload,
+                },
+                false => ClientRequest::PostIn {
+                    communities,
+                    content,
+                    attachments,
+                    uploads,
+                    upload,
+                },
+            }
+        }
         Command::Feed { limit } => ClientRequest::Feed { limit },
         Command::Show { id } => ClientRequest::Show { id },
         Command::Search { words, limit } => ClientRequest::Search {
@@ -2965,6 +2985,12 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             println!(
                 "Replied: {reply}. To take it back: osp community unreply <community> {reply}"
             );
+        }
+        // Only an app's composer asks for it.
+        ClientResponse::CommunityDestinations { communities } => {
+            for to in communities {
+                println!("{}: {:?}", to.community, to.may);
+            }
         }
         // Only an app asks for the reason by name.
         ClientResponse::NotReplied { why, .. } => println!("Your reply wasn't signed: {why:?}"),
@@ -4572,6 +4598,14 @@ fn item_text(item: &FeedItem) -> String {
         }
         _ => {}
     }
+    for place in &item.places {
+        let name = match &place.name {
+            Some(name) => plain(name),
+            None => place.community.fmt_short().to_string(),
+        };
+        let why = place.why.map(|w| format!(", {w:?}")).unwrap_or_default();
+        let _ = writeln!(out, "  in {name}: {:?}{why}", place.state);
+    }
     if !item.found_reshares.is_empty() {
         let names: Vec<String> = item
             .found_reshares
@@ -5046,6 +5080,7 @@ mod tests {
             reshared: None,
             opened: false,
             actor_picture: None,
+            places: Vec::new(),
             found_reshares: vec![ResharedBy {
                 actor,
                 name: Some(format!("Jimmy{escape}")),

@@ -31,7 +31,10 @@ use osp_proto::{
 use tokio::sync::{Semaphore, watch};
 use tracing::{debug, info};
 
-use crate::{config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download};
+use crate::{
+    config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download,
+    uploads::NewPost,
+};
 
 /// How long a pairing ticket works.
 const PAIRING_TTL: Duration = Duration::from_secs(600);
@@ -195,8 +198,30 @@ async fn serve_stream(
                 uploads,
                 upload,
             } if attachments.is_empty() && !uploads.is_empty() => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
                 let resp = reply(
-                    core.receive_post(device, upload, content, &uploads, &mut recv)
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
+                        .await
+                        .map(|id| ClientResponse::Posted { id }),
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::PostIn {
+                communities,
+                content,
+                attachments,
+                uploads,
+                upload,
+            } if attachments.is_empty() && !uploads.is_empty() => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
+                let resp = reply(
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
                         .await
                         .map(|id| ClientResponse::Posted { id }),
                 );
@@ -206,9 +231,14 @@ async fn serve_stream(
                 upload,
                 content,
                 uploads,
+                communities,
             } => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
                 let resp = reply(
-                    core.resume_upload(device, upload, content, &uploads, &mut send, &mut recv)
+                    core.resume_upload(device, upload, post, &uploads, &mut send, &mut recv)
                         .await,
                 );
                 write_frame(&mut send, &resp).await?;
@@ -632,6 +662,7 @@ mod tests {
             upload: Some(upload),
         };
         let resume = ClientRequest::ResumeUpload {
+            communities: Vec::new(),
             upload,
             content,
             uploads,

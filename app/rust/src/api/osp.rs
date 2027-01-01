@@ -3740,6 +3740,7 @@ mod tests {
             opened: false,
             regions: vec![],
             actor_picture: None,
+            places: Vec::new(),
         }
     }
 

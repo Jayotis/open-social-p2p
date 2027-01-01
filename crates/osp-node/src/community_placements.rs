@@ -105,7 +105,7 @@ impl Core {
 
     /// The turn in which the owner's placements are asked for, signed or
     /// taken back (`Core::placing`).
-    fn placing_turn(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn placing_turn(&self) -> std::sync::MutexGuard<'_, ()> {
         self.placing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -138,7 +138,7 @@ impl Core {
     /// deleted, an original post, with no more files than a placement
     /// lists. With the post and those files. Nothing but deleting it
     /// changes the answer.
-    fn placeable(&self, post: &ObjectId) -> Result<(SignedObject, Vec<CommunityMedia>)> {
+    pub(crate) fn placeable(&self, post: &ObjectId) -> Result<(SignedObject, Vec<CommunityMedia>)> {
         let signed = self
             .db
             .get_object(post)?
@@ -191,7 +191,7 @@ impl Core {
     }
 
     /// `sign_waiting`, in a turn its caller holds.
-    fn sign_waiting_in(
+    pub(crate) fn sign_waiting_in(
         &self,
         _turn: &std::sync::MutexGuard<'_, ()>,
         community: &CommunityId,

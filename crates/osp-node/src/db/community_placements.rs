@@ -53,14 +53,16 @@ use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityId, CommunityRecord, Scope},
     placement::{self, Authority, PlacementFacts, ReceiptFacts},
+    rpc::NotPlacedYet,
     sponsorship::{self, SponsorshipFacts},
     standing::{self, BasisCheck, IssuerBasis},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Db, community_behind::Behind, community_sponsorship, community_standing, community_threads,
-    community_vouching, community_walk, community_writer::parsed,
+    Db, community_behind::Behind, community_posting::NotPlaced, community_sponsorship,
+    community_standing, community_threads, community_vouching, community_walk,
+    community_writer::parsed,
 };
 
 pub(super) const PLACEMENT: &str = "placement";
@@ -932,6 +934,34 @@ impl Db {
         Ok(due)
     }
 
+    /// `author`'s placements of `post` in `community` since it was last taken
+    /// out there, the newest first. None if the last thing they signed
+    /// there took it out, or if they never placed it.
+    pub(crate) fn placed_since(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        author: &PublicKey,
+    ) -> Result<Option<Vec<ObjectId>>> {
+        let Some(last) = self
+            .thread_end(community, post, author)?
+            .filter(|l| l.kind == placement::ThreadLinkKind::Placement)
+        else {
+            return Ok(None);
+        };
+        let placed = self.placements_of(community, post)?;
+        let mut run = Vec::new();
+        let mut at = Some(last.id);
+        while let Some(id) = at {
+            if !placed.iter().any(|p| p.id == id) || run.len() >= MAX_CHAIN {
+                break;
+            }
+            run.push(id);
+            at = self.placement_after(&id)?;
+        }
+        Ok(Some(run))
+    }
+
     /// What the owner's placement of `post` in `community` names at `now`
     /// (6.1), or why the node won't sign one, in plain words. A Writer,
     /// Moderator or Founder with standing names why they are one, as a
@@ -962,32 +992,22 @@ impl Db {
             && last.kind == placement::ThreadLinkKind::Placement
         {
             let earlier = self.placements_of(community, post)?;
-            let chain_run: Vec<ObjectId> = {
-                let mut run = Vec::new();
-                let mut at = Some(last.id);
-                // Back from the end to the last withdrawal.
-                while let Some(id) = at {
-                    let Some(p) = earlier.iter().find(|p| p.id == id) else {
-                        break;
-                    };
-                    run.push(p.id);
-                    at = self.placement_after(&id)?;
-                    if run.len() >= MAX_CHAIN {
-                        break;
-                    }
-                }
-                run
-            };
+            let chain_run = self
+                .placed_since(community, post, owner)?
+                .unwrap_or_default();
             anyhow::ensure!(
                 !earlier
                     .iter()
                     .any(|p| p.confirmed && chain_run.contains(&p.id)),
-                "that post is already placed there"
+                NotPlaced::new(NotPlacedYet::There, "that post is already placed there")
             );
             anyhow::ensure!(
                 now - last.published_ms >= placement::PLACE_AGAIN_AFTER_MS,
-                "that post was placed there less than 24 hours ago and isn't confirmed yet: \
-                 two members' nodes have to see it first"
+                NotPlaced::new(
+                    NotPlacedYet::TooSoon,
+                    "that post was placed there less than 24 hours ago and isn't confirmed yet: \
+                     two members' nodes have to see it first",
+                )
             );
         }
         let after = end.map(|l| l.id);
@@ -996,11 +1016,20 @@ impl Db {
         let me = super::community_writer::owner_standing(&tx, community, owner, now)?;
         if sponsorship::may_sponsor(&me) {
             let writer_basis = community_sponsorship::owner_writer_basis(&tx, community, owner)?
-                .context("the records that make you a Writer there aren't all checked here yet")?;
+                .ok_or_else(|| {
+                    NotPlaced::new(
+                        NotPlacedYet::Settling,
+                        "the records that make you a Writer there aren't all checked here yet",
+                    )
+                })?;
             let member_basis = community_vouching::owner_basis(&tx, community, owner, now)?
-                .context(
-                    "the vouchers that make you a member there aren't all checked on this node yet",
-                )?;
+                .ok_or_else(|| {
+                    NotPlaced::new(
+                        NotPlacedYet::Settling,
+                        "the vouchers that make you a member there aren't all checked on this node \
+                         yet",
+                    )
+                })?;
             tx.commit()?;
             return Ok(Placing {
                 authority: Authority::Writer {
@@ -1044,10 +1073,11 @@ impl Db {
                 after,
             });
         }
-        anyhow::bail!(
+        anyhow::bail!(NotPlaced::new(
+            NotPlacedYet::NeedsSponsor,
             "only a Writer, moderator or founder with standing can start a thread there, and \
              this node holds no sponsorship of that post from the last 14 days"
-        )
+        ))
     }
 }
 

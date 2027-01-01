@@ -786,6 +786,7 @@ async fn uploads_belong_to_their_device_and_keep_their_files() {
 
     // Resuming it with other files is refused.
     let resume = |files: Vec<Upload>| ClientRequest::ResumeUpload {
+        communities: Vec::new(),
         upload: UploadId::from_bytes([1; 32]),
         content: "raw".into(),
         uploads: files,

@@ -24,7 +24,7 @@ use iroh::{
     endpoint::{RecvStream, SendStream},
 };
 use osp_proto::{
-    ObjectId,
+    CommunityId, ObjectId,
     framing::write_frame,
     rpc::{ClientResponse, Upload, UploadId, UploadStatus},
 };
@@ -61,6 +61,21 @@ pub(crate) type UploadKey = (EndpointId, UploadId);
 
 /// The post ID, or the reason the post failed.
 type Outcome = Result<ObjectId, String>;
+
+/// What an upload's post says, and the communities it's for.
+pub(crate) struct NewPost {
+    pub content: String,
+    pub communities: Vec<CommunityId>,
+}
+
+impl NewPost {
+    fn of(row: &UploadRow) -> Self {
+        Self {
+            content: row.content.clone(),
+            communities: row.communities.clone(),
+        }
+    }
+}
 
 /// What the node keeps in memory about an upload while streams use it.
 pub(crate) struct LiveUpload {
@@ -102,11 +117,12 @@ impl Core {
         self: &Arc<Self>,
         device: EndpointId,
         upload: Option<UploadId>,
-        content: String,
+        post: NewPost,
         files: &[Upload],
         recv: &mut RecvStream,
     ) -> Result<ObjectId> {
-        check_upload(&content, files)?;
+        check_upload(&post.content, files)?;
+        self.check_communities(&post.communities)?;
         let _slot = self.media_post_slot()?;
         let id = match upload {
             Some(id) => id,
@@ -124,9 +140,9 @@ impl Core {
         // Room for every file before any arrives, so two uploads at once
         // can't both count on the same free space.
         let room = self.store.reserve_upload(total_size(files)).await?;
-        self.start_upload(&key, &content, files).await?;
+        self.start_upload(&key, &post, files).await?;
         let posted = self
-            .finish_upload(&key, content, files, 0, recv, &live, mine, guard, room)
+            .finish_upload(&key, post, files, 0, recv, &live, mine, guard, room)
             .await;
         if posted.is_err() && upload.is_none() {
             // Nobody can resume it, so its files are no use.
@@ -145,12 +161,12 @@ impl Core {
         self: &Arc<Self>,
         device: EndpointId,
         id: UploadId,
-        content: String,
+        post: NewPost,
         files: &[Upload],
         send: &mut SendStream,
         recv: &mut RecvStream,
     ) -> Result<ClientResponse> {
-        check_upload(&content, files)?;
+        check_upload(&post.content, files)?;
         let key = (device, id);
         let live = self.live_upload(&key);
         // Finished, or being prepared: nothing to receive.
@@ -181,10 +197,11 @@ impl Core {
             None => 0,
         };
         let room = self.store.reserve_upload(total - from).await?;
-        let content = match known {
+        let post = match known {
             None => {
-                self.start_upload(&key, &content, files).await?;
-                content
+                self.check_communities(&post.communities)?;
+                self.start_upload(&key, &post, files).await?;
+                post
             }
             Some(row) => {
                 // When it last moved, for `KEEP_UNFINISHED`.
@@ -195,12 +212,12 @@ impl Core {
                     upload = %id.fmt_short(),
                     "resuming an upload at {from} of {total} bytes"
                 );
-                row.content
+                NewPost::of(&row)
             }
         };
         write_frame(send, &ClientResponse::Resume { received: from }).await?;
         let id = self
-            .finish_upload(&key, content, files, from, recv, &live, mine, guard, room)
+            .finish_upload(&key, post, files, from, recv, &live, mine, guard, room)
             .await?;
         Ok(ClientResponse::Posted { id })
     }
@@ -249,7 +266,9 @@ impl Core {
             tokio::spawn(async move {
                 // Waits for a place, rather than refusing as for a device.
                 let _slot = core.media_posts.acquire().await;
-                let outcome = core.prepare_upload(&key, row.content, &row.files).await;
+                let outcome = core
+                    .prepare_upload(&key, NewPost::of(&row), &row.files)
+                    .await;
                 debug!(upload = %key.1.fmt_short(), "prepared an upload after a restart: {outcome:?}");
             });
         }
@@ -320,7 +339,7 @@ impl Core {
 
     /// Records a new upload and makes its folder, after dropping the
     /// device's oldest unfinished uploads beyond `MAX_UNFINISHED_PER_DEVICE`.
-    async fn start_upload(&self, key: &UploadKey, content: &str, files: &[Upload]) -> Result<()> {
+    async fn start_upload(&self, key: &UploadKey, post: &NewPost, files: &[Upload]) -> Result<()> {
         let (device, id) = key;
         let unfinished: Vec<UploadRow> = self
             .db
@@ -336,7 +355,14 @@ impl Core {
             }
         }
         ensure!(
-            self.db.add_upload(device, id, content, files, now_ms())?,
+            self.db.add_upload(
+                device,
+                id,
+                &post.content,
+                files,
+                &post.communities,
+                now_ms()
+            )?,
             "this upload has started already; resume it instead"
         );
         let dir = self.upload_dir(key);
@@ -351,7 +377,7 @@ impl Core {
     async fn finish_upload(
         self: &Arc<Self>,
         key: &UploadKey,
-        content: String,
+        post: NewPost,
         files: &[Upload],
         from: u64,
         recv: &mut RecvStream,
@@ -374,7 +400,7 @@ impl Core {
         self.db
             .set_upload_state(&key.0, &key.1, &UploadState::Preparing, now_ms())?;
         drop(guard);
-        self.prepare_upload(key, content, files)
+        self.prepare_upload(key, post, files)
             .await
             .map_err(anyhow::Error::msg)
     }
@@ -384,7 +410,7 @@ impl Core {
     async fn prepare_upload(
         self: &Arc<Self>,
         key: &UploadKey,
-        content: String,
+        post: NewPost,
         files: &[Upload],
     ) -> Outcome {
         let dir = self.upload_dir(key);
@@ -394,7 +420,7 @@ impl Core {
             .map(|(i, file)| dir.join(file_name(i, &file.name)))
             .collect();
         let outcome = self
-            .publish_post(content, &paths)
+            .publish_post(post.content, &paths, &post.communities)
             .await
             .map_err(|e| format!("{e:#}"));
         let state = match &outcome {

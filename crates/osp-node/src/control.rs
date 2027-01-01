@@ -13,8 +13,8 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
-    Announce, Attachment, BlobRef, Delete, FollowTicket, Note, ObjectId, Payload, Person,
-    SignedObject,
+    Announce, Attachment, BlobRef, CommunityId, Delete, FollowTicket, Note, ObjectId, Payload,
+    Person, SignedObject,
     framing::{UPDATE_YOUR_NODE, is_unknown_message, read_frame, write_frame},
     rpc::{
         AttachmentInfo, BlockTarget, ClientRequest, ClientResponse, DirectoryStatus,
@@ -394,7 +394,31 @@ impl Core {
                     "uploads are only accepted over osp/client/0, without file paths"
                 );
                 ClientResponse::Posted {
-                    id: self.post(content, &attachments).await?,
+                    id: self.post(content, &attachments, &[]).await?,
+                }
+            }
+            ClientRequest::PostIn {
+                communities,
+                content,
+                attachments,
+                uploads,
+                upload: _,
+            } => {
+                ensure!(
+                    local || attachments.is_empty(),
+                    "file paths are only accepted from the local socket"
+                );
+                ensure!(
+                    uploads.is_empty(),
+                    "uploads are only accepted over osp/client/0, without file paths"
+                );
+                ClientResponse::Posted {
+                    id: self.post(content, &attachments, &communities).await?,
+                }
+            }
+            ClientRequest::CommunityDestinations { post } => {
+                ClientResponse::CommunityDestinations {
+                    communities: self.destinations(post.as_ref())?,
                 }
             }
             ClientRequest::Feed { limit } => {
@@ -1002,14 +1026,16 @@ impl Core {
         self: &Arc<Self>,
         content: String,
         paths: &[PathBuf],
+        communities: &[CommunityId],
     ) -> Result<ObjectId> {
         check_post(&content, paths.len())?;
+        self.check_communities(communities)?;
         let _slot = if paths.is_empty() {
             None
         } else {
             Some(self.media_post_slot()?)
         };
-        self.publish_post(content, paths).await
+        self.publish_post(content, paths, communities).await
     }
 
     /// One of the `MAX_MEDIA_POSTS` places for posts with media, kept until
@@ -1024,23 +1050,27 @@ impl Core {
 
     /// Transcodes the files and publishes the post. The caller has checked
     /// the post with `check_post` and, if it has files, holds a media slot.
+    /// It's to be placed in `communities` as well.
     pub(crate) async fn publish_post(
         self: &Arc<Self>,
         content: String,
         paths: &[PathBuf],
+        communities: &[CommunityId],
     ) -> Result<ObjectId> {
         let mut attachment = Vec::new();
         for path in paths {
             attachment.push(self.prepare_media(path).await?);
         }
-        self.publish(Payload::Note(Note {
+        let note = Payload::Note(Note {
             actor: self.signer.identity(),
             content,
             published: osp_proto::now_rfc3339(),
             attachment,
             in_reply_to: None,
-        }))
-        .await
+        });
+        let (id, seq) = self.store_post(&note, communities)?;
+        self.tell_followers(seq);
+        Ok(id)
     }
 
     /// Transcodes a file, once it's this post's turn, and stores the
@@ -1199,9 +1229,13 @@ impl Core {
         let obj = self.signer.sign(&payload)?;
         self.db.insert_object(&obj, &payload)?;
         let seq = self.db.append_outbox(&obj.id())?;
+        self.tell_followers(seq);
+        Ok(obj.id())
+    }
+
+    fn tell_followers(self: &Arc<Self>, seq: u64) {
         let core = self.clone();
         tokio::spawn(async move { core.notify_followers(seq).await });
-        Ok(obj.id())
     }
 
     fn forget_silent_followers(&self) {
@@ -1650,6 +1684,10 @@ impl Core {
             false => None,
         };
         let liked = self.db.sent_like(&id)?.is_some_and(|l| l.liked);
+        let places = match note.actor == me {
+            true => self.places_of(&id)?,
+            false => Vec::new(),
+        };
         let icon = self.db.icon_of(&note.actor)?.map(|(blob, _)| blob);
         let actor_picture = self.held_picture(icon).await?;
         Ok(Some(FeedItem {
@@ -1670,6 +1708,7 @@ impl Core {
             reshared: self.db.own_reshare_of(&me, &id)?,
             opened: self.db.opened_until(&id)?.is_some(),
             regions: Vec::new(),
+            places,
         }))
     }
 
