@@ -1070,6 +1070,20 @@ impl Core {
     ) -> Result<u64> {
         let hold = hold.into();
         let class = hold.class;
+        // A file that only communities' posts name here comes by the
+        // community's own way, never from here: that would ask the nodes of
+        // people the owner follows, and show them what the owner opens (Doc
+        // 46, R10).
+        if class != BlobClass::Replica
+            && !self.store.has(blob).await?
+            && let Some((community, active)) = self.db.only_community_names(blob)?
+        {
+            ensure!(
+                active,
+                "that community is paused here, so its files aren't fetched"
+            );
+            return self.open_community_file(&community, blob).await;
+        }
         // A found post that its owner hasn't followed or shared is fetched
         // only through viewing endpoints, never from here (ADR 0024). Hosting
         // it is sharing it, which is public, so that goes on as usual.

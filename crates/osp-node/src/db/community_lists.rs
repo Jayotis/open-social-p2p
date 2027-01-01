@@ -1,0 +1,993 @@
+//! What the owner's app is shown of communities' posts and threads (Doc 46,
+//! R1 to R3): read from what this node holds, a page at a time. Nothing
+//! here asks anyone anything, and nothing here changes what the node keeps,
+//! but for when its owner last looked at a thread.
+//!
+//! **A thread's head** is its post as one author placed it. Where it stands
+//! is read from that author's chain (`community_threads`); the post itself
+//! is the one kept beside a placement that shows it.
+//!
+//! **A reaction** is a reply that's a single emoji and that nothing answers
+//! (ADR 0049, 6.2). It's drawn on what it answers, counted apart from the
+//! replies, and moves no post in any order.
+//!
+//! **What isn't shown.** A reply its author took back, one by somebody the
+//! owner blocked, and one on the project's hide list (ADR 0042) keep their
+//! place only while something stands under them; with nothing there, they're
+//! left out. A blocked person's record stays on this node and is served as
+//! before: the block is the owner's alone (Doc 25).
+//!
+//! **Counting stops** at [`COUNTED`]. A thread somebody filled with a
+//! hundred thousand replies costs a page no more than that.
+
+use anyhow::{Context, Result};
+use osp_proto::{
+    ObjectId, PublicKey, SignedObject,
+    community::{CommunityId, ThreadId},
+    rpc::{MAX_REACTIONS, NotShown, PostOrder, PostPlace, Reaction, Reactions, ReplyOrder},
+};
+use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
+
+use super::{Db, blocks, hide};
+
+/// The migration for stage 6.6's lists.
+///
+/// `community_looked`: how far the owner had seen a thread when they last
+/// looked: the number the newest record here had then
+/// (`community_records.seq`). By number and not by date, as a reply can
+/// come long after it was signed.
+///
+/// The two indexes of replies get their date, so that a page is read in its
+/// order instead of sorted from the whole thread.
+pub(super) const LISTS_STEP: &str = "
+    CREATE TABLE community_looked (
+        community TEXT NOT NULL,
+        thread    TEXT NOT NULL,
+        seq       INTEGER NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, thread)
+    ) WITHOUT ROWID;
+    DROP INDEX community_replies_by_thread;
+    CREATE INDEX community_replies_by_thread
+        ON community_replies (community, thread, published_ms);
+    DROP INDEX community_replies_by_parent;
+    CREATE INDEX community_replies_by_parent ON community_replies (parent, published_ms)
+        WHERE parent IS NOT NULL;
+";
+
+/// Where counting replies stops: past it there are at least that many.
+pub(crate) const COUNTED: u32 = 1_000;
+
+/// Something stands under the reply `r`: a reply that isn't taken back, or
+/// one that is and has something under it in turn.
+const ANSWERED: &str = "EXISTS (SELECT 1 FROM community_replies k
+     WHERE k.parent = r.id
+       AND (k.text IS NOT NULL
+            OR EXISTS (SELECT 1 FROM community_replies g WHERE g.parent = k.id)))";
+
+/// The owner blocked `r`'s author, or `r` itself.
+const BLOCKED: &str = "EXISTS (SELECT 1 FROM blocks b
+     WHERE (b.kind = 'account' AND b.target = r.author)
+        OR (b.kind = 'post' AND b.target = r.id))";
+
+/// The project's hide list holds `r`, which the list doesn't spare: the
+/// owner's own, and those of people they excepted (`hide::hides_reply`).
+const LISTED: &str = "((SELECT EXISTS (SELECT 1 FROM hide_list))
+     AND NOT r.own
+     AND EXISTS (SELECT 1 FROM hide_list h WHERE h.kind = 'post' AND h.h = hide_entry(r.id))
+     AND NOT EXISTS (SELECT 1 FROM hide_exceptions e WHERE e.actor = r.author))";
+
+/// `r` may be read here: not taken back, blocked or listed.
+fn legible() -> String {
+    format!("(r.text IS NOT NULL AND NOT {BLOCKED} AND NOT {LISTED})")
+}
+
+/// `r` is drawn as a reaction.
+fn reaction() -> String {
+    format!(
+        "({} AND single_emoji(r.text) AND NOT {ANSWERED})",
+        legible()
+    )
+}
+
+/// `r` is shown as a reply, with its words.
+fn open_reply() -> String {
+    format!(
+        "({} AND NOT (single_emoji(r.text) AND NOT {ANSWERED}))",
+        legible()
+    )
+}
+
+/// `r` has a place in the thread: with its words, or without them because
+/// of what's under it.
+fn stands() -> String {
+    format!("({} OR (NOT {} AND {ANSWERED}))", open_reply(), legible())
+}
+
+/// What the answers are to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Under<'a> {
+    Post(&'a CommunityId, &'a ThreadId),
+    Reply(&'a ObjectId),
+}
+
+impl Under<'_> {
+    /// As SQL over `r`, with its one or two parameters first.
+    fn sql(&self) -> &'static str {
+        match self {
+            Under::Post(..) => "r.community = ?1 AND r.thread = ?2 AND r.parent IS NULL",
+            Under::Reply(_) => "r.parent = ?1 AND ?2 IS NULL",
+        }
+    }
+
+    fn params(&self) -> (String, Option<String>) {
+        match self {
+            Under::Post(c, t) => (c.to_string(), Some(t.to_string())),
+            Under::Reply(id) => (id.to_string(), None),
+        }
+    }
+}
+
+/// A reply as the store has it, for showing.
+#[derive(Clone, Debug)]
+pub(crate) struct Shown {
+    pub id: ObjectId,
+    pub parent: Option<ObjectId>,
+    pub author: PublicKey,
+    pub published_ms: i64,
+    /// Absent if it isn't shown, and `not_shown` says why.
+    pub text: Option<String>,
+    pub not_shown: Option<NotShown>,
+    /// Its number among this node's records.
+    pub seq: i64,
+}
+
+/// A post as one author placed it in a community.
+#[derive(Clone, Debug)]
+pub(crate) struct Head {
+    pub community: CommunityId,
+    pub thread: ThreadId,
+    pub post: ObjectId,
+    pub author: PublicKey,
+    /// When they first placed it.
+    pub placed_ms: i64,
+    /// The newest reply's date that isn't a reaction, or `placed_ms`.
+    pub talk_ms: i64,
+}
+
+impl Head {
+    pub(crate) fn place(&self, order: PostOrder) -> PostPlace {
+        PostPlace {
+            ms: match order {
+                PostOrder::Talk => self.talk_ms,
+                PostOrder::Newest => self.placed_ms,
+            },
+            community: self.community,
+            post: self.post,
+        }
+    }
+}
+
+/// Gives `conn` the two functions the queries here use.
+pub(super) fn functions(conn: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("single_emoji", 1, flags, |of| {
+        Ok(of
+            .get_raw(0)
+            .as_str_or_null()?
+            .is_some_and(|text| text.len() <= 2 * 35 && osp_proto::emoji::single_emoji(text)))
+    })?;
+    conn.create_scalar_function("hide_entry", 1, flags, |of| {
+        let id: String = of.get(0)?;
+        Ok(id.parse().ok().map(|id| hide::post_hex(&id)))
+    })?;
+    Ok(())
+}
+
+type ShownRow = (
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<String>,
+    bool,
+    bool,
+    i64,
+);
+
+fn shown_columns() -> String {
+    format!(
+        "r.id, r.parent, r.author, r.published_ms, r.text, {BLOCKED}, {LISTED},
+         COALESCE((SELECT q.seq FROM community_records q WHERE q.id = r.id), 0)"
+    )
+}
+
+fn shown_row(r: &rusqlite::Row) -> rusqlite::Result<ShownRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+    ))
+}
+
+fn into_shown(row: ShownRow) -> Result<Shown> {
+    let (id, parent, author, published_ms, text, blocked, listed, seq) = row;
+    let not_shown = match (&text, blocked, listed) {
+        (_, true, _) => Some(NotShown::Blocked),
+        (_, _, true) => Some(NotShown::Listed),
+        (None, ..) => Some(NotShown::Deleted),
+        _ => None,
+    };
+    Ok(Shown {
+        id: id.parse()?,
+        parent: parent.map(|p| p.parse()).transpose()?,
+        author: author.parse()?,
+        published_ms,
+        text: text.filter(|_| not_shown.is_none()),
+        not_shown,
+        seq,
+    })
+}
+
+impl Db {
+    /// The posts of `community`, or of every community subscribed to, in
+    /// `order`, those after `after` first, at most `limit`: whatever state
+    /// they're in, which the caller reads.
+    pub(crate) fn thread_heads(
+        &self,
+        community: Option<&CommunityId>,
+        order: PostOrder,
+        after: Option<&PostPlace>,
+        limit: usize,
+    ) -> Result<Vec<Head>> {
+        let talk = format!(
+            "MAX(h.placed, COALESCE((
+                SELECT r.published_ms FROM community_replies r
+                WHERE r.community = h.c AND r.thread = h.t AND {}
+                ORDER BY r.published_ms DESC LIMIT 1), h.placed))",
+            open_reply()
+        );
+        let by = match order {
+            PostOrder::Talk => "talk",
+            PostOrder::Newest => "placed",
+        };
+        let sql = format!(
+            "WITH h AS (
+                 SELECT p.community AS c, p.thread AS t, p.post AS post, p.author AS author,
+                        MIN(p.published_ms) AS placed
+                 FROM community_placements p
+                 JOIN community_subscriptions s
+                   ON s.community = p.community AND s.state != 'checking'
+                 WHERE ?1 IS NULL OR p.community = ?1
+                 GROUP BY p.community, p.thread, p.author),
+             w AS (SELECT h.c, h.t, h.post, h.author, h.placed, {talk} AS talk FROM h)
+             SELECT c, t, post, author, placed, talk FROM w
+             WHERE ?2 IS NULL OR ({by}, post, c) < (?2, ?3, ?4)
+             ORDER BY {by} DESC, post DESC, c DESC LIMIT ?5"
+        );
+        let conn = self.conn();
+        let rows: Vec<(String, String, String, String, i64, i64)> = conn
+            .prepare_cached(&sql)?
+            .query_map(
+                params![
+                    community.map(|c| c.to_string()),
+                    after.map(|a| a.ms),
+                    after.map(|a| a.post.to_string()),
+                    after.map(|a| a.community.to_string()),
+                    i64::try_from(limit)?,
+                ],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(into_head).collect()
+    }
+
+    /// The post of `thread`, by each author who placed it, the one who did
+    /// first first.
+    pub(crate) fn heads_of(&self, community: &CommunityId, thread: &ThreadId) -> Result<Vec<Head>> {
+        let sql = format!(
+            "SELECT p.community, p.thread, p.post, p.author, MIN(p.published_ms) AS placed,
+                    MAX(MIN(p.published_ms), COALESCE((
+                        SELECT r.published_ms FROM community_replies r
+                        WHERE r.community = ?1 AND r.thread = ?2 AND {}
+                        ORDER BY r.published_ms DESC LIMIT 1), 0))
+             FROM community_placements p
+             WHERE p.community = ?1 AND p.thread = ?2
+             GROUP BY p.author ORDER BY placed, p.author",
+            open_reply()
+        );
+        let conn = self.conn();
+        let rows: Vec<(String, String, String, String, i64, i64)> = conn
+            .prepare_cached(&sql)?
+            .query_map(params![community.to_string(), thread.to_string()], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(into_head).collect()
+    }
+
+    /// The post kept beside a placement by `head`'s author that shows it,
+    /// and whether that placement is confirmed.
+    pub(crate) fn placed_post(&self, head: &Head) -> Result<Option<(SignedObject, bool)>> {
+        let row: Option<(String, bool)> = self
+            .conn()
+            .prepare_cached(
+                "SELECT c.post, p.confirmed FROM community_placements p
+                 JOIN community_content c ON c.record = p.id
+                 WHERE p.community = ?1 AND p.thread = ?2 AND p.author = ?3
+                   AND p.gone_ms IS NULL AND (p.confirmed OR p.shown)
+                 ORDER BY p.confirmed DESC, p.published_ms DESC, p.id LIMIT 1",
+            )?
+            .query_row(
+                params![
+                    head.community.to_string(),
+                    head.thread.to_string(),
+                    head.author.to_string()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(json, confirmed)| {
+            Ok((
+                serde_json::from_str(&json).context("corrupt post beside a placement")?,
+                confirmed,
+            ))
+        })
+        .transpose()
+    }
+
+    /// Why the owner isn't shown `post`, a placed one: they blocked it, its
+    /// author or a file of its, or the project's hide list holds it or one.
+    pub(crate) fn post_not_shown(&self, post: &SignedObject) -> Result<Option<NotShown>> {
+        let (id, payload) = (post.id(), post.stored_payload()?);
+        let conn = self.conn();
+        Ok(if blocks::blocks_object(&conn, &id, &payload)? {
+            Some(NotShown::Blocked)
+        } else if hide::hides_object(&conn, &id, &payload)? {
+            Some(NotShown::Listed)
+        } else {
+            None
+        })
+    }
+
+    /// Whether the owner blocked `actor`.
+    pub(crate) fn account_blocked(&self, actor: &PublicKey) -> Result<bool> {
+        blocks::blocks_account(&self.conn(), &actor.to_string())
+    }
+
+    /// How many replies of `thread` are shown, reactions apart, and how many
+    /// of them came since the owner last looked, their own aside; none if
+    /// they never looked. Each stops at [`COUNTED`].
+    pub(crate) fn thread_counts(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+    ) -> Result<(u32, Option<u32>)> {
+        let open = open_reply();
+        let conn = self.conn();
+        let (c, t) = (community.to_string(), thread.to_string());
+        let replies: u32 = conn
+            .prepare_cached(&format!(
+                "SELECT COUNT(*) FROM (
+                     SELECT 1 FROM community_replies r
+                     WHERE r.community = ?1 AND r.thread = ?2 AND {open} LIMIT {COUNTED})"
+            ))?
+            .query_row(params![c, t], |r| r.get(0))?;
+        let Some(seen) = looked(&conn, &c, &t)? else {
+            return Ok((replies, None));
+        };
+        let new: u32 = conn
+            .prepare_cached(&format!(
+                "SELECT COUNT(*) FROM (
+                     SELECT 1 FROM community_replies r
+                     JOIN community_records q ON q.id = r.id
+                     WHERE r.community = ?1 AND r.thread = ?2 AND q.seq > ?3 AND NOT r.own
+                       AND {open} LIMIT {COUNTED})"
+            ))?
+            .query_row(params![c, t, seen], |r| r.get(0))?;
+        Ok((replies, Some(new)))
+    }
+
+    /// The answers to `under` that have a place in the thread, in `order`,
+    /// those after `after` first, at most `limit`.
+    pub(crate) fn replies_under(
+        &self,
+        under: Under<'_>,
+        order: ReplyOrder,
+        after: Option<(i64, &ObjectId)>,
+        limit: usize,
+    ) -> Result<Vec<Shown>> {
+        let (past, way) = match order {
+            ReplyOrder::Oldest => (">", "ASC"),
+            ReplyOrder::Newest => ("<", "DESC"),
+        };
+        let sql = format!(
+            "SELECT {} FROM community_replies r
+             WHERE {} AND (?3 IS NULL OR (r.published_ms, r.id) {past} (?3, ?4)) AND {}
+             ORDER BY r.published_ms {way}, r.id {way} LIMIT ?5",
+            shown_columns(),
+            under.sql(),
+            stands(),
+        );
+        let (a, b) = under.params();
+        let conn = self.conn();
+        let rows: Vec<ShownRow> = conn
+            .prepare_cached(&sql)?
+            .query_map(
+                params![
+                    a,
+                    b,
+                    after.map(|(ms, _)| ms),
+                    after.map(|(_, id)| id.to_string()),
+                    i64::try_from(limit)?
+                ],
+                shown_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(into_shown).collect()
+    }
+
+    /// How many answers `under` has that have a place in the thread. Stops
+    /// at [`COUNTED`].
+    pub(crate) fn count_answers(&self, under: Under<'_>) -> Result<u32> {
+        let (a, b) = under.params();
+        Ok(self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT COUNT(*) FROM (
+                     SELECT 1 FROM community_replies r WHERE {} AND {} LIMIT {COUNTED})",
+                under.sql(),
+                stands()
+            ))?
+            .query_row(params![a, b], |r| r.get(0))?)
+    }
+
+    /// The reactions to `under`, the kind that came first first. Somebody
+    /// who sent the same one twice counts once.
+    pub(crate) fn reactions(&self, under: Under<'_>) -> Result<Reactions> {
+        let (a, b) = under.params();
+        let conn = self.conn();
+        let rows: Vec<(String, u32, Option<String>)> = conn
+            .prepare_cached(&format!(
+                "SELECT emoji, COUNT(DISTINCT author), MIN(CASE WHEN own THEN id END)
+                 FROM (SELECT TRIM(r.text, ' ' || char(10)) AS emoji, r.author AS author,
+                              r.own AS own, r.id AS id, r.published_ms AS at_ms
+                       FROM community_replies r WHERE {} AND {}
+                       ORDER BY r.published_ms LIMIT {COUNTED})
+                 GROUP BY emoji ORDER BY MIN(at_ms), emoji",
+                under.sql(),
+                reaction()
+            ))?
+            .query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let others = rows.iter().skip(MAX_REACTIONS).map(|(_, n, _)| n).sum();
+        Ok(Reactions {
+            kinds: rows
+                .into_iter()
+                .take(MAX_REACTIONS)
+                .map(|(emoji, count, own)| {
+                    Ok(Reaction {
+                        emoji,
+                        count,
+                        own: own.map(|id| id.parse()).transpose()?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            others,
+        })
+    }
+
+    /// The reply `id` of `thread` as it's shown, if this node holds it.
+    pub(crate) fn shown_reply(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+        id: &ObjectId,
+    ) -> Result<Option<Shown>> {
+        let row = self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT {} FROM community_replies r
+                 WHERE r.id = ?1 AND r.community = ?2 AND r.thread = ?3",
+                shown_columns()
+            ))?
+            .query_row(
+                params![id.to_string(), community.to_string(), thread.to_string()],
+                shown_row,
+            )
+            .optional()?;
+        row.map(into_shown).transpose()
+    }
+
+    /// How far the owner had seen `thread` when they last looked.
+    pub(crate) fn thread_looked(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+    ) -> Result<Option<i64>> {
+        looked(&self.conn(), &community.to_string(), &thread.to_string())
+    }
+
+    /// The number of the newest record here: what a page is as new as.
+    pub(crate) fn newest_record_seq(&self) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM community_records",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The owner looked at `thread` of `community` at `now`, as it was with
+    /// the records up to `upto`. Never back: two devices can look in any
+    /// order. Nothing is kept of a thread this node holds no post of.
+    pub(crate) fn note_looked(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+        upto: i64,
+        now: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO community_looked (community, thread, seq, at_ms)
+             SELECT ?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM community_records)), ?4
+             WHERE EXISTS (SELECT 1 FROM community_placements p
+                           WHERE p.community = ?1 AND p.thread = ?2)
+             ON CONFLICT (community, thread)
+             DO UPDATE SET seq = MAX(seq, excluded.seq), at_ms = MAX(at_ms, excluded.at_ms)",
+            params![community.to_string(), thread.to_string(), upto, now],
+        )?;
+        Ok(())
+    }
+
+    /// When `community` was founded, by its founding record here.
+    pub(crate) fn community_founded_ms(&self, community: &CommunityId) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT published_ms FROM community_founding WHERE community = ?1",
+                params![community.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The community whose files `blob` is among here, if nothing else here
+    /// names it: no post kept for its own sake, which is fetched as posts
+    /// are. An active subscription before a paused one, and whether it is.
+    pub(crate) fn only_community_names(
+        &self,
+        blob: &osp_proto::BlobHash,
+    ) -> Result<Option<(CommunityId, bool)>> {
+        let row: Option<(String, bool)> = self
+            .conn()
+            .prepare_cached(
+                "SELECT s.community, s.state = 'active' FROM community_subscriptions s
+                 WHERE s.state != 'checking'
+                   AND EXISTS (SELECT 1 FROM community_media m
+                               WHERE m.community = s.community AND m.blob = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM declared_sizes d WHERE d.blob = ?1)
+                 ORDER BY s.state = 'active' DESC, s.community LIMIT 1",
+            )?
+            .query_row(params![blob.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        row.map(|(c, active)| Ok((c.parse()?, active))).transpose()
+    }
+}
+
+fn into_head(row: (String, String, String, String, i64, i64)) -> Result<Head> {
+    let (community, thread, post, author, placed_ms, talk_ms) = row;
+    Ok(Head {
+        community: community.parse()?,
+        thread: thread.parse()?,
+        post: post.parse()?,
+        author: author.parse()?,
+        placed_ms,
+        talk_ms,
+    })
+}
+
+fn looked(conn: &Connection, community: &str, thread: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT seq FROM community_looked WHERE community = ?1 AND thread = ?2")?
+        .query_row(params![community, thread], |r| r.get(0))
+        .optional()?)
+}
+
+/// What the owner saw of `community`'s threads goes with its records: they
+/// get new numbers if they come again.
+pub(super) fn forget(conn: &Connection, community: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM community_looked WHERE community = ?1",
+        params![community],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::{community::thread_id, rpc::BlockTarget, standing::IssuerBasis};
+
+    use super::*;
+    use crate::db::{
+        community_placements::tests::{HOUR, at, place, post, take, take_placed, writer},
+        community_replies::tests::{
+            Said, Talk, declare, hear_with, listening, say, take_back, talk,
+        },
+    };
+
+    const MINUTE: i64 = 60 * 1000;
+
+    fn founding() -> Option<IssuerBasis> {
+        Some(IssuerBasis::Founding)
+    }
+
+    /// Talk in "Tomatoes", by founding members, each with a declaration.
+    struct Room {
+        t: Talk,
+        _dir: tempfile::TempDir,
+        db: Db,
+        now: i64,
+    }
+
+    impl Room {
+        fn new() -> Self {
+            let t = talk();
+            let (_dir, db) = listening(&t);
+            Room {
+                t,
+                _dir,
+                db,
+                now: at(1) + 2 * HOUR,
+            }
+        }
+
+        /// `by` says `text` a minute after whatever was said last.
+        fn said(&mut self, by: &iroh::SecretKey, under: Option<&Said>, text: &str) -> Said {
+            self.now += MINUTE;
+            let declared = declare(by, &self.t, at(0) + HOUR);
+            let basis = if by.public() == self.t.w.jimmy.public() {
+                None
+            } else {
+                founding()
+            };
+            let said = say(by, &self.t, under, &declared, basis, text, self.now);
+            hear_with(&self.db, &said, &declared, self.now).unwrap();
+            assert!(
+                self.db.held_reply(&said.0.id()).unwrap().is_some(),
+                "{text:?} wasn't taken"
+            );
+            said
+        }
+
+        fn top(&self) -> Under<'_> {
+            Under::Post(&self.t.w.c, &self.t.thread)
+        }
+
+        fn words(&self, under: Under<'_>) -> Vec<String> {
+            words(
+                &self
+                    .db
+                    .replies_under(under, ReplyOrder::Oldest, None, 100)
+                    .unwrap(),
+            )
+        }
+    }
+
+    fn words(rows: &[Shown]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match (&r.text, r.not_shown) {
+                (Some(text), None) => text.clone(),
+                (None, Some(why)) => format!("{why:?}"),
+                other => panic!("neither shown nor not: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Doc 46, R3: a single emoji nothing answers is a reaction on what it
+    /// answers. Two emoji, or one somebody answered, is a reply.
+    #[test]
+    fn a_single_emoji_is_a_reaction_until_somebody_answers_it() {
+        let mut room = Room::new();
+        let (alice, bob, kim, jimmy) = (
+            room.t.w.alice.clone(),
+            room.t.w.bob.clone(),
+            room.t.w.kim.clone(),
+            room.t.w.jimmy.clone(),
+        );
+        let first = room.said(&alice, None, "When do you sow?");
+        room.said(&bob, Some(&first), "👍");
+        room.said(&jimmy, Some(&first), " 👍\n");
+        room.said(&kim, Some(&first), "🍅");
+        room.said(&kim, Some(&first), "🍅🍅");
+        let answered = room.said(&jimmy, Some(&first), "👀");
+        let under = Under::Reply(&first.0.id());
+
+        let got = room.db.reactions(under).unwrap();
+        let kinds: Vec<(&str, u32)> = got
+            .kinds
+            .iter()
+            .map(|k| (k.emoji.as_str(), k.count))
+            .collect();
+        assert_eq!(kinds, [("👍", 2), ("🍅", 1), ("👀", 1)]);
+        assert_eq!(room.words(under), ["🍅🍅"]);
+
+        room.said(&alice, Some(&answered), "Looking for what?");
+        let kinds: Vec<String> = room
+            .db
+            .reactions(under)
+            .unwrap()
+            .kinds
+            .into_iter()
+            .map(|k| k.emoji)
+            .collect();
+        assert_eq!(kinds, ["👍", "🍅"]);
+        assert_eq!(room.words(under), ["🍅🍅", "👀"]);
+        // Reactions aren't among the replies counted: Alice's two, the two
+        // tomatoes and the eyes.
+        let (replies, new) = room.db.thread_counts(&room.t.w.c, &room.t.thread).unwrap();
+        assert_eq!((replies, new), (4, None));
+    }
+
+    /// Somebody who sends the same reaction twice counts once, and the
+    /// owner's own is named so they can take it back.
+    #[test]
+    fn the_same_reaction_twice_by_one_person_counts_once() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        let first = room.said(&alice, None, "Basil too");
+        let one = room.said(&bob, Some(&first), "👍");
+        room.said(&bob, Some(&first), "👍");
+        let under = Under::Reply(&first.0.id());
+        let got = room.db.reactions(under).unwrap();
+        assert_eq!((got.kinds[0].count, got.kinds[0].own), (1, None));
+        room.db
+            .conn()
+            .execute(
+                "UPDATE community_replies SET own = 1 WHERE id = ?1",
+                params![one.0.id().to_string()],
+            )
+            .unwrap();
+        let got = room.db.reactions(under).unwrap();
+        assert_eq!(got.kinds[0].own, Some(one.0.id()));
+    }
+
+    /// A reply taken back keeps its place while something stands under it,
+    /// without its words, and is left out when nothing does.
+    #[test]
+    fn a_reply_taken_back_keeps_its_place_only_for_what_is_under_it() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        let first = room.said(&alice, None, "Sow in March");
+        let under = room.said(&bob, Some(&first), "April here");
+        let alone = room.said(&alice, None, "Never mind");
+        for said in [&first, &alone] {
+            room.now += MINUTE;
+            let back = take_back(&alice, &room.t, said, room.now);
+            take(&room.db, &back, room.now).unwrap();
+        }
+        assert_eq!(room.words(room.top()), ["Deleted"]);
+        assert_eq!(room.words(Under::Reply(&first.0.id())), ["April here"]);
+
+        // The last answer goes too: nothing is left to keep a place for.
+        room.now += MINUTE;
+        let back = take_back(&bob, &room.t, &under, room.now);
+        take(&room.db, &back, room.now).unwrap();
+        assert!(room.words(room.top()).is_empty());
+        assert_eq!(
+            room.db.thread_counts(&room.t.w.c, &room.t.thread).unwrap(),
+            (0, None)
+        );
+    }
+
+    /// Doc 46, R3: a person the owner blocked isn't read, in replies or in
+    /// reactions, and what others answered them stays. Their record is
+    /// still on the node and still served.
+    #[test]
+    fn a_blocked_persons_replies_arent_shown_and_are_still_held() {
+        let mut room = Room::new();
+        let (alice, bob, kim) = (
+            room.t.w.alice.clone(),
+            room.t.w.bob.clone(),
+            room.t.w.kim.clone(),
+        );
+        let first = room.said(&bob, None, "Peat is fine");
+        room.said(&alice, Some(&first), "It isn't");
+        room.said(&bob, None, "Nobody answers this");
+        let liked = room.said(&alice, None, "Compost");
+        room.said(&bob, Some(&liked), "👎");
+        room.db
+            .block(
+                &BlockTarget::Account {
+                    actor: bob.public(),
+                },
+                &kim.public(),
+            )
+            .unwrap();
+
+        assert_eq!(room.words(room.top()), ["Blocked", "Compost"]);
+        assert_eq!(room.words(Under::Reply(&first.0.id())), ["It isn't"]);
+        assert!(
+            room.db
+                .reactions(Under::Reply(&liked.0.id()))
+                .unwrap()
+                .kinds
+                .is_empty()
+        );
+        let (replies, _) = room.db.thread_counts(&room.t.w.c, &room.t.thread).unwrap();
+        assert_eq!(replies, 2);
+        let text = room.db.community_text_beside(&first.0.id()).unwrap();
+        assert_eq!(text.unwrap().text, "Peat is fine");
+    }
+
+    /// Pages in either order meet end to end: nothing twice, nothing left
+    /// out, also among replies with the same date.
+    #[test]
+    fn pages_of_answers_meet_end_to_end_in_both_orders() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        for n in 0..7 {
+            let by = if n % 2 == 0 { &alice } else { &bob };
+            room.said(by, None, &format!("reply {n}"));
+            if n % 3 == 0 {
+                // The next one gets this one's date.
+                room.now -= MINUTE;
+            }
+        }
+        let whole = room.words(room.top());
+        assert_eq!(whole.len(), 7);
+        for (order, want) in [
+            (ReplyOrder::Oldest, whole.clone()),
+            (ReplyOrder::Newest, whole.iter().rev().cloned().collect()),
+        ] {
+            let mut got = Vec::new();
+            let mut after: Option<(i64, ObjectId)> = None;
+            loop {
+                let page = room
+                    .db
+                    .replies_under(
+                        room.top(),
+                        order,
+                        after.as_ref().map(|(ms, id)| (*ms, id)),
+                        2,
+                    )
+                    .unwrap();
+                let Some(last) = page.last() else { break };
+                after = Some((last.published_ms, last.id));
+                got.extend(words(&page));
+            }
+            assert_eq!(got, want, "{order:?}");
+        }
+    }
+
+    /// What came since the owner looked is new by when it came and not by
+    /// its date, and the owner's own never is.
+    #[test]
+    fn what_came_since_the_owner_looked_is_new_whatever_its_date() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        let (c, thread) = (room.t.w.c, room.t.thread);
+        room.said(&alice, None, "One");
+        let seen = room.db.newest_record_seq().unwrap();
+        room.db.note_looked(&c, &thread, seen, room.now).unwrap();
+        assert_eq!(room.db.thread_counts(&c, &thread).unwrap(), (1, Some(0)));
+        // Signed before "One", and it came after.
+        room.now -= 30 * MINUTE;
+        let late = room.said(&bob, None, "Two");
+        assert_eq!(room.db.thread_counts(&c, &thread).unwrap(), (2, Some(1)));
+        let row = room
+            .db
+            .shown_reply(&c, &thread, &late.0.id())
+            .unwrap()
+            .unwrap();
+        assert!(row.seq > seen);
+        // Another device looked at an older page afterwards.
+        let now_seen = room.db.newest_record_seq().unwrap();
+        room.db
+            .note_looked(&c, &thread, now_seen, room.now)
+            .unwrap();
+        room.db.note_looked(&c, &thread, seen, room.now).unwrap();
+        assert_eq!(room.db.thread_counts(&c, &thread).unwrap(), (2, Some(0)));
+        // A number from nowhere can't make what comes next old.
+        room.db
+            .note_looked(&c, &thread, i64::MAX, room.now)
+            .unwrap();
+        room.now += HOUR;
+        room.said(&bob, None, "Three");
+        assert_eq!(room.db.thread_counts(&c, &thread).unwrap(), (3, Some(1)));
+    }
+
+    /// R1: the post with the newest reply first, and reactions move
+    /// nothing; or the newest post first. Pages meet end to end.
+    #[test]
+    fn posts_are_listed_by_talk_or_by_date_and_reactions_move_nothing() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        let mut posts = vec![room.t.post.id()];
+        for n in 1..4 {
+            let day = at(1) + n * 10 * MINUTE;
+            let one = post(&bob, &format!("Post {n}"), day);
+            let placed = place(&bob, room.t.w.c, &one, writer(), None, day);
+            take_placed(&room.db, &placed, &one, day).unwrap();
+            posts.push(one.id());
+        }
+        let list = |room: &Room, order| {
+            let mut got = Vec::new();
+            let mut after = None;
+            loop {
+                let page = room
+                    .db
+                    .thread_heads(Some(&room.t.w.c), order, after.as_ref(), 3)
+                    .unwrap();
+                let Some(last) = page.last() else { break };
+                after = Some(last.place(order));
+                got.extend(page.iter().map(|h| h.post));
+            }
+            got
+        };
+        let newest: Vec<ObjectId> = posts.iter().rev().copied().collect();
+        assert_eq!(list(&room, PostOrder::Talk), newest, "nobody said anything");
+        assert_eq!(list(&room, PostOrder::Newest), newest);
+
+        room.said(&alice, None, "👍");
+        assert_eq!(list(&room, PostOrder::Talk), newest, "a reaction moved it");
+        room.said(&alice, None, "Lovely");
+        let mut talk = vec![posts[0]];
+        talk.extend(newest.iter().filter(|p| **p != posts[0]));
+        assert_eq!(list(&room, PostOrder::Talk), talk);
+        assert_eq!(list(&room, PostOrder::Newest), newest);
+    }
+
+    /// The head says where it stands through its author's chain, and the
+    /// post beside it is there only while it's shown.
+    #[test]
+    fn a_heads_post_is_there_while_it_is_shown() {
+        let room = Room::new();
+        let head = room
+            .db
+            .heads_of(&room.t.w.c, &room.t.thread)
+            .unwrap()
+            .remove(0);
+        let (post, confirmed) = room.db.placed_post(&head).unwrap().unwrap();
+        assert_eq!((post.id(), confirmed), (room.t.post.id(), false));
+        assert_eq!(room.db.post_not_shown(&post).unwrap(), None);
+        room.db
+            .block(
+                &BlockTarget::Account {
+                    actor: room.t.w.bob.public(),
+                },
+                &room.t.w.kim.public(),
+            )
+            .unwrap();
+        assert_eq!(
+            room.db.post_not_shown(&post).unwrap(),
+            Some(NotShown::Blocked)
+        );
+        assert!(
+            room.db
+                .heads_of(&room.t.w.c, &thread_id(&room.t.w.c, &ObjectId::of(b"none")))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

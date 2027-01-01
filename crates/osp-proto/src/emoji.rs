@@ -194,6 +194,48 @@ pub fn emoji_only(text: &str) -> bool {
     seen
 }
 
+/// How many characters at the start of `rest` are one emoji as it's typed,
+/// if they begin with one: a sequence allowed only whole, a flag of two
+/// letters, or a pictograph with its skin tone and whatever is joined to it.
+fn first_emoji(rest: &[char]) -> Option<usize> {
+    if let Some(n) = whole_sequence(rest) {
+        return Some(n);
+    }
+    if let [a, b, ..] = rest
+        && within(*a, FLAG_LETTERS)
+        && within(*b, FLAG_LETTERS)
+    {
+        return Some(2);
+    }
+    let base = |c: &char| pictograph(*c) || within(*c, SKIN_TONES);
+    let mut at = 0;
+    loop {
+        if !rest.get(at).is_some_and(base) {
+            return None;
+        }
+        at += 1;
+        while rest
+            .get(at)
+            .is_some_and(|c| *c == AS_EMOJI || within(*c, SKIN_TONES))
+        {
+            at += 1;
+        }
+        if rest.get(at) != Some(&JOINER) {
+            return Some(at);
+        }
+        at += 1;
+    }
+}
+
+/// Whether `text` is one emoji and nothing else, spacing around it aside. A
+/// reply that is, and that nothing answers, is drawn as a reaction on what
+/// it answers (ADR 0049, 6.2). It changes only how a reply is shown, never
+/// whether it's taken.
+pub fn single_emoji(text: &str) -> bool {
+    let chars: Vec<char> = text.trim_matches([' ', '\n']).chars().collect();
+    first_emoji(&chars) == Some(chars.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +269,39 @@ mod tests {
         let longest = all.iter().map(String::len).max().unwrap();
         assert_eq!(longest, 35);
         assert!(3 * longest <= MAX_EMOJI_BYTES);
+    }
+
+    /// Each of them is one emoji, with spacing around it too, and two of
+    /// them aren't. So a reply that's one is drawn as a reaction whatever
+    /// emoji it is (ADR 0049, 6.2).
+    #[test]
+    fn every_emoji_in_unicodes_test_list_is_one_and_two_of_them_arent() {
+        for e in unicode_test() {
+            assert!(single_emoji(&e), "{e:?} isn't one");
+            assert!(single_emoji(&format!(" {e}\n")), "{e:?} with spacing");
+            assert!(!single_emoji(&format!("{e}👍")), "{e:?} and another");
+            assert!(!single_emoji(&format!("{e} {e}")), "{e:?} twice");
+        }
+    }
+
+    /// Nothing else is: words, loose joiners, half a flag, and an emoji
+    /// that's joined to nothing.
+    #[test]
+    fn what_isnt_one_emoji() {
+        for text in [
+            "",
+            " ",
+            "ok",
+            "👍 ok",
+            "1",
+            "\u{1F1E9}",
+            "\u{1F1E9}\u{1F1EA}\u{1F1E9}",
+            "\u{200D}👍",
+            "👍\u{200D}",
+            "👨\u{200D}ok",
+        ] {
+            assert!(!single_emoji(text), "{text:?}");
+        }
     }
 
     /// The table is in order and its ranges don't touch, which the search

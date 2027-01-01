@@ -531,7 +531,7 @@ pub(super) fn forget(tx: &Transaction, community: &str) -> Result<()> {
         "DELETE FROM community_threads_read WHERE community = ?1",
         params![community],
     )?;
-    Ok(())
+    super::community_lists::forget(tx, community)
 }
 
 /// The threads of `community` that hold replies counted as opened, the

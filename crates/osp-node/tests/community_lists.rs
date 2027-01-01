@@ -1,0 +1,426 @@
+//! What the app reads of communities, on the simulated network (Doc 46, R1
+//! to R3, R10).
+//!
+//! Alice's node is a founder of Gardeners, Kim is a founding member, and
+//! Jimmy only subscribed. Alice places a post with a photo. Kim answers it,
+//! Jimmy reacts, and each reads the same thread on their own node: the
+//! post, the reply with its author, the reaction counted apart.
+//!
+//! And the one that guards who is asked what. Kim follows Dan, who has
+//! nothing to do with Gardeners. She opens a file of Alice's in Gardeners
+//! that her node lacks. It comes by the community's own way, and Dan's node
+//! hears nothing of it. Then she opens a photo Dan posted, which her node
+//! does ask his for: that shows the test would have seen it.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use iroh::EndpointId;
+use osp_node::{
+    Config, Node, SimSettings,
+    community::Received,
+    simnet::{Link, SimNet},
+};
+use osp_proto::{
+    BlobHash, CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, PublicKey, SecretKey,
+    SignedObject,
+    community::FixtureFounding,
+    rpc::{
+        ClientRequest, ClientResponse, CommunityPost, CommunityThreadPage, PostOrder, ReplyOrder,
+    },
+};
+
+/// Longest a test waits for something that's sure to come.
+const SURE: Duration = Duration::from_secs(60);
+
+fn home(root: &Path, name: &str) -> PathBuf {
+    root.join(name.to_lowercase())
+}
+
+async fn restart(root: &Path, net: &SimNet, name: &str) -> Node {
+    let sim = SimSettings {
+        network: Some(net.link(Link::default())),
+        // So that a file let go of is soon off the disk.
+        store_gc_every: Duration::from_millis(500),
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home(root, name), sim).await.unwrap()
+}
+
+async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    Node::init(&home(root, name), &config).unwrap();
+    restart(root, net, name).await
+}
+
+async fn media(node: &Node) -> EndpointId {
+    node.media_addr().await.unwrap().id
+}
+
+/// Gardeners, founded now by a key of its own, written on `node`, which
+/// subscribes to it.
+async fn found(node: &Node, founders: Vec<PublicKey>, members: Vec<PublicKey>) -> CommunityId {
+    let key = SecretKey::generate();
+    let published = osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64);
+    let founded = SignedObject::sign(
+        &key,
+        &Payload::Community(CommunityRecord {
+            actor: key.public(),
+            published,
+            community: None,
+            body: CommunityBody::FixtureFounding(FixtureFounding {
+                name: "Gardeners".into(),
+                members,
+                rules: "Be kind.\nNo peat.".into(),
+                founders,
+                writers: Vec::new(),
+                restricted: Vec::new(),
+            }),
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        node.receive_community(&founded, None).unwrap(),
+        Received::Stored { .. }
+    ));
+    let id = CommunityId::of_founding(founded.id());
+    node.subscribe_community(&id, None).await.unwrap();
+    id
+}
+
+async fn call(node: &Node, req: ClientRequest) -> ClientResponse {
+    match node.handle(req).await {
+        ClientResponse::Error { message } => panic!("{message}"),
+        resp => resp,
+    }
+}
+
+async fn pull(nodes: &[&Node]) {
+    for node in nodes {
+        node.pull_communities().await.unwrap();
+    }
+}
+
+/// Posts a photo made by ffmpeg, captioned `text`.
+async fn post_photo(node: &Node, dir: &Path, text: &str) -> ObjectId {
+    let photo = dir.join("photo.png");
+    let status = tokio::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+        .args(["-i", "testsrc=size=320x240", "-frames:v", "1"])
+        .arg(&photo)
+        .status()
+        .await
+        .expect("ffmpeg must be installed");
+    assert!(status.success());
+    let req = ClientRequest::Post {
+        content: text.into(),
+        attachments: vec![photo],
+        uploads: vec![],
+        upload: None,
+    };
+    match call(node, req).await {
+        ClientResponse::Posted { id } => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn posts(node: &Node, community: Option<CommunityId>) -> Vec<CommunityPost> {
+    let req = ClientRequest::CommunityPosts {
+        community,
+        order: PostOrder::Talk,
+        after: None,
+        limit: 30,
+    };
+    match call(node, req).await {
+        ClientResponse::CommunityPosts { posts, next: None } => posts,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn thread(
+    node: &Node,
+    community: CommunityId,
+    post: ObjectId,
+    under: Option<ObjectId>,
+) -> CommunityThreadPage {
+    let req = ClientRequest::CommunityThreadPage {
+        community,
+        post,
+        under,
+        order: ReplyOrder::Oldest,
+        after: None,
+    };
+    match call(node, req).await {
+        ClientResponse::CommunityThreadPage(page) => *page,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn reply(
+    node: &Node,
+    community: CommunityId,
+    post: ObjectId,
+    parent: Option<ObjectId>,
+    text: &str,
+) -> ObjectId {
+    let req = ClientRequest::CommunityReply {
+        community,
+        post,
+        parent,
+        text: text.into(),
+    };
+    match call(node, req).await {
+        ClientResponse::Replied { reply } => reply,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_and_its_thread_are_read_page_by_page_on_each_node() {
+    osp_node::community::set_network_wait(Duration::from_millis(500));
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(661);
+    let alice = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let jimmy = start(dir.path(), &net, "Jimmy").await;
+    let (a, k) = (alice.identity(), kim.identity());
+    let community = found(&alice, vec![a], vec![a, k]).await;
+    let alices = media(&alice).await;
+    for node in [&kim, &jimmy] {
+        node.subscribe_community(&community, Some(alices))
+            .await
+            .unwrap();
+        let contact = ClientRequest::CommunityContact {
+            community,
+            endpoint: media(node).await,
+        };
+        call(&alice, contact).await;
+    }
+    assert!(posts(&kim, None).await.is_empty());
+
+    // Alice's post with a photo, placed once another node has read her
+    // list, and pulled.
+    let tomatoes = post_photo(&alice, dir.path(), "Tomatoes").await;
+    call(
+        &alice,
+        ClientRequest::CommunityPlace {
+            community,
+            post: tomatoes,
+        },
+    )
+    .await;
+    pull(&[&kim, &jimmy, &alice, &kim, &jimmy, &alice, &kim, &jimmy]).await;
+
+    for node in [&alice, &kim, &jimmy] {
+        let listed = posts(node, None).await;
+        let [one] = &listed[..] else {
+            panic!("{listed:?}");
+        };
+        assert_eq!((one.post, one.author), (tomatoes, a));
+        assert_eq!(one.community_name.as_deref(), Some("Gardeners"));
+        assert_eq!((one.replies, one.new_replies), (0, None));
+        assert_eq!(one.talk_ms, one.placed_ms);
+        let item = one.item.as_ref().expect("the post is shown");
+        assert_eq!(item.content, "Tomatoes");
+        assert_eq!(item.actor_name.as_deref(), Some("Alice"));
+        assert!(item.attachments[0].local, "its photo is here");
+    }
+
+    // Kim answers, Jimmy reacts to the post and to her reply, and hers is
+    // answered by Alice.
+    let kims = reply(&kim, community, tomatoes, None, "Mine too").await;
+    pull(&[&alice, &jimmy]).await;
+    reply(&jimmy, community, tomatoes, None, "🍅").await;
+    reply(&jimmy, community, tomatoes, Some(kims), "👍").await;
+    pull(&[&alice]).await;
+    let alicess = reply(&alice, community, tomatoes, Some(kims), "Which sort?").await;
+    pull(&[&kim, &jimmy, &alice, &kim, &jimmy]).await;
+
+    for node in [&alice, &kim, &jimmy] {
+        let page = thread(node, community, tomatoes, None).await;
+        let rows: Vec<_> = page
+            .replies
+            .iter()
+            .map(|r| (r.reply, r.text.as_deref(), r.depth, r.answers))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (kims, Some("Mine too"), 0, 1),
+                (alicess, Some("Which sort?"), 1, 0)
+            ]
+        );
+        assert_eq!(page.reactions.kinds[0].emoji, "🍅");
+        assert_eq!(page.replies[0].reactions.kinds[0].emoji, "👍");
+        let hers = node.identity() == jimmy.identity();
+        assert_eq!(page.reactions.kinds[0].own.is_some(), hers);
+        assert_eq!(page.replies[1].author_name.as_deref(), Some("Alice"));
+        assert_eq!(page.replies[0].own, node.identity() == k);
+        assert!(page.above.is_empty() && page.next.is_none());
+
+        // A page under Kim's reply says what it stands under.
+        let under = thread(node, community, tomatoes, Some(kims)).await;
+        assert_eq!(under.above.len(), 1);
+        assert_eq!(under.above[0].reply, kims);
+        assert_eq!(under.replies.len(), 1);
+        assert_eq!(posts(node, Some(community)).await[0].replies, 2);
+    }
+
+    // Nobody posted under Kim's name there, so Jimmy's node has no profile
+    // of hers: she's shown by her ID.
+    let page = thread(&jimmy, community, tomatoes, None).await;
+    assert_eq!(page.replies[0].author_name, None);
+
+    // Jimmy looks, and what comes afterwards is new to him.
+    call(
+        &jimmy,
+        ClientRequest::CommunityThreadLooked {
+            community,
+            post: tomatoes,
+            upto: page.upto,
+        },
+    )
+    .await;
+    assert_eq!(posts(&jimmy, None).await[0].new_replies, Some(0));
+    reply(&alice, community, tomatoes, None, "And basil").await;
+    pull(&[&jimmy]).await;
+    assert_eq!(posts(&jimmy, None).await[0].new_replies, Some(1));
+    let page = thread(&jimmy, community, tomatoes, None).await;
+    let new: Vec<_> = page.replies.iter().map(|r| r.is_new).collect();
+    assert_eq!(new, [false, false, true]);
+
+    // What the community says of itself.
+    let ClientResponse::CommunityAbout(about) =
+        call(&jimmy, ClientRequest::CommunityAbout { community }).await
+    else {
+        panic!("no answer about it");
+    };
+    assert_eq!(about.name.as_deref(), Some("Gardeners"));
+    assert_eq!(about.rules, "Be kind.\nNo peat.");
+    assert_eq!(about.founders.len(), 1);
+    assert_eq!(about.founders[0].name.as_deref(), Some("Alice"));
+
+    // Nothing is shown of a community a node doesn't subscribe to.
+    let other = CommunityId::from_bytes([9; 32]);
+    let refused = jimmy
+        .handle(ClientRequest::CommunityPosts {
+            community: Some(other),
+            order: PostOrder::Talk,
+            after: None,
+            limit: 30,
+        })
+        .await;
+    assert!(matches!(refused, ClientResponse::Error { .. }));
+    for node in [alice, kim, jimmy] {
+        node.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_communitys_file_asks_nobody_its_owner_follows() {
+    osp_node::community::set_network_wait(Duration::from_millis(500));
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(662);
+    let alice = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let dan = start(dir.path(), &net, "Dan").await;
+    let (a, k) = (alice.identity(), kim.identity());
+    let community = found(&alice, vec![a], vec![a, k]).await;
+    kim.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    alice
+        .post_community_note(&community, "hello", Vec::new())
+        .unwrap();
+    pull(&[&kim, &kim]).await;
+
+    // Kim follows Dan, who posted a photo, and what that left her node to
+    // send is sent.
+    let dans_photo = post_photo(&dan, dir.path(), "Dan's own").await;
+    let ClientResponse::Ticket { ticket } = call(&dan, ClientRequest::Invite).await else {
+        panic!("no ticket");
+    };
+    call(&kim, ClientRequest::Follow { ticket }).await;
+    call(&kim, ClientRequest::Sync).await;
+    tokio::time::timeout(SURE, kim.background_synced(2))
+        .await
+        .expect("the sync the follow woke never ran");
+    dan.shutdown().await.unwrap();
+    let dan = restart(dir.path(), &net, "Dan").await;
+    tokio::time::timeout(SURE, kim.connections_closed())
+        .await
+        .expect("a connection of Kim's stayed open");
+
+    // A post of Alice's comes to Kim's node, and its file doesn't.
+    let path = dir.path().join("seeds");
+    let bytes: Vec<u8> = (0..64u32 << 10).map(|n| (n * 31 % 251) as u8).collect();
+    std::fs::write(&path, bytes).unwrap();
+    let file = alice
+        .import_community_file(&community, &path)
+        .await
+        .unwrap();
+    let note = alice
+        .post_community_note(&community, "seeds", vec![file])
+        .unwrap();
+    let note = alice.community_record(&note).unwrap().unwrap();
+    assert!(matches!(
+        kim.receive_community(&note, None).unwrap(),
+        Received::Stored { .. }
+    ));
+    assert!(!kim.community_file(&file.blob).await.unwrap().0);
+
+    let ids = |node: &Node| -> HashSet<EndpointId> { node.endpoint_ids().into_iter().collect() };
+    let (kims, dans) = (ids(&kim), ids(&dan));
+    let asked_dan = || {
+        net.senders()
+            .into_iter()
+            .filter(|(from, to)| kims.contains(from) && dans.contains(to))
+            .count()
+    };
+    net.record_senders();
+    let got = kim.open_blob(&file.blob).await;
+    assert_eq!(asked_dan(), 0, "Dan's node was asked about it");
+    assert_eq!(got.unwrap(), 64 << 10);
+
+    // Paused, it isn't asked for anywhere, and not of Dan either.
+    let other = dir.path().join("bulbs");
+    std::fs::write(&other, vec![7u8; 48 << 10]).unwrap();
+    let bulbs = alice
+        .import_community_file(&community, &other)
+        .await
+        .unwrap();
+    let note = alice
+        .post_community_note(&community, "bulbs", vec![bulbs])
+        .unwrap();
+    let note = alice.community_record(&note).unwrap().unwrap();
+    kim.receive_community(&note, None).unwrap();
+    call(&kim, ClientRequest::CommunityPause { community }).await;
+    let why = kim.open_blob(&bulbs.blob).await.unwrap_err();
+    assert!(why.to_string().contains("paused"), "{why:#}");
+    assert_eq!(asked_dan(), 0, "Dan's node was asked about it");
+
+    // The control: Dan's own photo is asked of his node.
+    let ClientResponse::Item { item } = call(&kim, ClientRequest::Show { id: dans_photo }).await
+    else {
+        panic!("Dan's post isn't here");
+    };
+    let photo: BlobHash = item.attachments[0].attachment.blob;
+    kim.let_go_of_blob(&photo).await.unwrap();
+    let gone = async {
+        while kim.community_file(&photo).await.unwrap().0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(SURE, gone)
+        .await
+        .expect("the collector didn't take the photo off the disk");
+    kim.open_blob(&photo).await.unwrap();
+    assert!(asked_dan() > 0, "the test wouldn't have seen it");
+    for node in [alice, kim, dan] {
+        node.shutdown().await.unwrap();
+    }
+}

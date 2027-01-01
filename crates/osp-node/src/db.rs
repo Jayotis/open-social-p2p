@@ -43,6 +43,7 @@ pub(crate) mod community_level;
 #[cfg(test)]
 mod community_level_cost;
 pub(crate) mod community_line;
+pub(crate) mod community_lists;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
 pub(crate) mod community_reading;
@@ -2102,6 +2103,9 @@ const MIGRATIONS: &[&str] = &[
     // was ahead of this node's clock: what a start needs to know them by
     // (ADR 0049, amended 2026-12-31).
     community_horizon::TRACES_STEP,
+    // What the app lists of communities' posts and threads (Doc 46): how
+    // far the owner had seen a thread, and replies read in order of date.
+    community_lists::LISTS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2647,6 +2651,7 @@ impl Db {
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
         community_level::keep(&conn)?;
         community_horizon::keep(&conn)?;
+        community_lists::functions(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
@@ -5131,7 +5136,10 @@ impl Db {
             None => conn.query_row(
                 "SELECT COALESCE(
                      (SELECT MAX(size) FROM found_blobs WHERE blob = ?1),
-                     (SELECT MAX(size) FROM icons WHERE blob = ?1))",
+                     (SELECT MAX(size) FROM icons WHERE blob = ?1),
+                     (SELECT MAX(m.size) FROM community_subscriptions s
+                      JOIN community_media m ON m.community = s.community AND m.blob = ?1
+                      WHERE s.state != 'checking'))",
                 params![blob.to_string()],
                 |row| row.get(0),
             )?,

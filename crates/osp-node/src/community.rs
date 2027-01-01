@@ -1516,7 +1516,7 @@ impl Core {
     /// (amended 2026-12-13, second, part 2), and is checked against its
     /// hash; if the subscription is paused or ended meanwhile,
     /// the fetch is cancelled.
-    async fn fetch_community_files(
+    pub(crate) async fn fetch_community_files(
         &self,
         community: &CommunityId,
         budget: &mut crate::community_copies::Budget,
