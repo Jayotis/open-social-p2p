@@ -231,6 +231,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     if (mounted) setState(() => _lookedHere = true);
     try {
       final view = await _read(keep: true);
+      await _node.heard();
       if (!mounted || newest != _newest) return;
       setState(() {
         _view = view;
@@ -304,6 +305,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     final CommunityThreadView view;
     try {
       view = await _read(keep: true);
+      await _node.heard();
     } catch (_) {
       return;
     }
