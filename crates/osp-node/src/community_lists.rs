@@ -4,9 +4,9 @@
 //!
 //! **A page of a thread** is the answers to one thing, the post or a reply,
 //! each with the first few under it, [`LEVELS`] deep. It never holds more
-//! than [`MAX_THREAD_ROWS`] replies, however wide or deep the thread is:
-//! what's left out is counted beside the reply it's under, and the app asks
-//! for it there.
+//! than [`MAX_THREAD_ROWS`] replies, however wide or deep the thread is,
+//! those a page about a reply stands under counted in: what's left out is
+//! counted beside the reply it's under, and the app asks for it there.
 //!
 //! **A community's files** are opened by the community's own way ([`Core::
 //! open_community_file`]). The way an ordinary post's file is opened asks
@@ -46,6 +46,9 @@ const ANSWERS: usize = 20;
 const FIRST: usize = 3;
 /// How deep a page goes.
 const LEVELS: u32 = 4;
+/// Most replies above a page about a reply, that one among them. The page
+/// about the first of them has those above it.
+const ABOVE: usize = MAX_THREAD_ROWS / 2;
 /// How often opening a file tries for it before the app is told it didn't
 /// come. Other files opened earlier are fetched first, two at a time.
 const OPEN_TRIES: usize = 3;
@@ -242,7 +245,7 @@ impl Core {
         let mut above_more = false;
         let mut at = under;
         while let Some(id) = at {
-            if above.len() == MAX_THREAD_ROWS {
+            if above.len() == ABOVE {
                 above_more = true;
                 break;
             }
@@ -254,6 +257,7 @@ impl Core {
             above.push(row);
         }
         above.reverse();
+        let room = MAX_THREAD_ROWS - above.len();
 
         let top = match &under {
             Some(reply) => Under::Reply(reply),
@@ -269,7 +273,7 @@ impl Core {
         let mut last = None;
         let mut next = None;
         for (n, row) in direct.into_iter().enumerate() {
-            if n == ANSWERS || lines.len() >= MAX_THREAD_ROWS {
+            if n == ANSWERS || lines.len() >= room {
                 next = last;
                 break;
             }
@@ -277,7 +281,7 @@ impl Core {
                 ms: row.published_ms,
                 reply: row.id,
             });
-            self.with_answers(row, 0, order, &mut lines)?;
+            self.with_answers(row, 0, order, room, &mut lines)?;
         }
 
         let mut replies = Vec::with_capacity(lines.len());
@@ -318,12 +322,13 @@ impl Core {
     }
 
     /// Puts `row` on the page, `depth` down, and the first answers under it
-    /// after it, while there's room.
+    /// after it, while there's `room` for so many lines.
     fn with_answers(
         &self,
         row: Shown,
         depth: u32,
         order: ReplyOrder,
+        room: usize,
         lines: &mut Vec<Line>,
     ) -> Result<()> {
         let id = row.id;
@@ -342,14 +347,14 @@ impl Core {
             .db
             .replies_under(Under::Reply(&id), order, None, FIRST)?
         {
-            if lines.len() >= MAX_THREAD_ROWS {
+            if lines.len() >= room {
                 break;
             }
             // Past what's counted there are more, and not how many.
             if answers < COUNTED {
                 lines[at].left = lines[at].left.saturating_sub(1);
             }
-            self.with_answers(answer, depth + 1, order, lines)?;
+            self.with_answers(answer, depth + 1, order, room, lines)?;
         }
         Ok(())
     }
@@ -576,15 +581,151 @@ impl Core {
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
-    use std::time::Duration;
+    use std::{collections::BTreeSet, path::Path, time::Duration};
 
-    use osp_proto::rpc::{ClientRequest, ClientResponse};
+    use iroh::SecretKey;
+    use osp_proto::{
+        CommunityRecord,
+        community::Participation,
+        reply::{Reply, ReplyText, SALT_BYTES},
+        rpc::{ClientRequest, ClientResponse},
+        standing::IssuerBasis,
+    };
 
     use super::*;
     use crate::{
         Config, Node, SimSettings,
+        db::community::Received,
         simnet::{Link, SimNet},
     };
+
+    async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
+        let home = root.join(name);
+        let mut config = Config::local_test(name);
+        config.endpoints.enabled = true;
+        Node::init(&home, &config).unwrap();
+        let sim = SimSettings {
+            network: Some(net.link(Link::default())),
+            ..SimSettings::default()
+        };
+        Node::spawn_sim(&home, sim).await.unwrap()
+    }
+
+    /// No answer holds more than 100 replies, whatever the thread is like.
+    /// This one has a chain of 300, each under the one before, and 150 more
+    /// answers to the post with four under every third of them. Followed
+    /// from each place that says there's more, all of it is read. A page
+    /// about a reply far down has the 50 it stands under, and the page about
+    /// the first of those the ones above.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_answer_about_a_thread_holds_more_than_a_hundred_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = start(dir.path(), &SimNet::new(673), "alice").await;
+        let core = &alice.core;
+        let people: Vec<SecretKey> = (0..8).map(|_| SecretKey::generate()).collect();
+        let mut members: Vec<PublicKey> = people.iter().map(|p| p.public()).collect();
+        members.push(alice.identity());
+        let found = ClientRequest::CommunityFixtureFounded {
+            name: "Gardeners".into(),
+            members,
+            founders: vec![alice.identity()],
+        };
+        let ClientResponse::Community { id: c } = alice.handle(found).await else {
+            panic!("no community");
+        };
+        let post = ClientRequest::Post {
+            content: "Beans".into(),
+            attachments: Vec::new(),
+            uploads: Vec::new(),
+            upload: None,
+        };
+        let ClientResponse::Posted { id: post } = alice.handle(post).await else {
+            panic!("not posted");
+        };
+        core.db.set_list_served(&c, now_ms()).unwrap();
+        assert!(core.place(&c, post).unwrap().is_some());
+
+        let at = now_ms();
+        let signed = |by: &SecretKey, body: CommunityBody| {
+            let payload = Payload::Community(CommunityRecord {
+                actor: by.public(),
+                published: osp_proto::rfc3339_from_ms(at as u64),
+                community: Some(c),
+                body,
+            });
+            SignedObject::sign(by, &payload).unwrap()
+        };
+        let declared: Vec<ObjectId> = people
+            .iter()
+            .map(|p| {
+                let record = signed(p, CommunityBody::Participation(Participation {}));
+                alice.receive_community(&record, None).unwrap();
+                record.id()
+            })
+            .collect();
+        let mut said = Vec::new();
+        let mut says = |parent: Option<ObjectId>| {
+            let n = said.len();
+            let text = ReplyText::new([n as u8; SALT_BYTES], &format!("Bean {n}"));
+            let reply = Reply {
+                thread: thread_id(&c, &post),
+                parent,
+                declaration: declared[n % people.len()],
+                basis: Some(IssuerBasis::Founding),
+                text: text.hash().unwrap(),
+                profile: false,
+            };
+            let reply = signed(&people[n % people.len()], CommunityBody::Reply(reply));
+            let took = alice.receive_reply(&reply, &text).unwrap();
+            assert!(matches!(took, Received::Stored { .. }), "{took:?}");
+            said.push(reply.id());
+            reply.id()
+        };
+        let mut chain = Vec::new();
+        for _ in 0..300 {
+            chain.push(says(chain.last().copied()));
+        }
+        for n in 0..150 {
+            let answer = says(None);
+            for _ in 0..if n % 3 == 0 { 4 } else { 0 } {
+                says(Some(answer));
+            }
+        }
+
+        let page = async |under, after| {
+            let oldest = ReplyOrder::Oldest;
+            let page = core.community_thread_page(&c, &post, under, oldest, after);
+            let page = page.await.unwrap();
+            let rows = page.above.len() + page.replies.len();
+            assert!(rows <= MAX_THREAD_ROWS, "{rows} under {under:?}");
+            page
+        };
+        let mut seen = BTreeSet::new();
+        let mut more = vec![(None, None)];
+        while let Some((under, after)) = more.pop() {
+            let page = page(under, after).await;
+            if let Some(next) = page.next {
+                more.push((under, Some(next)));
+            }
+            for reply in page.replies {
+                if reply.answers_left > 0 {
+                    more.push((Some(reply.reply), None));
+                }
+                seen.insert(reply.reply);
+            }
+        }
+        assert_eq!(seen, said.iter().copied().collect::<BTreeSet<_>>());
+
+        let deep = page(Some(chain[249]), None).await;
+        let above: Vec<ObjectId> = deep.above.iter().map(|r| r.reply).collect();
+        assert_eq!(above, chain[200..250]);
+        assert!(deep.above_more);
+        let up = page(Some(above[0]), None).await;
+        assert_eq!(up.above.last().unwrap().reply, chain[200]);
+        let top = page(Some(chain[49]), None).await;
+        assert!(top.above.len() == 50 && !top.above_more);
+        alice.shutdown().await.unwrap();
+    }
 
     /// Alice's node posts two files in Gardeners. Kim's node holds the turn
     /// its rounds take, as through a round whose own files take long. The
@@ -596,18 +737,8 @@ mod tests {
         crate::community::set_network_wait(Duration::from_millis(500));
         let dir = tempfile::tempdir().unwrap();
         let net = SimNet::new(664);
-        let start = async |name: &str| {
-            let home = dir.path().join(name);
-            let mut config = Config::local_test(name);
-            config.endpoints.enabled = true;
-            Node::init(&home, &config).unwrap();
-            let sim = SimSettings {
-                network: Some(net.link(Link::default())),
-                ..SimSettings::default()
-            };
-            Node::spawn_sim(&home, sim).await.unwrap()
-        };
-        let (alice, kim) = (start("alice").await, start("kim").await);
+        let alice = start(dir.path(), &net, "alice").await;
+        let kim = start(dir.path(), &net, "kim").await;
         let found = ClientRequest::CommunityFixture {
             name: "Gardeners".into(),
             members: vec![alice.identity()],
