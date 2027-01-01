@@ -140,6 +140,14 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   String? _refused;
   Timer? _keeping;
 
+  /// What she sent last, until her node has said that it took it.
+  Tried? _tried;
+
+  /// The replies the thread had as what's on the screen was read, her own
+  /// since then with them. The node's count is ahead of it once somebody
+  /// else has written.
+  int _counted = 0;
+
   /// Reactions on their way, by what they're on: the post is ''.
   final _reacting = <String>{};
 
@@ -160,6 +168,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     if (draft != null) {
       _text.text = draft.text;
       if (draft.to != null) _to = (id: draft.to!, name: draft.name ?? '');
+      _tried = draft.tried;
     }
     _text.addListener(_keepSoon);
     _load();
@@ -185,7 +194,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     widget.community,
     widget.post,
     widget.under,
-    ReplyDraft(text: _text.text, to: _to?.id, name: _to?.name),
+    ReplyDraft(text: _text.text, to: _to?.id, name: _to?.name, tried: _tried),
   );
 
   Future<CommunityThreadView> _read({
@@ -211,6 +220,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
         _view = view;
         _rows = ThreadRows(top: widget.under, newest: newest)..take(view);
         widget.look.upto = view.upto;
+        _counted = view.post.replies;
         _stale = false;
         _error = null;
       });
@@ -261,7 +271,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     if (!mounted || !identical(rows, _rows)) return;
     setState(() {
       _stale =
-          view.post.replies != _view!.post.replies ||
+          view.post.replies != _counted ||
           view.replies.any((r) => !rows.holds(r.id));
       rows.update(view.replies);
       // The counts beside the post stay those of what's on the screen.
@@ -319,8 +329,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       final onPage = parent == null || parent == widget.under;
       rows.update([...now.replies, ...now.above]);
       for (final r in now.replies) {
-        if (r.id == added) {
+        if (r.id == added && !rows.holds(r.id)) {
           rows.put(r, under: onPage ? widget.under : parent);
+          _counted++;
         }
       }
       _view = _with(
@@ -454,7 +465,6 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     if (text.isEmpty || view == null || _sending) return;
     setState(() => _refused = null);
     final to = _to?.id;
-    final began = DateTime.now();
     String? id;
     try {
       // Before her first written reply here she says whether her profile
@@ -465,38 +475,63 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
         if (!mounted) return;
       }
       setState(() => _sending = true);
-      id = await _sent(to, text);
+      // The same words to the same one are the same reply: her node may
+      // have signed it before, and only its answer was lost.
+      if (_tried?.text != text || _tried?.to != to) {
+        _tried = (text: text, to: to, salt: _node.app.communityNewSalt());
+        _keep();
+      }
+      final salt = _tried!.salt;
+      try {
+        id = await _sent(to, text, salt);
+      } catch (_) {
+        // Over a new connection, in case that one broke.
+        id = await _sent(to, text, salt);
+      }
     } catch (e) {
-      id = await _wentAnyway(to, text, began);
-      if (id == null) _refused = "Couldn't send it: ${describeError(e)}";
+      _refused = "Couldn't send it: ${describeError(e)}";
     } finally {
       if (mounted) setState(() => _sending = false);
     }
-    if (!mounted) return;
+    if (!mounted) {
+      // She left before the answer came.
+      if (id != null) {
+        _node.notes?.sent(widget.community, widget.post, widget.under, text);
+      }
+      return;
+    }
     if (id == null) {
       // What her node said may be new to the screen: it's closed, say.
       await _refresh();
       return;
     }
+    // What she has gone on writing meanwhile stays, and to whom.
+    final done = _text.text.trim() == text;
     setState(() {
-      _text.clear();
-      _to = null;
+      _tried = null;
+      if (done) _text.clear();
+      if (done && _to?.id == to) _to = null;
     });
     _keep();
     // The keyboard would come back over what she's being shown.
-    _focus.unfocus();
+    if (done) _focus.unfocus();
+    if (to != null && !_rows.holds(to)) {
+      // What it answers is further on than she has read.
+      return _openThread(to);
+    }
     await _again(to, added: id);
     if (_rows.holds(id)) await _goTo(id);
   }
 
   /// Her node's answer to a reply: its ID, or null with the reason in
   /// [_refused].
-  Future<String?> _sent(String? to, String text) async {
+  Future<String?> _sent(String? to, String text, String salt) async {
     final sent = await _node.app.communityReply(
       id: widget.community,
       post: widget.post,
       parent: to ?? widget.under,
       text: text,
+      salt: salt,
     );
     if (sent.id == null) {
       _refused = refusedWords(
@@ -509,30 +544,6 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     return sent.id;
   }
 
-  /// A reply her node signed all the same, when only its answer was lost on
-  /// the way: sent once more, it would be there twice.
-  Future<String?> _wentAnyway(String? to, String text, DateTime began) async {
-    try {
-      final now = await _read(under: to, newest: true);
-      // A phone's clock and a node's differ a little.
-      final since = began
-          .subtract(const Duration(minutes: 1))
-          .millisecondsSinceEpoch;
-      for (final r in now.replies) {
-        if (r.own &&
-            r.depth == 0 &&
-            r.text == text &&
-            r.publishedMs >= since &&
-            !_rows.holds(r.id)) {
-          return r.id;
-        }
-      }
-    } catch (_) {
-      // Her node can't be asked, so nothing is known of it.
-    }
-    return null;
-  }
-
   /// Adds her [emoji] to the post, or to the reply [on], or takes hers back.
   Future<void> _react(String? on, String emoji, {String? own}) async {
     final key = on ?? '';
@@ -542,7 +553,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       if (own != null) {
         await _node.app.communityDeleteReply(id: widget.community, reply: own);
       } else {
-        final id = await _sent(on, emoji);
+        final id = await _sent(on, emoji, _node.app.communityNewSalt());
         if (id != null &&
             _view?.may.profile == CommunityShowsProfile.notAsked &&
             !(_node.notes?.wasTold(widget.community) ?? true)) {
@@ -588,8 +599,11 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     }
     if (!mounted) return;
     if (item.id == widget.under) return _load();
-    if (item.answers > 0) return _again(item.id);
-    // With nothing under it, it leaves no line behind.
+    setState(() => _counted--);
+    // What's under it, a reaction too, stays under a line in its place.
+    if (item.answers > 0 || item.reactions.isNotEmpty) {
+      return _again(item.id);
+    }
     setState(() => _rows.remove(item.id));
     await _again(item.parent);
   }
@@ -613,7 +627,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       _say("Couldn't ${close ? 'close' : 'reopen'} it: ${describeError(e)}");
       return;
     }
-    await _load();
+    if (mounted) await _load();
   }
 
   Future<bool> _sure({
@@ -709,46 +723,48 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
         read: _refresh,
         child: view == null
             ? _waiting()
-            : Column(
-                children: [
-                  if (_stale)
-                    Padding(
-                      padding: const EdgeInsets.all(Space.s),
-                      child: FilledButton(
-                        onPressed: _load,
-                        child: const Text('Show new replies'),
+            : LayoutBuilder(
+                builder: (context, room) => Column(
+                  children: [
+                    if (_stale)
+                      Padding(
+                        padding: const EdgeInsets.all(Space.s),
+                        child: FilledButton(
+                          onPressed: _load,
+                          child: const Text('Show new replies'),
+                        ),
+                      ),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          _thread(context, view),
+                          if (fresh > 0)
+                            PositionedDirectional(
+                              end: Space.m,
+                              bottom: Space.m,
+                              child: FloatingActionButton.extended(
+                                onPressed: _toNextNew,
+                                icon: const Icon(Icons.arrow_downward),
+                                label: Text('$fresh new'),
+                                tooltip: 'Go to the next new reply',
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        _thread(context, view),
-                        if (fresh > 0)
-                          PositionedDirectional(
-                            end: Space.m,
-                            bottom: Space.m,
-                            child: FloatingActionButton.extended(
-                              onPressed: _toNextNew,
-                              icon: const Icon(Icons.arrow_downward),
-                              label: Text('$fresh new'),
-                              tooltip: 'Go to the next new reply',
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  _bar(context, view),
-                ],
+                    _bar(context, view, room.maxHeight * 0.7),
+                  ],
+                ),
               ),
       ),
     );
   }
 
-  /// Where she writes, or why she can't.
-  Widget _bar(BuildContext context, CommunityThreadView view) {
+  /// Where she writes, or why she can't. With large letters, or the phone on
+  /// its side, it takes no more than most of the page, and scrolls: the
+  /// field is at its end.
+  Widget _bar(BuildContext context, CommunityThreadView view, double most) {
     final scheme = Theme.of(context).colorScheme;
-    final closed = noFieldWords(view.post, view.may);
-    final to = _to;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
@@ -756,82 +772,97 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       ),
       child: SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_tellSeenAs)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(Space.m, Space.s, 0, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: Space.s),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(seenAsWords(_me)),
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                              ),
-                              onPressed: _online ? _showFromNote : null,
-                              child: const Text('Show who you are here'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Put this away',
-                      onPressed: () => setState(() => _tellSeenAs = false),
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-            if (closed != null)
-              Padding(
-                padding: const EdgeInsets.all(Space.m),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(closed)),
-                    if (!view.may.active)
-                      TextButton(
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => SubscriptionScreen(
-                              communities: _node.communities,
-                              id: widget.community,
-                            ),
-                          ),
-                        ),
-                        child: const Text('Open it'),
-                      ),
-                  ],
-                ),
-              )
-            else
-              ReplyBar(
-                text: _text,
-                focus: _focus,
-                hint: _hint(view),
-                textOpen: view.may.text,
-                emojiOnly: (text) => _node.app.communityEmojiReply(text: text),
-                online: _online,
-                sending: _sending,
-                onSend: _send,
-                answering: to == null
-                    ? null
-                    : 'Answering ${[to.name, ?_rows.item(to.id)?.text].join(': ')}',
-                onNotAnswering: () => _answer(null),
-                refused: _refused,
-              ),
-          ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: most),
+          child: SingleChildScrollView(
+            reverse: true,
+            // The field goes once she has no words in it.
+            child: ListenableBuilder(
+              listenable: _text,
+              builder: (context, _) => _inBar(context, view),
+            ),
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _inBar(BuildContext context, CommunityThreadView view) {
+    final closed = noFieldWords(view.post, view.may);
+    final to = _to;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_tellSeenAs)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.m, Space.s, 0, 0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: Space.s),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(seenAsWords(_me)),
+                        TextButton(
+                          style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                          onPressed: _online ? _showFromNote : null,
+                          child: const Text('Show who you are here'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Put this away',
+                  onPressed: () => setState(() => _tellSeenAs = false),
+                  icon: const Icon(Icons.close, size: 18),
+                ),
+              ],
+            ),
+          ),
+        if (closed != null && _text.text.trim().isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(Space.m),
+            child: Row(
+              children: [
+                Expanded(child: Text(closed)),
+                if (!view.may.active)
+                  TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SubscriptionScreen(
+                          communities: _node.communities,
+                          id: widget.community,
+                        ),
+                      ),
+                    ),
+                    child: const Text('Open it'),
+                  ),
+              ],
+            ),
+          )
+        else
+          ReplyBar(
+            text: _text,
+            focus: _focus,
+            hint: _hint(view),
+            textOpen: view.may.text,
+            emojiOnly: (text) => _node.app.communityEmojiReply(text: text),
+            online: _online,
+            sending: _sending,
+            blocked: closed,
+            onSend: _send,
+            answering: to == null
+                ? null
+                : 'Answering ${[to.name, ?_rows.item(to.id)?.text].join(': ')}',
+            onNotAnswering: () => _answer(null),
+            refused: _refused == closed ? null : _refused,
+          ),
+      ],
     );
   }
 
@@ -904,14 +935,14 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     int others,
     VoidCallback onReply,
   ) {
-    final open = _open(view) && !_reacting.contains(on ?? '');
+    final idle = !_reacting.contains(on ?? '');
+    final open = _open(view) && idle;
     return ReactionRow(
       reactions: reactions,
       others: others,
-      // A closed thread has nothing to tap.
-      onReact: view.post.closedMs != null
-          ? null
-          : (emoji, own) => _react(on, emoji, own: own),
+      onReact: (emoji, own) => _react(on, emoji, own: own),
+      // Also in a closed thread, or with the day's replies used up.
+      mayTakeBack: _online && idle,
       onAdd: view.post.closedMs != null ? null : () => _addReaction(on),
       onReply: view.post.closedMs != null ? null : onReply,
       enabled: open,
@@ -1441,7 +1472,8 @@ class ReactionRow extends StatelessWidget {
     required this.reactions,
     required this.others,
     required this.enabled,
-    this.onReact,
+    required this.mayTakeBack,
+    required this.onReact,
     this.onAdd,
     this.onReply,
   });
@@ -1455,14 +1487,16 @@ class ReactionRow extends StatelessWidget {
   /// the bottom says why.
   final bool enabled;
 
+  /// She can take hers back now.
+  final bool mayTakeBack;
+
   /// Adds hers of a kind, or takes back [own], hers that's among them.
-  final void Function(String emoji, String? own)? onReact;
+  final void Function(String emoji, String? own) onReact;
   final VoidCallback? onAdd;
   final VoidCallback? onReply;
 
   @override
   Widget build(BuildContext context) {
-    final react = enabled ? onReact : null;
     return Wrap(
       spacing: Space.xs,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -1470,7 +1504,9 @@ class ReactionRow extends StatelessWidget {
         for (final r in reactions)
           _Chip(
             reaction: r,
-            onTap: react == null ? null : () => react(r.emoji, r.own),
+            onTap: (r.own == null ? enabled && onAdd != null : mayTakeBack)
+                ? () => onReact(r.emoji, r.own)
+                : null,
           ),
         if (others > 0) Text('and $others more'),
         if (onAdd != null)

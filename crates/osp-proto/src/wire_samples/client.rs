@@ -532,6 +532,7 @@ fn requests() -> Vec<Sample> {
                 parent: Some(id(50)),
                 text: "Mine too".into(),
                 named: true,
+                salt: Some("00112233445566778899aabbccddeeff".into()),
             },
         ),
         sent(

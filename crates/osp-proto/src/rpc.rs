@@ -277,7 +277,8 @@ pub enum ClientRequest {
     /// (ADR 0049, 6.2): the post itself, or the reply `parent`. Anyone
     /// subscribed may, in emoji. Text opens once a member's node has
     /// vouched for the owner's, and the node names that by itself.
-    /// Answered with `Replied`.
+    /// Answered with `Replied`. A reaction the owner has there already isn't
+    /// signed twice: the answer names that one.
     CommunityReply {
         community: crate::community::CommunityId,
         post: ObjectId,
@@ -288,6 +289,12 @@ pub enum ClientRequest {
         /// app has its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         named: bool,
+        /// The reply's salt, which the phone picked at random: `SALT_BYTES`
+        /// of them in hexadecimal. The same request again, when its answer
+        /// was lost on the way, is the same reply, and the answer names the
+        /// one that was signed. Without it the node picks one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        salt: Option<String>,
     },
     /// Whether the owner's profile may go to this community's nodes for
     /// what they reply or react there (ADR 0047, amended 2027-01-01): asked
@@ -2666,6 +2673,9 @@ pub enum ShowsProfile {
     No,
     /// They have a post there, which takes it along.
     Posted,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why a reply wasn't signed.

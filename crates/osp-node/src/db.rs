@@ -9865,6 +9865,7 @@ pub(crate) mod tests {
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     DROP TABLE community_said_no;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

@@ -140,14 +140,14 @@ async fn only_a_request_for_referrals_makes_a_lead() {
         assert_eq!(ask(&viewer, iriss, &pull).await.len(), 6);
     }
     assert_eq!(lists(), (Vec::new(), Vec::new()));
-    // Two rows more, in all: when the list of posts was last read, and when
-    // the list of replies was.
+    // One row more, in all: the time the list of posts was last read.
     let mut after = iris.community_table_rows().unwrap();
-    for note in ["community_list_served", "community_talk_read"] {
-        let read = after.iter_mut().find(|(table, _)| table == note).unwrap();
-        assert_eq!(read.1, 1, "{note}");
-        read.1 = 0;
-    }
+    let read = after
+        .iter_mut()
+        .find(|(table, _)| table == "community_list_served")
+        .unwrap();
+    assert_eq!(read.1, 1);
+    read.1 = 0;
     assert_eq!(after, before);
     assert_eq!(iris.community_diag().anchors.askers, 0);
 

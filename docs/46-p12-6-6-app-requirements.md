@@ -350,8 +350,10 @@ The reply field and its question, reactions, deleting, closing and reopening. On
 - **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
 - **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
 - **A profile's picture shows where her node has it already.** It isn't fetched through a community.
-- **What she was writing is kept on the phone for each reply she was answering,** the 50 she left last. Her node isn't told.
-- **A reply whose answer got lost on the way isn't sent twice:** the thread is read again first, and if it's there the field is emptied.
+- **What she was writing is kept on the phone,** one draft for each page she wrote on, the 50 she left last. Her node isn't told.
+- **A reply whose answer got lost on the way isn't signed twice.** The phone picks its salt, and sends the same one until her node has answered, also after the app was stopped. A reaction she has somewhere already isn't signed a second time either.
+- **Her words stay in the field while they can't be sent:** when the thread closes, the day is used up or the community is paused as she writes. The reason stands above them.
+- **She can always take a reaction back,** in a closed thread too, as she can a reply.
 - **The founder's *Close* and *Reopen*** are offered to founders alone.
 
 **Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.

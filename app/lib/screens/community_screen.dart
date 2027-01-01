@@ -9,6 +9,7 @@ import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
+import '../widgets/while_seen.dart';
 import 'subscriptions_screen.dart';
 
 /// A community's page (Doc 46, R2): its posts, what it says of itself, and
@@ -116,21 +117,26 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ),
         ),
       ),
-      body: TabBarView(
-        children: [
-          CommunityPostList(
-            node: widget.node,
-            community: widget.id,
-            empty: const EmptyState(
-              icon: Icons.forum_outlined,
-              message:
-                  'No posts of this community on your node yet. They show '
-                  'here as they come.',
+      // What she answered in a thread meanwhile shows on About.
+      body: WhileSeen(
+        read: _load,
+        every: const Duration(minutes: 1),
+        child: TabBarView(
+          children: [
+            CommunityPostList(
+              node: widget.node,
+              community: widget.id,
+              empty: const EmptyState(
+                icon: Icons.forum_outlined,
+                message:
+                    'No posts of this community on your node yet. They show '
+                    'here as they come.',
+              ),
             ),
-          ),
-          _page(_aboutLines),
-          _page(_ruleLines),
-        ],
+            _page(_aboutLines),
+            _page(_ruleLines),
+          ],
+        ),
       ),
     ),
   );

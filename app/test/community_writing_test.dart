@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -51,7 +52,20 @@ class ThreadNode extends FakeApp {
   /// asked, or with its answer lost on the way.
   CommunityNoReply? refuses;
   bool unreachable = false;
-  bool answerLost = false;
+
+  /// The next this many answers get lost on the way.
+  int answersLost = 0;
+
+  /// Until when an answer is on its way.
+  Completer<void>? answering;
+
+  /// The replies signed, by what asks for each, and every salt that came.
+  final signed = <(String?, String, String), String>{};
+  final salts = <String>[];
+  int _salts = 0;
+
+  @override
+  String communityNewSalt() => 'salt${_salts++}';
 
   final written = <(String?, String)>[];
   final answers = <bool>[];
@@ -172,25 +186,39 @@ class ThreadNode extends FakeApp {
     required String post,
     String? parent,
     required String text,
+    required String salt,
   }) async {
     if (unreachable) throw Exception('no contact');
-    if (refuses != null) {
-      return CommunityReplySent(
-        whyNot: refuses,
-        againMs: refuses == CommunityNoReply.dayFull ? can.dayEndsMs : null,
+    salts.add(salt);
+    // As the node does: the same words with the same salt are the reply it
+    // signed then.
+    var it = signed[(parent, text, salt)];
+    if (it == null) {
+      if (refuses != null) {
+        return CommunityReplySent(
+          whyNot: refuses,
+          againMs: refuses == CommunityNoReply.dayFull ? can.dayEndsMs : null,
+        );
+      }
+      written.add((parent, text));
+      it = 'mine${_at++}';
+      signed[(parent, text, salt)] = it;
+      talk.add(
+        Said(
+          it,
+          text,
+          under: parent,
+          own: true,
+          ms: DateTime.now().millisecondsSinceEpoch,
+        )..waiting = true,
       );
     }
-    written.add((parent, text));
-    final it = Said(
-      'mine${_at++}',
-      text,
-      under: parent,
-      own: true,
-      ms: DateTime.now().millisecondsSinceEpoch,
-    )..waiting = true;
-    talk.add(it);
-    if (answerLost) throw Exception('the connection was lost');
-    return CommunityReplySent(id: it.id);
+    await answering?.future;
+    if (answersLost > 0) {
+      answersLost--;
+      throw Exception('the connection was lost');
+    }
+    return CommunityReplySent(id: it);
   }
 
   @override
@@ -424,13 +452,157 @@ void main() {
     testWidgets('whose answer was lost on the way is not sent twice', (
       tester,
     ) async {
-      app.answerLost = true;
+      app.answersLost = 1;
       await thread(tester);
       await write(tester, 'Mine too');
       expect(app.written, [(null, 'Mine too')]);
       expect(typed(tester), '', reason: 'nothing is left to send again');
       expect(find.text('Mine too'), findsOneWidget);
       expect(find.textContaining("Couldn't send it"), findsNothing);
+    });
+
+    testWidgets('whose answer never came is the same one when she sends it '
+        'again, also after the app was stopped', (tester) async {
+      app.answersLost = 2;
+      await thread(tester);
+      await write(tester, 'Mine too');
+      expect(find.textContaining("Couldn't send it"), findsOneWidget);
+      expect(typed(tester), 'Mine too');
+      node.dispose();
+      node = open();
+      await thread(tester);
+      expect(typed(tester), 'Mine too');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(app.written, [(null, 'Mine too')], reason: 'signed once');
+      expect(app.salts.toSet(), {'salt0'});
+      expect(typed(tester), '');
+
+      // The same words once more, now that it's there, are another reply.
+      await write(tester, 'Mine too');
+      expect(app.written.length, 2);
+      expect(app.salts.last, 'salt1');
+    });
+
+    testWidgets('with other words after one that failed is another one', (
+      tester,
+    ) async {
+      app.answersLost = 2;
+      await thread(tester);
+      await write(tester, 'Mine too');
+      await write(tester, 'Mine too, all of them');
+      expect(app.written.last, (null, 'Mine too, all of them'));
+      expect(app.salts.toSet(), {'salt0', 'salt1'});
+    });
+
+    testWidgets('is gone from the field though she left before the answer', (
+      tester,
+    ) async {
+      app.answering = Completer();
+      await thread(tester);
+      await tester.enterText(field, 'Mine too');
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+      app.answering!.complete();
+      app.answering = null;
+      await tester.pumpAndSettle();
+      await thread(tester);
+      expect(typed(tester), '');
+      expect(find.text('Mine too'), findsOneWidget);
+    });
+
+    testWidgets('on its way leaves what she goes on writing, and to whom', (
+      tester,
+    ) async {
+      app.talk.add(Said('a', 'Mine are still green'));
+      app.answering = Completer();
+      await thread(tester);
+      await tester.enterText(field, 'Mine too');
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pump();
+      await tester.tap(find.text('Reply').at(1));
+      await tester.enterText(field, 'Is it the nights?');
+      app.answering!.complete();
+      app.answering = null;
+      await tester.pumpAndSettle();
+      expect(typed(tester), 'Is it the nights?');
+      expect(find.text('Answering Bob: Mine are still green'), findsOneWidget);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(app.written, [(null, 'Mine too'), ('a', 'Is it the nights?')]);
+      expect(typed(tester), '');
+    });
+
+    testWidgets('to one further on than she has read opens there', (
+      tester,
+    ) async {
+      for (var i = 0; i < 25; i++) {
+        app.talk.add(Said('r$i', 'Reply number $i'));
+      }
+      node.notes!.keep(
+        'gardeners',
+        'tomatoes',
+        null,
+        const ReplyDraft(text: 'Yes', to: 'r22', name: 'Bob'),
+      );
+      await thread(tester);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(app.written, [('r22', 'Yes')]);
+      // A page about that one, with hers under it.
+      expect(find.text('See the whole thread'), findsOneWidget);
+      inOrder(tester, ['Reply number 22', 'Yes']);
+    });
+
+    testWidgets('keeps its words in the field when the thread closes or the '
+        'day is used up meanwhile', (tester) async {
+      for (final (now, words) in [
+        (() => app.closedMs = start, closedWords(start)),
+        (() => app.can = may(left: 0), dayFullWords(100, app.can.dayEndsMs)),
+      ]) {
+        app
+          ..closedMs = null
+          ..can = may();
+        await thread(tester);
+        await tester.enterText(field, 'Half a thou');
+        await tester.pump();
+        now();
+        await tester.pump(const Duration(seconds: 16));
+        await tester.pumpAndSettle();
+        expect(typed(tester), 'Half a thou');
+        expect(find.text(words), findsOneWidget);
+        expect(canSend(tester), false);
+        expectPlainWords(tester);
+        // Once she takes them out there's nothing to keep the field for.
+        await tester.enterText(field, '');
+        await tester.pumpAndSettle();
+        expect(field, findsNothing);
+        expect(find.text(words), findsOneWidget);
+      }
+    });
+
+    testWidgets('can be written with large letters and the keyboard up', (
+      tester,
+    ) async {
+      app.can = may(text: false, left: 9, aDay: 10);
+      phoneSized(tester);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await thread(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 1100);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), null);
+      final keyboard = (2700 - 1100) / 3;
+      for (final it in [field, send]) {
+        final at = tester.getRect(it);
+        expect(at.bottom, lessThanOrEqualTo(keyboard));
+        expect(at.top, greaterThan(0));
+      }
+      await write(tester, '🍅');
+      expect(app.written, [(null, '🍅')]);
     });
 
     testWidgets('she wrote before is not taken for the one that failed', (
@@ -602,6 +774,28 @@ void main() {
     });
   });
 
+  testWidgets('what she answered in a thread shows on the community\'s page '
+      'she comes back to', (tester) async {
+    app.posts = (_, _, _) => CommunityPostsPage(posts: [posted('tomatoes')]);
+    phoneSized(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CommunityScreen(node: node, id: 'gardeners', name: 'Gardeners'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tomatoes are in'));
+    await tester.pumpAndSettle();
+    await write(tester, 'Mine too');
+    await tester.tap(find.text('Show my profile'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('About'));
+    await tester.pumpAndSettle();
+    expect(find.text('Shown with what you write'), findsOneWidget);
+  });
+
   group('a reaction', () {
     setUp(() => app.can = may());
 
@@ -622,6 +816,48 @@ void main() {
       expect(find.text('👍 1'), findsOneWidget);
       expect(app.talk.last.text, null, reason: 'hers was taken back');
       expect(find.text(seenAsWords(kim)), findsNothing);
+    });
+
+    testWidgets('of hers can be taken back in a closed thread and with the '
+        "day's replies used up", (tester) async {
+      for (final closed in [true, false]) {
+        app
+          ..talk.clear()
+          ..closedMs = closed ? start : null
+          ..can = may(left: closed ? 97 : 0);
+        app.talk.addAll([
+          Said('a', '👍', own: true),
+          Said('b', '🎉', author: 'Jo'),
+        ]);
+        await thread(tester);
+        // Hers, and not one that would be new.
+        await tester.tap(find.text('🎉 1'));
+        await tester.pumpAndSettle();
+        expect(app.written, isEmpty);
+        await tester.tap(find.text('👍 1'));
+        await tester.pumpAndSettle();
+        expect(find.text('👍 1'), findsNothing);
+        expect(app.talk.first.text, null);
+      }
+    });
+
+    testWidgets("doesn't put away the button for new replies", (tester) async {
+      for (var i = 0; i < 25; i++) {
+        app.talk.add(Said('r$i', 'Reply number $i'));
+      }
+      await thread(tester);
+      // Jo's comes further on than she has read.
+      app.talk.add(Said('jo', 'The last word', author: 'Jo'));
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('Show new replies'), findsOneWidget);
+      await tester.tap(find.byTooltip('React').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('👍'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('Show new replies'), findsOneWidget);
     });
 
     testWidgets('can be any emoji from the keyboard, and one only', (
@@ -673,6 +909,20 @@ void main() {
       expect(find.text('Two'), findsNothing);
       expect(find.text('Deleted by its author'), findsNothing);
       expect(find.text('Show new replies'), findsNothing);
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('Show new replies'), findsNothing);
+    });
+
+    testWidgets('leaves a line where somebody reacted to it', (tester) async {
+      app.talk.addAll([
+        Said('a', 'One', own: true),
+        Said('b', '👍', under: 'a', author: 'Jo'),
+      ]);
+      await thread(tester);
+      await delete(tester);
+      expect(find.text('One'), findsNothing);
+      expect(find.text('Deleted by its author'), findsOneWidget);
       await tester.pump(const Duration(seconds: 16));
       await tester.pumpAndSettle();
       expect(find.text('Show new replies'), findsNothing);
