@@ -569,7 +569,7 @@ Judged again by the rule their nodes had, the six worlds and the two runs of [wh
 | A placement | its signer, or the sponsor it names, is a recognized member at its date. A node counts one by somebody who isn't a member once a post, and the register can't say which came to it first | |
 | A nomination, leaving or coming back as a member, a withdrawal of a placement or a sponsorship, a Writer's acceptance or resignation, a closure, a reopening, a note | its signer is a recognized member at its date | |
 | A community's founding record | the harness founded that community | |
-| A file | the harness had it written | |
+| A file, or the preview its author's node made of it | the harness had the post written that names it, and the post's author is who it counts as (the previews since 2026-12-31, [below](#previews-listed-for-credited-work-2026-12-31)) | |
 | Anything Mallory's nodes held | | always |
 
 Whatever is in neither column is **unestablished**: a reply that names a voucher the register never saw and hasn't two issuers without it, a delete of something the register doesn't know, a voucher whose walk doesn't end in founding standing, a record of a kind that isn't in this table, a record the register never saw at all. The register takes every record a node stores, [as it stores it](#the-register-takes-each-record-as-its-stored). In a run made before 2026-12-30 it took what was on a node at a day's end, so what it never saw there is a record that came and went within a day.
@@ -645,7 +645,19 @@ A formal run's register will have them.
 
 **A run judged twice gives the same report.** Comparing the two judgings showed that the judge named a different eight examples of one mark each time, among replies that began to wait in the same minute. It takes them in order now. No count and no verdict came from that order.
 
-**What stays unestablished:** a file the harness didn't have written. A post's thumbnail is one, since its author's node makes it, and a day that rested on a thumbnail alone would be unverified. None of the 446 does.
+**What stays unestablished:** a file the harness didn't have written. A post's thumbnail is one, since its author's node makes it, and a day that rested on a thumbnail alone would be unverified. None of the 446 does. *(Listed since 2026-12-31, [below](#previews-listed-for-credited-work-2026-12-31).)*
+
+##### Previews, listed for credited work (2026-12-31)
+
+**What was missing.** When somebody posts a picture, their node makes a smaller preview of it, and the signed post names both. Other nodes fetch the preview and pass it on as they do the picture, and that's work like any other file's. The harness wrote down the pictures alone. In the formal round on build def4240, Jimmy's node credited Kim's with a day for a preview that it had from there, and for nothing else. Bob's signed post names that preview. The judge couldn't know it, so that day, one of 2,433, was unverified, and the mark was inconclusive. Half of that world's 96 files were missing from the list, and in the two rounds before it the same half.
+
+**Since then the harness writes the previews down as well,** beside the pictures of the same post (`previews` in `harness.jsonl`), as the signed post names them. Whose a preview is goes by that post's author, as a picture's does. So a day that rests on one is verified for whoever passed it on, and wrongly credited for its own author.
+
+**For credited work and nothing else.** How a post's file gets to the nodes is judged on the pictures, as it was. The small world shows both: every file that any of its nodes fetched is in the list, and with the previews taken out of it each other mark and figure stays the same.
+
+**A run from before keeps what was said of it.** Its files don't have the previews, and a day that rests on one alone is unverified there.
+
+**Shown on the stopped world itself.** Its files were read beside the original, with each post's preview taken from the signed post in its author's home. All 2,433 credited days are verified then, and the mark is met. No other mark and no other figure changes. Read as it was left, the world gives what was reported. Its verdict stands either way.
 
 ##### World C with less room
 

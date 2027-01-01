@@ -416,10 +416,16 @@ pub enum Did {
         post: String,
         text_bytes: usize,
         file_bytes: usize,
-        /// Its files, by hash, thumbnails aside: what the community's
-        /// nodes fetch once it's placed.
+        /// Its files, by hash, previews aside: what the community's nodes
+        /// fetch once it's placed, and whose delivery is judged.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blobs: Vec<String>,
+        /// The previews its author's node made of them, by hash. The signed
+        /// post names them as it does the files, and nodes fetch them and
+        /// pass them on as they do those: a day of work may rest on one.
+        /// A run from before they were listed has none here.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previews: Vec<String>,
         at_ms: i64,
     },
     Sponsored {
