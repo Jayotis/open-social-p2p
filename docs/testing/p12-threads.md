@@ -3,7 +3,7 @@
 **Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). The correction is reviewed and merged. **The round began again from the first world the same day, on build a09eaca, and stopped there too:** [the nodes were right, and the harness's judge had counted wrong](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31). The judge is corrected. **The round began once more the same day, on build def4240, and stopped on that world a third time:** [what had given way for room came back where people's words have many lengths](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31).
 
 - **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Stopped:** the formal round, on its first world, for the third time. Its two corrections are brought forward for the maintainer's review: [#665](https://github.com/Jayotis/open-social-p2p/pull/665) for the nodes and [#664](https://github.com/Jayotis/open-social-p2p/pull/664) for the harness. Once they're merged that world is [rehearsed on three other seeds](#rehearsals-before-the-round-begins-again), and then the round begins again from it.
+- **Stopped:** the formal round, on its first world, for the third time. Of its two corrections [#664](https://github.com/Jayotis/open-social-p2p/pull/664), for the harness, is merged. [#665](https://github.com/Jayotis/open-social-p2p/pull/665), for the nodes, was accepted in principle on 2026-12-31 and has been corrected further since. That world has been [rehearsed on three other seeds](#rehearsals-before-the-round-begins-again) on a build with both. Once #665 is merged the round begins again from it.
 - **Not authorized yet:** the measurement on a single-board computer, and stage 6.6.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
@@ -1512,16 +1512,58 @@ Jimmy's node credited Kim's with a day for the preview of a picture, which it ha
 
 The maintainer asked for two corrections, brought forward together for one external review, and left everything else as it is: no threshold is relaxed, and the mark stays at none.
 
-- **The nodes** ([#665](https://github.com/Jayotis/open-social-p2p/pull/665)). The change that was approved ranked a newcomer's reply by how much newer talk of its own author's is beside it. Building it showed that it wouldn't have been enough, and that a flood written as chains would have pushed people out. What's brought forward in its place leaves the order as it is, and keeps out what went until there was room for it: each newcomer has a horizon, as members' talk has. That is for the review to decide.
+- **The nodes** ([#665](https://github.com/Jayotis/open-social-p2p/pull/665)). The change that was approved ranked a newcomer's reply by how much newer talk of its own author's is beside it. Building it showed that it wouldn't have been enough, and that a flood written as chains would have pushed people out. What's brought forward in its place leaves the order as it is, and keeps out what went until there was room for it: each newcomer has a horizon, as members' talk has. The maintainer accepted that in principle the same evening, after an external review, with two exceptions to be corrected: newcomers past the 4,096 that a node keeps, and replies dated ahead of its clock after a start. [Both are](../decisions/0049-community-threads-and-replies.md#amendment-each-newcomer-has-a-horizon-2026-12-31).
 - **The harness** ([#664](https://github.com/Jayotis/open-social-p2p/pull/664)). The previews are listed for credited work, each as its author's by the post that names it. How files are delivered is judged as before.
 
 #### Rehearsals before the round begins again
 
-Three rounds stopped on this world, for three reasons. So once both corrections are merged it runs first on three other seeds, **2029, 2030 and 2031,** as the maintainer asked. **2027 and 2028 are kept for the formal round.**
+Three rounds stopped on this world, for three reasons. So it runs first on three other seeds, **2029, 2030 and 2031,** as the maintainer asked, on a build that has both corrections. They may run before #665 is merged (2026-12-31). **2027 and 2028 are kept for the formal round.**
 
 - The guards are the formal round's: 6 GB of disk kept free, no build or test beside a running world, and archives checked.
 - Every miss and everything inconclusive is written down here.
 - **They carry no weight for acceptance,** whatever they show.
+
+#### What the rehearsals showed (2027-01-01)
+
+**In each of the three every integrity mark is met, and no mark is inconclusive.** They ran one after the other on build 2299e6e, which is [#665](https://github.com/Jayotis/open-social-p2p/pull/665) with main and #664 in it.
+
+| Seed | 2029 | 2030 | 2031 | 2027, the round that stopped |
+| --- | ---: | ---: | ---: | ---: |
+| Integrity marks met, of 24 judged | 24 | 24 | 24 | 22 |
+| Newcomers' replies that went for room | 64,700 | 76,078 | 67,397 | 73,168 |
+| of them stored again without room | 0 | 0 | 0 | 19 |
+| Credited days verified | 2,451 | 2,523 | 2,440 | 2,432 |
+| unverified, or wrong | 0 | 0 | 0 | 1 |
+| Delivery marks met, of 8 judged | 6 | 7 | 6 | 5 |
+| The longest round | 42.5 s | 51.2 s | 47.9 s | 58.5 s |
+| Pulls that timed out | 0 of 206,032 | 0 of 208,878 | 0 of 206,426 | 0 of 205,759 |
+
+**Counted a second time, apart from the judge and from the nodes' own rule:** in 175,314 exchanges a newcomer's reply took another's place. By the nodes' logs none of those should have been held back.
+
+**Every miss is a late delivery from the first day,** and all have one cause, the [miss to expect](#misses-to-expect): nobody's node listed the author's yet, or one or two did.
+
+| Mark | 2029 | 2030 | 2031 |
+| --- | ---: | ---: | ---: |
+| A member's reply, on 95% of the subscribers within the hour | 52 of 2,059 missed | 155 of 2,108 | 150 of 2,050 |
+| A newcomer's reaction, the same | 3 of 62 | met | 4 of 49 |
+| A post's file, within 6 hours | met | met | met |
+
+None was late from the second day on. How many are on the first depends on the seed: three times as many with 2030 and 2031 as with 2029. The formal assessment has to expect that.
+
+**Inconclusive for single records, beside those that were judged:** their hour or day ran past the end of the run, or a placement was taken back in that time or had fewer than two nodes that could witness it. No day was one that the machine didn't keep up with.
+
+| | 2029 | 2030 | 2031 |
+| --- | ---: | ---: | ---: |
+| A vouched newcomer's words | 1, and 355 judged | 6, and 357 | 4, and 375 |
+| A member's reply | 9, and 2,059 | 5, and 2,108 | 2, and 2,050 |
+| A delete, within the hour | 1, and 90 | 0 | 1, and 55 |
+| A delete, within the day | 17, and 73 | 5, and 69 | 8, and 47 |
+| A placement's confirmation | 11, and 70 | 11, and 70 | 11, and 70 |
+| A post's file | 1, and 47 | 1, and 47 | 1, and 47 |
+
+**One more thing was read, which no mark asks about.** With seed 2030 the nodes refused 10,334 replies that they had fetched, and about 3,000 in the other worlds. 8,685 of those are the end of Mallory's chain: 268 replies that came with the path above them while nothing was free, on 14 nodes, three times at most on each. It's the order that refused them, and no horizon. The round that stopped had 300 of the same, on the build before. It's the limit that [ADR 0049](../decisions/0049-community-threads-and-replies.md#stated-limits) has for a list that doesn't say what a reply is under.
+
+Nothing was built or tested beside them, 38 GB or more stayed free, the kernel's log has no fault, and each world is archived on the second disk and was compared with the original. **None of it counts for acceptance.**
 
 ## Order of work
 
@@ -1533,7 +1575,7 @@ Not authorized yet, each waiting for the maintainer's word:
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
    Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
-5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, and stopped there the same day by an error of the harness's judge ([above](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31)). Once more on the build with the judge corrected, and stopped there by the nodes' own rule ([above](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31)). It begins again once two corrections are merged and that world has been rehearsed.
+5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, and stopped there the same day by an error of the harness's judge ([above](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31)). Once more on the build with the judge corrected, and stopped there by the nodes' own rule ([above](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31)). That world has been rehearsed since. The round begins again once the nodes' correction is merged.
 6. World E, once the device checks are over and that machine is free.
 7. The report here, with every miss explained; then stage 6's end-of-stage review.
 
