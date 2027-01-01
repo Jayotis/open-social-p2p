@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -13,6 +11,7 @@ import 'screens/community_thread_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/thread_screen.dart';
 import 'src/rust/api/osp.dart' hide CommunityCode;
+import 'widgets/wait_for.dart';
 
 /// Where someone without OSP learns to install it (ADR 0039 §4). Until
 /// there's a project site, the install guide on the repository's host.
@@ -186,6 +185,13 @@ Future<void> shareInCommunity(
   String? text,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
+  final sub = node.communities.find(community);
+  if (sub?.state == SubscriptionState.paused) {
+    messenger.showSnackBar(
+      SnackBar(content: Text(noLinkWhilePausedWords(name))),
+    );
+    return;
+  }
   if (!(node.notes?.knowsLinks(community) ?? false)) {
     final yes = await showDialog<bool>(
       context: context,
@@ -229,6 +235,26 @@ Future<void> shareInCommunity(
   }
 }
 
+/// Where a link into a community leads.
+sealed class _Leads {}
+
+class _Nowhere extends _Leads {
+  _Nowhere(this.words);
+
+  final String words;
+}
+
+/// To the community as another node shows it.
+class _ToLook extends _Leads {}
+
+/// To the community on her own node, and what of the link is there.
+class _ToHers extends _Leads {
+  _ToHers(this.name, this.found);
+
+  final String name;
+  final LinkedIn found;
+}
+
 /// Opens a link into a community (Doc 46, R6). One her node carries opens as
 /// her node has it, at the reply if it names one. Any other is looked at, as
 /// the node it names shows it. Nothing subscribes her.
@@ -244,76 +270,66 @@ Future<void> openCommunityLink(
 
   if (!node.frontPage) return say(linkNeedsFrontPageWords);
   if (node.reachability == Reachability.offline) return say(linkNeedsNodeWords);
-  // What she has joined or left since it was last read counts.
-  if (!await node.communities.refresh()) return say(linkNeedsNodeWords);
-  final sub = node.communities.find(link.id);
-  if (sub == null) {
-    await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => CommunityLookScreen(
-          node: node,
-          code: CommunityCode(link.id, link.nodes),
-          post: link.post,
-          reply: link.reply,
-        ),
-      ),
-    );
-    return;
-  }
   final post = link.post;
-  if (post == null) {
-    await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            CommunityScreen(node: node, id: link.id, name: sub.name),
-      ),
-    );
-    return;
-  }
-  if (!context.mounted) return;
-  final LinkedIn found;
-  final root = Navigator.of(context, rootNavigator: true);
-  unawaited(
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const AlertDialog(
-        content: Row(
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(width: 16),
-            Expanded(child: Text('Opening it…')),
-          ],
-        ),
-      ),
-    ),
-  );
-  try {
-    found = await node.app.communityLinked(
+  Future<_Leads> find() async {
+    // What she has joined or left since it was last read counts.
+    if (!await node.communities.refresh()) return _Nowhere(linkNeedsNodeWords);
+    final sub = node.communities.find(link.id);
+    // While a new one is being checked there's nothing of it on her node.
+    if (sub == null || sub.isNew) return _ToLook();
+    if (post == null) return _ToHers(sub.name, LinkedIn.here);
+    final found = await node.app.communityLinked(
       id: link.id,
       post: post,
       reply: link.reply,
+      nodes: link.nodes,
     );
-    root.pop();
+    return found == LinkedIn.noPost
+        ? _Nowhere(noLinkedPostWords(sub.name))
+        : _ToHers(sub.name, found);
+  }
+
+  final _Leads leads;
+  try {
+    final came = await waitFor(context, 'Opening it…', find);
+    if (came == null) return;
+    leads = came.value;
   } catch (e) {
-    root.pop();
     return say("Couldn't open that link: ${describeError(e)}");
   }
-  if (found == LinkedIn.noPost) return say(noLinkedPostWords(sub.name));
-  if (!context.mounted) return;
-  await openCommunityThread(
-    context,
-    node,
-    community: link.id,
-    communityName: sub.name,
-    post: post,
-    under: found == LinkedIn.here ? link.reply : null,
-    missing: switch (found) {
-      LinkedIn.noReply => noLinkedReplyWords(asked: true),
-      LinkedIn.notAsked => noLinkedReplyWords(asked: false),
-      LinkedIn.here || LinkedIn.noPost => null,
-    },
-  );
+  switch (leads) {
+    case _Nowhere(:final words):
+      say(words);
+    case _ToLook():
+      await navigator.push(
+        MaterialPageRoute<void>(
+          settings: lookingRoute,
+          builder: (_) => CommunityLookScreen(
+            node: node,
+            code: CommunityCode(link.id, link.nodes, post, link.reply),
+          ),
+        ),
+      );
+    case _ToHers(:final name) when post == null:
+      await navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => CommunityScreen(node: node, id: link.id, name: name),
+        ),
+      );
+    case _ToHers(:final name, :final found):
+      if (!context.mounted) return;
+      final missing = noLinkedReplyWords(found);
+      await openCommunityThread(
+        context,
+        node,
+        community: link.id,
+        communityName: name,
+        post: post!,
+        under: missing == null ? link.reply : null,
+        linked: missing == null ? null : link.reply,
+        missing: missing,
+      );
+  }
 }
 
 /// Opens an OSP code: a person's is followed, once the owner says so; a
@@ -336,33 +352,20 @@ Future<void> openOspCode(
   // author's node and kept as an opened post (ADR 0039 §4).
   if (code.post != null) {
     if (!context.mounted) return;
-    final root = Navigator.of(context, rootNavigator: true);
-    // Over Tor, its author's node can take a minute or two to answer.
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 16),
-              Expanded(child: Text("Opening the post from its author's node…")),
-            ],
-          ),
-        ),
-      ),
-    );
     try {
-      final post = await node.app.openPost(code: code.code);
-      root.pop();
+      // Over Tor, its author's node can take a minute or two to answer.
+      final came = await waitFor(
+        context,
+        "Opening the post from its author's node…",
+        () => node.app.openPost(code: code.code),
+      );
+      if (came == null) return;
       navigator.push(
         MaterialPageRoute(
-          builder: (_) => ThreadScreen(node: node, post: post),
+          builder: (_) => ThreadScreen(node: node, post: came.value),
         ),
       );
     } catch (e) {
-      root.pop();
       say("Couldn't open that post: ${describeError(e)}");
     }
     return;

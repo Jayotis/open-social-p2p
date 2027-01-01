@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:osp_app/communities.dart' as subs;
 import 'package:osp_app/community_notes.dart';
 import 'package:osp_app/community_words.dart';
 import 'package:osp_app/node.dart';
@@ -14,6 +15,7 @@ import 'package:osp_app/screens/front_page_tab.dart';
 import 'package:osp_app/screens/subscribe_sheet.dart';
 import 'package:osp_app/src/rust/api/osp.dart';
 import 'package:osp_app/uploads.dart';
+import 'package:osp_app/widgets/community_check.dart' show readContacts;
 
 import 'community_fixture.dart';
 import 'looked_thread_test.dart' show lookedAt;
@@ -26,6 +28,9 @@ class LinksApp extends FakeApp {
 
   /// What of a link into a community of hers is here.
   LinkedIn linked = LinkedIn.here;
+
+  /// The visit her node kept of it is over: the next look begins another.
+  bool visitOver = false;
   Completer<void>? opening;
 
   /// What each node shows, by how often it was asked. One that isn't here
@@ -48,8 +53,9 @@ class LinksApp extends FakeApp {
     required String id,
     required String post,
     String? reply,
+    required List<String> nodes,
   }) async {
-    asked.add('linked $id $post $reply');
+    asked.add('linked $id $post $reply from ${nodes.join(' ')}');
     await opening?.future;
     return linked;
   }
@@ -60,6 +66,7 @@ class LinksApp extends FakeApp {
     required String from,
   }) async {
     final times = _time('look $from');
+    visitOver = false;
     await showing?.future;
     final show = shows[from];
     if (show == null) throw Exception('no connection to that node');
@@ -71,7 +78,11 @@ class LinksApp extends FakeApp {
     required String id,
     required String post,
     required String from,
-  }) async => talk(_time('look in $post from $from'));
+  }) async {
+    final times = _time('look in $post from $from');
+    if (visitOver) throw Exception("read the community's threads first");
+    return talk(times);
+  }
 
   @override
   Future<List<CommunityLook>> communityLooks() async => looks;
@@ -97,7 +108,8 @@ class LinksApp extends FakeApp {
 
   @override
   Future<CommunityCode> communityCode({required String code}) async =>
-      const CommunityCode(id: 'gardeners', nodes: ['alices']);
+      read ?? const CommunityCode(id: 'gardeners', nodes: ['alices']);
+  CommunityCode? read;
 
   @override
   bool communityOneEmoji({required String text}) =>
@@ -119,20 +131,36 @@ LookedAtPost lookedAtPost(
   notShown: gone,
 );
 
-CommunitySub gardeners({CommunityState state = CommunityState.active}) =>
-    CommunitySub(
-      id: 'gardeners',
-      name: 'Gardeners',
-      state: state,
-      sinceMs: start,
-      heldBytes: 0,
-      files: 0,
-      recordsBytes: 0,
-      shareBytes: 0,
-      conditions: const [],
-      recognizedMember: false,
-      contacts: const [],
-    );
+CommunitySub gardeners({
+  CommunityState state = CommunityState.active,
+  CommunityCheckState? check,
+}) => CommunitySub(
+  id: 'gardeners',
+  name: 'Gardeners',
+  state: state,
+  sinceMs: start,
+  heldBytes: 0,
+  files: 0,
+  recordsBytes: 0,
+  shareBytes: 0,
+  conditions: const [],
+  recognizedMember: false,
+  check: check,
+  contacts: const [],
+);
+
+/// She asked to subscribe, and her node is still looking for the founding
+/// record.
+CommunitySub beingChecked() => gardeners(
+  state: CommunityState.checking,
+  check: const CommunityCheckState(
+    id: 'gardeners',
+    leftMs: 60000,
+    afterPause: false,
+    contacts: [],
+    asked: 1,
+  ),
+);
 
 void main() {
   late Directory root;
@@ -214,7 +242,7 @@ void main() {
       await open(tester, post: 'tomatoes');
       expect(find.text('Mine too'), findsOneWidget);
       expect(app.threadsAsked.first, (null, null));
-      expect(app.asked, ['linked gardeners tomatoes null']);
+      expect(app.asked, ['linked gardeners tomatoes null from alices']);
     });
 
     testWidgets('opens at a reply, once her node has looked for it', (
@@ -233,10 +261,104 @@ void main() {
       app.opening!.complete();
       await tester.pumpAndSettle();
       expect(find.text('Opening it…'), findsNothing);
-      expect(app.asked, ['linked gardeners tomatoes a']);
+      expect(app.asked, ['linked gardeners tomatoes a from alices']);
       expect(app.threadsAsked.first, ('a', null));
       expect(find.text('Linked'), findsOneWidget);
       expect(find.text('Under it'), findsOneWidget);
+    });
+
+    testWidgets('opens nothing once she has gone back', (tester) async {
+      app.opening = Completer();
+      await open(tester, post: 'tomatoes', reply: 'a', settle: false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Opening it…'), findsNothing);
+      app.opening!.complete();
+      await tester.pumpAndSettle();
+      // The page she was on is there, and nothing over it.
+      expect(find.text('the link'), findsOneWidget);
+      expect(find.byType(CommunityThreadScreen), findsNothing);
+    });
+
+    testWidgets('tapped twice, opens once', (tester) async {
+      app.opening = Completer();
+      await open(tester, post: 'tomatoes', reply: 'a', settle: false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      // The dialog is over the button, and another app can open it again.
+      final button = tester.widget<TextButton>(find.byType(TextButton).first);
+      button.onPressed!();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Opening it…'), findsOneWidget);
+      app.opening!.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(CommunityThreadScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('the link'), findsOneWidget);
+      expect(find.byType(CommunityThreadScreen), findsNothing);
+      expect(find.text('Opening it…'), findsNothing);
+    });
+
+    testWidgets('says no more that a reply is missing once it is there', (
+      tester,
+    ) async {
+      var here = false;
+      app
+        ..linked = LinkedIn.noReply
+        ..found = const CommunityLookedFor(
+          replies: 1,
+          recovered: 0,
+          notKept: 0,
+          reading: quiet,
+        )
+        ..replies = ((under, _) {
+          if (under == null) return view([said('b', text: 'Another')]);
+          if (!here) throw Exception('not on this node');
+          return view([], above: [said('a', text: 'The linked one')]);
+        });
+      await open(tester, post: 'tomatoes', reply: 'a');
+      final missing = find.text(noLinkedReplyWords(LinkedIn.noReply)!);
+      expect(missing, findsOneWidget);
+      final show = find.text('Show the reply from the link');
+      // A look that brings nothing of it changes nothing.
+      await tester.tap(find.text('Look for more'));
+      await tester.pumpAndSettle();
+      expect(missing, findsOneWidget);
+      expect(show, findsNothing);
+      here = true;
+      await tester.tap(find.text('Look for more'));
+      await tester.pumpAndSettle();
+      expect(missing, findsNothing);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(find.text('The linked one'), findsOneWidget);
+    });
+
+    testWidgets('is looked at while her node still looks for it', (
+      tester,
+    ) async {
+      app
+        ..subs = [beingChecked()]
+        ..shows['alices'] = ((_) => const LookedAt(
+          name: 'Gardeners',
+          posts: [],
+          more: false,
+          full: false,
+        ));
+      await open(tester, post: 'tomatoes');
+      expect(find.byType(CommunityLookScreen), findsOneWidget);
+      // Nor is it hers after the sheet, until that has come to an end.
+      await tester.tap(find.text('Subscribe'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(CommunityLookScreen), findsOneWidget);
+      expect(find.byType(CommunityScreen), findsNothing);
     });
 
     testWidgets('opens at a reply its author deleted, in its place', (
@@ -255,13 +377,15 @@ void main() {
       tester,
     ) async {
       app.replies = (_, _) => view([said('b', text: 'Another')]);
-      for (final (how, asked) in [
-        (LinkedIn.noReply, true),
-        (LinkedIn.notAsked, false),
+      for (final how in [
+        LinkedIn.noReply,
+        LinkedIn.notAsked,
+        LinkedIn.checking,
+        LinkedIn.notKept,
       ]) {
         app.linked = how;
         await open(tester, post: 'tomatoes', reply: 'a');
-        expect(find.text(noLinkedReplyWords(asked: asked)), findsOneWidget);
+        expect(find.text(noLinkedReplyWords(how)!), findsOneWidget);
         expect(find.text('Another'), findsOneWidget);
         expect(find.text('Look for more'), findsOneWidget);
         expectPlainWords(tester);
@@ -344,10 +468,20 @@ void main() {
       );
       await open(tester, post: 'tomatoes', reply: 'a1');
       expect(app.asked, ['look alices', 'look in tomatoes from alices']);
-      for (final text in ['First', 'Linked', 'Under it', '👍 1']) {
+      for (final text in ['Linked', 'Under it']) {
         expect(find.text(text), findsOneWidget, reason: text);
       }
+      // It's at the top, whatever it answers, and is named to somebody who
+      // hears the page.
+      expect(find.text('First'), findsNothing);
       expect(find.text('Beside it'), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('^The reply from the link')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Show 1 reply above'));
+      await tester.pumpAndSettle();
+      expect(find.text('First'), findsOneWidget);
       // What each says they are there, and what that's worth.
       expect(find.text('Founding member'), findsOneWidget);
       await tester.tap(find.text('Not checked').first);
@@ -363,6 +497,7 @@ void main() {
       await tester.tap(find.text('See the whole thread'));
       await tester.pumpAndSettle();
       expect(find.text('Beside it'), findsOneWidget);
+      expect(find.text('👍 1'), findsOneWidget);
       // Back is the community, which nothing subscribed her to.
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -408,7 +543,7 @@ void main() {
         full: false,
       );
       await open(tester, post: 'tomatoes', reply: 'nowhere');
-      expect(find.text(noLinkedReplyWords(asked: true)), findsOneWidget);
+      expect(find.text(noLinkedReplyWords(LinkedIn.noReply)!), findsOneWidget);
       expect(find.text('Another'), findsOneWidget);
       expect(app.asked.where((a) => a.startsWith('look in')), hasLength(11));
       // It may come with a page she asks for.
@@ -420,12 +555,114 @@ void main() {
       await tester.tap(find.text('More replies'));
       await tester.pumpAndSettle();
       expect(find.text('There after all'), findsOneWidget);
-      expect(find.text(noLinkedReplyWords(asked: true)), findsNothing);
+      expect(find.text(noLinkedReplyWords(LinkedIn.noReply)!), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
+      app.shows['alices'] = (times) => LookedAt(
+        name: 'Gardeners',
+        posts: [
+          lookedAtPost('beans'),
+          if (app.asked.length > 30) lookedAtPost('peas', text: 'Peas at last'),
+        ],
+        more: true,
+        full: false,
+      );
       await open(tester, post: 'peas');
       expect(find.text(notListedWords), findsOneWidget);
       expect(find.byType(LookedThreadScreen), findsNothing);
+      while (app.asked.length <= 30) {
+        app.asked.add('something else');
+      }
+      await tester.tap(find.text('More posts'));
+      await tester.pumpAndSettle();
+      expect(find.text('Peas at last'), findsOneWidget);
+      expect(find.text(notListedWords), findsNothing);
+    });
+
+    testWidgets('begins again once what was read of it has gone', (
+      tester,
+    ) async {
+      await open(tester);
+      app
+        ..asked.clear()
+        ..visitOver = true
+        ..talk = ((_) => LookedInThread(
+          replies: [lookedAt('a', text: 'Still to be read')],
+          more: false,
+          full: false,
+        ));
+      await tester.tap(find.text('Beans next'));
+      await tester.pumpAndSettle();
+      expect(find.text('Still to be read'), findsOneWidget);
+      expect(app.asked, [
+        'look in beans from alices',
+        'look alices',
+        'look in beans from alices',
+      ]);
+      // If that node is off by then, it's said.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      app
+        ..visitOver = true
+        ..shows.clear();
+      await tester.tap(find.text('Beans next'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('no connection to that node'), findsOneWidget);
+    });
+
+    testWidgets('is left by itself once it is forgotten', (tester) async {
+      app
+        ..looks = [
+          CommunityLook(
+            id: 'gardeners',
+            name: 'Gardeners',
+            from: 'alices',
+            bytes: 2000000,
+            untilMs: start,
+          ),
+        ]
+        ..talk = (_) =>
+            const LookedInThread(replies: [], more: true, full: true);
+      phoneSized(tester);
+      // Two pages of hers are under it.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (context) => Scaffold(
+                      body: TextButton(
+                        onPressed: () => openCommunityLink(
+                          context,
+                          node,
+                          const SharedCommunity(
+                            id: 'gardeners',
+                            post: 'tomatoes',
+                            nodes: ['alices'],
+                          ),
+                        ),
+                        child: const Text('her second page'),
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('her first page'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('her first page'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('her second page'));
+      await tester.pumpAndSettle();
+      expect(find.text(noRoomToLookWords), findsOneWidget);
+      await tester.tap(find.text('Forget'));
+      await tester.pumpAndSettle();
+      expect(find.text('her second page'), findsOneWidget);
     });
 
     testWidgets('says which node is being asked', (tester) async {
@@ -590,6 +827,54 @@ void main() {
     expect(app.asked, ['look alices']);
   });
 
+  testWidgets('the sheet takes a link, and looks at what it names', (
+    tester,
+  ) async {
+    const code = subs.CommunityCode('gardeners', ['alices'], 'tomatoes', 'a');
+    subs.CommunityCode? looked;
+    Future<void> sheet() async {
+      phoneSized(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SubscribeSheet(
+            key: UniqueKey(),
+            communities: node.communities,
+            code: code,
+            onLook: (code) => looked = code,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await sheet();
+    await tester.tap(find.text('Look first'));
+    expect((looked!.post, looked!.reply), ('tomatoes', 'a'));
+    // Nothing to look at elsewhere for one that's hers.
+    app.subs = [gardeners()];
+    await node.communities.refresh();
+    await sheet();
+    expect(find.text('Look first'), findsNothing);
+    app.subs = [beingChecked()];
+    await node.communities.refresh();
+    await sheet();
+    expect(find.text('Look first'), findsOneWidget);
+  });
+
+  test('a link into another community is no contact for this one', () async {
+    app.read = const CommunityCode(id: 'bakers', nodes: ['alices']);
+    final (none, why) = await readContacts(
+      node.communities,
+      'gardeners',
+      'osp:community/bakers?from=alices',
+    );
+    expect(none, null);
+    expect(why, 'That leads into another community.');
+    app.read = const CommunityCode(id: 'gardeners', nodes: ['alices']);
+    final (taken, _) = await readContacts(node.communities, 'gardeners', 'it');
+    expect(taken, ['alices']);
+  });
+
   group('sharing', () {
     setUp(() {
       app
@@ -644,6 +929,18 @@ void main() {
       await tester.tap(find.byTooltip('Share'));
       await tester.pumpAndSettle();
       expect(shared, hasLength(2));
+    });
+
+    testWidgets('is not for a community that is paused', (tester) async {
+      node.notes!.linked('gardeners');
+      app.subs = [gardeners(state: CommunityState.paused)];
+      await node.communities.refresh();
+      await thread(tester);
+      await tester.tap(find.byTooltip('Share'));
+      await tester.pumpAndSettle();
+      expect(find.text(noLinkWhilePausedWords('Gardeners')), findsOneWidget);
+      expect(app.codesFor, isEmpty);
+      expect(shared, isEmpty);
     });
 
     testWidgets("goes for a reply of hers and of somebody else's", (

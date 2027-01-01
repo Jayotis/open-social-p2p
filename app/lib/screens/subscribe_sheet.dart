@@ -106,6 +106,12 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
 
   String get _id => widget.code.id;
 
+  /// Her node carries it, so there's nothing to look at elsewhere.
+  bool get _hers {
+    final sub = widget.communities.find(_id);
+    return sub != null && !sub.isNew;
+  }
+
   @override
   void dispose() {
     _another.dispose();
@@ -249,13 +255,21 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.onLook case final look? when _nodes.isNotEmpty) ...[
+          if (widget.onLook case final look?
+              when _nodes.isNotEmpty && !_hers) ...[
             const Text(lookFirstWords),
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
                 onPressed: c.reachable
-                    ? () => look(CommunityCode(_id, _nodes))
+                    ? () => look(
+                        CommunityCode(
+                          _id,
+                          _nodes,
+                          widget.code.post,
+                          widget.code.reply,
+                        ),
+                      )
                     : null,
                 child: const Text('Look first'),
               ),

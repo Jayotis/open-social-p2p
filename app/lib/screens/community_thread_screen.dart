@@ -45,8 +45,8 @@ class ThreadLook {
 }
 
 /// Opens the thread [post] starts in [community], or what's under one reply
-/// of it, and comes back once she has left it. [missing] says that a reply a
-/// link named isn't in it.
+/// of it, and comes back once she has left it. [missing] says why [linked],
+/// the reply a link named, doesn't show in it.
 Future<void> openCommunityThread(
   BuildContext context,
   HomeNode node, {
@@ -54,6 +54,7 @@ Future<void> openCommunityThread(
   required String communityName,
   required String post,
   String? under,
+  String? linked,
   String? missing,
 }) async {
   final look = ThreadLook();
@@ -65,6 +66,7 @@ Future<void> openCommunityThread(
         communityName: communityName,
         post: post,
         under: under,
+        linked: linked,
         missing: missing,
         look: look,
       ),
@@ -91,6 +93,7 @@ class CommunityThreadScreen extends StatefulWidget {
     required this.post,
     required this.look,
     this.under,
+    this.linked,
     this.missing,
   });
 
@@ -102,8 +105,9 @@ class CommunityThreadScreen extends StatefulWidget {
   /// Only what's under this reply, with what it answers at the top.
   final String? under;
 
-  /// Said over the replies, with *Look for more*: the one a link named isn't
-  /// among them.
+  /// A reply that a link named and that wasn't here as the thread opened, and
+  /// why: said over the replies, with *Look for more*, until it is.
+  final String? linked;
   final String? missing;
   final ThreadLook look;
 
@@ -142,6 +146,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
 
   bool _looking = false;
   String? _looked;
+
+  /// What's said of the reply a link named. Null once it's here.
+  late String? _missing = widget.missing;
 
   /// On a page about one reply: the others it stands under are shown too.
   bool _allAbove = false;
@@ -338,6 +345,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     for (final parent in waiting.take(3)) {
       await _again(parent);
     }
+    await _findLinked();
   }
 
   /// [v] with other parts.
@@ -400,6 +408,20 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     });
   }
 
+  /// Whether the reply a link named is here by now: a look brought it, or a
+  /// round of her node's.
+  Future<void> _findLinked() async {
+    final linked = widget.linked;
+    if (_missing == null || linked == null) return;
+    try {
+      await _read(under: linked);
+    } catch (_) {
+      // Not yet.
+      return;
+    }
+    if (mounted) setState(() => _missing = null);
+  }
+
   Future<void> _lookForMore() async {
     setState(() {
       _looking = true;
@@ -422,6 +444,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       _looked = said;
     });
     await _load();
+    await _findLinked();
   }
 
   void _order(bool newest) {
@@ -1023,9 +1046,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   Widget _top(BuildContext context, CommunityThreadView view) {
     final theme = Theme.of(context);
     final p = view.post;
-    final lines = [?widget.missing, ...readingWords(view.reading)];
+    final lines = [?_missing, ...readingWords(view.reading)];
     final lookForMore =
-        _online && (view.reading.lookForMore || widget.missing != null);
+        _online && (view.reading.lookForMore || _missing != null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1053,6 +1076,17 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
                 _answer(null);
                 _focus.requestFocus();
               },
+            ),
+          ),
+        if (_missing == null && widget.missing != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.tonal(
+                onPressed: () => _openThread(widget.linked),
+                child: const Text('Show the reply from the link'),
+              ),
             ),
           ),
         if (lines.isNotEmpty || lookForMore || _looked != null)

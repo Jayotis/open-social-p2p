@@ -90,6 +90,13 @@ The table says what holds today of each part. *In force* means the code on main 
 
 **Corrected on 2027-01-01: a post is one that stands.** Since stage 6.1 the rule of 2026-12-10 was carried out too widely. A node took everything in the `content` part of a community's records for a post of whoever signed it. That part has receipts, by which a member's node says that it saw somebody else's post and which it signs by itself, and it has sponsorships. So the profile of a member who had never posted could be passed on there. It also went on being passed on after its owner took the last post out. Now only a post counts that is placed there and still kept beside its placement ([ADR 0049, 6.3](0049-community-threads-and-replies.md#63-deletion-withdrawal-and-closing)). A profile that came any other way goes in the next round. No release has communities, so nobody's profile went anywhere by it. A test of stage 6.6's lists found it: Kim, who had only answered, had her name on Jimmy's node.
 
+**Corrected on 2027-01-01, with [Doc 46's](../46-p12-6-6-app-requirements.md#step-4-links-and-looking-first-2027-01-01) step 4: the question doesn't tell what the owner opened.** It names the asking node, by its public ID's signature on the binding. A look at an older thread, or for a reply a link names, goes from an endpoint nobody can tie to that node ([ADR 0049, 6.4](0049-community-threads-and-replies.md#64-reading)). As first built, the peer that had just given an unknown endpoint Jimmy's old reply was asked within a round who Jimmy is, and so it learned whose look it was. Two rules keep them apart now:
+
+- **The peers a look asked aren't asked about the authors of what it brought,** for a day, or until something of theirs comes by itself. It's kept in memory. After a restart a peer is picked at random, and it may be one of those.
+- **Nobody is asked about somebody whose only yes on the node is older than what the node keeps by itself.** Every peer knows since when a node keeps replies, because it's part of the question for its list. So each of them could tell that the owner had opened that thread. Such people show by the start of their ID, unless the owner knows them otherwise.
+
+No release has communities, so nothing was told by it. A fresh reading of step 4 found it.
+
 **Limits.** A node that gets neither keeps what it has, and no rule reaches a copy somebody made. Nodes that hold different replies of one person can answer differently for a while. In `profiles`, the question and its answer are as they were: an older node gives the profiles of people with posts, and nobody else's.
 
 ## Amendment (2026-12-26): the founding record a check brought counts as served

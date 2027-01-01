@@ -143,6 +143,7 @@ class _FrontPageTabState extends State<FrontPageTab> {
         // In place of the sheet: that's read once she wants to subscribe.
         onLook: (context, code) => Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(
+            settings: lookingRoute,
             builder: (_) => CommunityLookScreen(node: widget.node, code: code),
           ),
         ),

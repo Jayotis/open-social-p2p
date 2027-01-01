@@ -387,13 +387,19 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 **Read where the requirements left room:**
 
 - **A post that her node lacks** gets a line of its own: "Your node doesn't have that post in Gardeners. If it was posted just now, try again in a few minutes."
-- **A reply that nobody could be asked for** is told apart from one that nobody has: "That reply isn't here, and your node couldn't ask another for it just now."
-- **Which node shows it:** the one it was read from before, if the link names it, as another would begin it again. Then the others, in the link's order.
+- **Why a reply doesn't show is told apart:** nobody has it; nobody could be asked just now; her node has it and is still checking it; or it was found and not kept, for want of room. The line goes once the reply is there, and a button leads to it.
+- **Her node asks its own peers first, and then the node the link names.** That one surely has the reply, which may be new. It comes last because asking it tells its owner that somebody opened the link.
+- **An old reply from a link counts as one from a thread she opened.** So it takes the place of nothing newer.
+- **Names of people whose words are on her node only because she opened an older thread** aren't asked for. They show by the start of their ID, unless she knows them otherwise. The question for a profile names her node, and would tell its peers what she opened. ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so))
+- **Which node shows it to a visitor:** the one it was read from before, if the link names it, as another would begin it again. Then the others, in the link's order. While that's going on, the page says which node is asked.
 - **A post or reply further down** is read for by itself, ten times at most. After that it says that it isn't there, and she can read on.
-- **A linked reply stands by itself,** with what it answers above it and its answers under it, as it does for a subscriber. *See the whole thread* shows the rest.
+- **A linked reply is at the top for a visitor too,** with the post in one line and what it answers folded above it. *See the whole thread* shows the rest.
+- **A visit that has run out begins again by itself** when she reads on, from the same node.
+- **While a new subscription is still being checked** she can look at the community as before. There's nothing of it on her node yet.
+- **A paused community can't be shared.** Her node gives nothing of it then, and the link would lead nowhere.
 - **Reactions** are counted under what they're on, as for a subscriber, and can't be tapped.
 - ***Look first* is at the top of the sheet,** before everything that subscribing means. It takes the sheet's place, and *Subscribe* on the visitor's pages opens it again.
-- **Out of room:** the node has let go of the other communities by then, so the list mostly holds the one she's reading. Forgetting that one closes its pages.
+- **Out of room:** the node has let go of the other communities by then, so the list mostly holds the one she's reading. Forgetting that one closes its pages, and only those.
 - **With the Front Page off** a link says where to turn it on, and shows nothing else.
 
 ### Step 2: writing (2027-01-01)
