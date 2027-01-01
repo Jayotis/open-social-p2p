@@ -42,6 +42,8 @@ impl Core {
                 member_basis,
             }),
         )?;
+        // Somebody who asked for it has it.
+        self.db.forget_asked(community, &post, None)?;
         info!(%community, author = %author.fmt_short(), "sponsored a post");
         Ok(id)
     }

@@ -622,6 +622,8 @@ pub(crate) struct Core {
     pub author_turns: std::sync::Mutex<HashMap<osp_proto::CommunityId, iroh::PublicKey>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
+    /// The same for requests for a sponsor, by their post.
+    pub trying_asks: crate::replying::InFlight,
     pub sim: SimSettings,
     /// With `SimSettings::tor_delay`: when the Tor-like circuits to each
     /// node are, or will be, ready.
@@ -1086,6 +1088,7 @@ impl Node {
             failed_rounds: Default::default(),
             author_turns: Default::default(),
             trying_replies: Default::default(),
+            trying_asks: Default::default(),
             sim,
             #[cfg(feature = "sim")]
             tor_ready: Mutex::new(HashMap::new()),
@@ -1228,6 +1231,7 @@ impl Node {
         let checks = tokio::spawn(crate::community_checks::checks_loop(core.clone()));
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
+        let asks = tokio::spawn(crate::community_asking::tell_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
         let side = tokio::spawn({
             let core = core.clone();
@@ -1251,6 +1255,7 @@ impl Node {
             reshares,
             resharers,
             replies,
+            asks,
             vouches,
             side,
             opened,

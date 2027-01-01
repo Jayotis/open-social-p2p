@@ -40,7 +40,7 @@ use crate::{
     reply::{Reply, ReplyText},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
-        SocialRequest, SocialResponse,
+        SocialRequest, SocialResponse, SponsorAnswer,
     },
     sponsorship::{Sponsorship, SponsorshipWithdrawal, WriterBasis},
     standing::{IssuerBasis, MembershipReactivation, MembershipVoucher, MembershipWithdrawal},
@@ -161,6 +161,19 @@ fn kim_profile() -> SignedObject {
             icon: None,
             attachment: Vec::new(),
             published: at(0),
+        }),
+    )
+}
+
+fn kim_note() -> SignedObject {
+    sign(
+        KIM,
+        Payload::Note(Note {
+            actor: key(KIM).public(),
+            content: "Tomatoes are in".into(),
+            published: at(3),
+            attachment: Vec::new(),
+            in_reply_to: None,
         }),
     )
 }
@@ -856,6 +869,30 @@ fn message_samples() -> Vec<Sample> {
             },
         ),
         sent(
+            "Social AskSponsor",
+            &Sq::AskSponsor {
+                community: c,
+                post: kim_note(),
+                profile: profile(),
+                note: "Could you have a look?".into(),
+                open_ms: 1_209_600_000,
+            },
+        ),
+        sent(
+            "Social AskSponsorBack",
+            &Sq::AskSponsorBack {
+                community: c,
+                post: id(4),
+            },
+        ),
+        sent(
+            "Social NotSponsored",
+            &Sq::NotSponsored {
+                community: c,
+                post: id(4),
+            },
+        ),
+        sent(
             "Social Endpoints",
             &Sq::Endpoints {
                 direct: Some(bound(EndpointKind::Direct, 13)),
@@ -990,6 +1027,18 @@ fn message_samples() -> Vec<Sample> {
                     vouch: vouch.clone(),
                     profile: profile(),
                 }],
+            },
+        ),
+        sent(
+            "Social answer SponsorAsked",
+            &Sr::SponsorAsked {
+                answer: SponsorAnswer::Asked,
+            },
+        ),
+        sent(
+            "Social answer SponsorAsked, one is open",
+            &Sr::SponsorAsked {
+                answer: SponsorAnswer::OneOpen,
             },
         ),
         sent(

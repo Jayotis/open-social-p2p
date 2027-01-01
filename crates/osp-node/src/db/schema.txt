@@ -2,6 +2,11 @@ index community_announce_notes_by_time on community_announce_notes: CREATE INDEX
 index community_announce_out_by_time on community_announce_out: CREATE INDEX community_announce_out_by_time ON community_announce_out(queued_ms)
 index community_announce_unseen_by_time on community_announce_unseen: CREATE INDEX community_announce_unseen_by_time ON community_announce_unseen(at_ms)
 index community_announced_by_time on community_announced: CREATE INDEX community_announced_by_time ON community_announced(at_ms)
+index community_asked_due on community_asked: CREATE INDEX community_asked_due ON community_asked (next_try_ms) WHERE next_try_ms IS NOT NULL
+index community_asked_open on community_asked: CREATE UNIQUE INDEX community_asked_open ON community_asked (community, author) WHERE no_ms IS NULL
+index community_asks_due on community_asks: CREATE INDEX community_asks_due ON community_asks (next_try_ms) WHERE next_try_ms IS NOT NULL
+index community_asks_open on community_asks: CREATE UNIQUE INDEX community_asks_open ON community_asks (community, post) WHERE state = 'open'
+index community_asks_post on community_asks: CREATE INDEX community_asks_post ON community_asks (post)
 index community_busy_wait_ends_by_file on community_busy_wait_ends: CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob)
 index community_closings_by_thread on community_closings: CREATE INDEX community_closings_by_thread ON community_closings (community, thread)
 index community_deps_by_record on community_deps: CREATE INDEX community_deps_by_record ON community_deps(record)
@@ -44,6 +49,7 @@ index community_replies_by_thread on community_replies: CREATE INDEX community_r
 index community_replies_gone_by_thread on community_replies_gone: CREATE INDEX community_replies_gone_by_thread ON community_replies_gone (thread)
 index community_replies_opened on community_replies: CREATE INDEX community_replies_opened ON community_replies (community, thread, published_ms, id) WHERE opened
 index community_reply_tombstones_by_age on community_reply_tombstones: CREATE INDEX community_reply_tombstones_by_age ON community_reply_tombstones (community, newcomer, made_ms)
+index community_sponsored_post on community_sponsored: CREATE INDEX community_sponsored_post ON community_sponsored (post)
 index community_standing_by_change on community_standing: CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms)
 index community_threads_read_by_opened on community_threads_read: CREATE INDEX community_threads_read_by_opened ON community_threads_read (community, opened_ms) WHERE opened_ms IS NOT NULL
 index community_unheld_by_time on community_unheld: CREATE INDEX community_unheld_by_time ON community_unheld(at_ms)
@@ -125,6 +131,11 @@ table community_announce_unseen on community_announce_unseen: CREATE TABLE commu
   index sqlite_autoindex_community_announce_unseen_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_announced on community_announced: CREATE TABLE community_announced ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_announced_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_asked on community_asked: CREATE TABLE community_asked ( community TEXT NOT NULL, author TEXT NOT NULL, post TEXT NOT NULL, node TEXT NOT NULL, signed TEXT, profile TEXT NOT NULL, note TEXT NOT NULL, known INTEGER NOT NULL, asked_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL, no_ms INTEGER, tries INTEGER NOT NULL DEFAULT 0, next_try_ms INTEGER, PRIMARY KEY (community, author, post) ) WITHOUT ROWID
+  index sqlite_autoindex_community_asked_1 unique=1 origin=pk partial=0: community asc BINARY, author asc BINARY, post asc BINARY
+table community_asked_hour on community_asked_hour: CREATE TABLE community_asked_hour ( at_ms INTEGER NOT NULL, author TEXT NOT NULL, known INTEGER NOT NULL )
+table community_asks on community_asks: CREATE TABLE community_asks ( community TEXT NOT NULL, post TEXT NOT NULL, sponsor TEXT NOT NULL, node TEXT NOT NULL, note TEXT NOT NULL, asked_ms INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'done', 'no', 'cant', 'one_open', 'back', 'out')), heard INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, next_try_ms INTEGER, PRIMARY KEY (community, post, sponsor) ) WITHOUT ROWID
+  index sqlite_autoindex_community_asks_1 unique=1 origin=pk partial=0: community asc BINARY, post asc BINARY, sponsor asc BINARY
 table community_author_asks on community_author_asks: CREATE TABLE community_author_asks ( actor TEXT PRIMARY KEY, due_ms INTEGER NOT NULL, tries INTEGER NOT NULL, stale INTEGER NOT NULL )
   index sqlite_autoindex_community_author_asks_1 unique=1 origin=pk partial=0: actor asc BINARY
 table community_authors on community_authors: CREATE TABLE community_authors ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, at_ms INTEGER NOT NULL )
@@ -218,6 +229,8 @@ table community_reply_tombstones on community_reply_tombstones: CREATE TABLE com
   index sqlite_autoindex_community_reply_tombstones_1 unique=1 origin=pk partial=0: target asc BINARY, actor asc BINARY
 table community_said_no on community_said_no: CREATE TABLE community_said_no ( community TEXT NOT NULL, author TEXT NOT NULL, published_ms INTEGER NOT NULL, PRIMARY KEY (community, author) ) WITHOUT ROWID
   index sqlite_autoindex_community_said_no_1 unique=1 origin=pk partial=0: community asc BINARY, author asc BINARY
+table community_sponsored on community_sponsored: CREATE TABLE community_sponsored ( sponsorship TEXT PRIMARY KEY, community TEXT NOT NULL, post TEXT NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_community_sponsored_1 unique=1 origin=pk partial=0: sponsorship asc BINARY
 table community_standing on community_standing: CREATE TABLE community_standing ( community TEXT NOT NULL, identity TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('member', 'lapsed', 'withdrawn', 'restricted', 'pending', 'never')), status_ms INTEGER, level TEXT NOT NULL, office TEXT, link_pending INTEGER NOT NULL, next_change_ms INTEGER, PRIMARY KEY (community, identity) )
   index sqlite_autoindex_community_standing_1 unique=1 origin=pk partial=0: community asc BINARY, identity asc BINARY
 table community_standing_dirty on community_standing_dirty: CREATE TABLE community_standing_dirty ( community TEXT NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, identity) )
@@ -431,6 +444,7 @@ table vouches on vouches: CREATE TABLE vouches ( kind TEXT NOT NULL, post TEXT N
   index sqlite_autoindex_vouches_1 unique=1 origin=pk partial=0: kind asc BINARY, post asc BINARY, voucher asc BINARY
 table withdrawn_people on withdrawn_people: CREATE TABLE withdrawn_people ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, noted_ms INTEGER NOT NULL )
   index sqlite_autoindex_withdrawn_people_1 unique=1 origin=pk partial=0: actor asc BINARY
+trigger community_asks_over on community_placing: CREATE TRIGGER community_asks_over AFTER DELETE ON community_placing BEGIN DELETE FROM community_asks WHERE community = OLD.community AND post = OLD.post AND state = 'open' AND heard = 0 AND tries = 0; UPDATE community_asks SET state = 'back', tries = 0, next_try_ms = 0 WHERE community = OLD.community AND post = OLD.post AND state = 'open'; END
 trigger community_closings_forget on community_records: CREATE TRIGGER community_closings_forget AFTER DELETE ON community_records WHEN OLD.kind IN ('thread_closure', 'thread_reopening') BEGIN DELETE FROM community_closings WHERE id = OLD.id; END
 trigger community_discussion_kept_changed on community_replies: CREATE TRIGGER community_discussion_kept_changed AFTER UPDATE OF own, kept, text_bytes ON community_replies WHEN (OLD.kept AND NOT OLD.own) OR (NEW.kept AND NOT NEW.own) BEGIN UPDATE community_discussion SET kept = kept - CASE WHEN OLD.kept AND NOT OLD.own THEN OLD.bytes + OLD.text_bytes ELSE 0 END + CASE WHEN NEW.kept AND NOT NEW.own THEN NEW.bytes + NEW.text_bytes ELSE 0 END WHERE community = NEW.community; END
 trigger community_discussion_kept_out on community_replies: CREATE TRIGGER community_discussion_kept_out AFTER DELETE ON community_replies WHEN OLD.kept AND NOT OLD.own BEGIN UPDATE community_discussion SET kept = kept - OLD.bytes - OLD.text_bytes WHERE community = OLD.community; END
@@ -466,6 +480,7 @@ trigger community_replies_gone_out on community_replies_gone: CREATE TRIGGER com
 trigger community_replies_gone_taken_back on community_reply_tombstones: CREATE TRIGGER community_replies_gone_taken_back AFTER INSERT ON community_reply_tombstones BEGIN DELETE FROM community_replies_gone WHERE reply = unhex(NEW.target) AND author = unhex(NEW.actor); END
 trigger community_said_no_gone on community_replies: CREATE TRIGGER community_said_no_gone AFTER DELETE ON community_replies WHEN NOT OLD.profile AND EXISTS (SELECT 1 FROM community_replies y WHERE y.community = OLD.community AND y.author = OLD.author AND y.profile) BEGIN INSERT INTO community_said_no (community, author, published_ms) VALUES (OLD.community, OLD.author, OLD.published_ms) ON CONFLICT (community, author) DO UPDATE SET published_ms = excluded.published_ms WHERE excluded.published_ms > published_ms; END
 trigger community_said_no_over on community_replies: CREATE TRIGGER community_said_no_over AFTER DELETE ON community_replies WHEN OLD.profile AND NOT EXISTS (SELECT 1 FROM community_replies y WHERE y.community = OLD.community AND y.author = OLD.author AND y.profile) BEGIN DELETE FROM community_said_no WHERE community = OLD.community AND author = OLD.author; END
+trigger community_sponsored_forget on community_records: CREATE TRIGGER community_sponsored_forget AFTER DELETE ON community_records WHEN OLD.kind = 'sponsorship' BEGIN DELETE FROM community_sponsored WHERE sponsorship = OLD.id; END
 trigger community_standing_link_waits on community_pending_links: CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author); END
 trigger community_standing_link_waits_no_more on community_pending: CREATE TRIGGER community_standing_link_waits_no_more AFTER DELETE ON community_pending BEGIN INSERT OR IGNORE INTO community_standing_dirty SELECT community, author FROM community_pending_links WHERE id = OLD.id; DELETE FROM community_pending_links WHERE id = OLD.id; END
 trigger community_standing_recognition_in on community_recognitions: CREATE TRIGGER community_standing_recognition_in AFTER INSERT ON community_recognitions BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject); END

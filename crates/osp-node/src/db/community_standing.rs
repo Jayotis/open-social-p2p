@@ -264,6 +264,17 @@ impl StandingAt {
         Ok(Self(Community::load(tx, community)?))
     }
 
+    /// The founders and Writers the founding record makes, but for those it
+    /// restricts.
+    pub(super) fn writers_by_record(&self) -> BTreeSet<PublicKey> {
+        let c = &self.0;
+        c.founders
+            .union(&c.writers)
+            .filter(|who| !c.restricted.contains(*who))
+            .copied()
+            .collect()
+    }
+
     /// `identity`'s standing at `t`.
     pub(super) fn of(&self, tx: &Transaction, identity: &PublicKey, t: i64) -> Result<Standing> {
         let k = known(tx, &self.0, identity)?;

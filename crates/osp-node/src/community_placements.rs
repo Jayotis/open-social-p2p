@@ -44,7 +44,7 @@ use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     closing::{ClosingKind, ThreadClosure, ThreadReopening},
     community::{CommunityDelete, CommunityId, CommunityMedia, thread_id},
-    placement::{self, Placement, PlacementWithdrawal, Receipt},
+    placement::{self, Authority, Placement, PlacementWithdrawal, Receipt},
     rpc::{NotPlacedYet, PlacementInfo, PlacementWaiting, PostState, SubscriptionState},
 };
 use tracing::{debug, info};
@@ -52,8 +52,8 @@ use tracing::{debug, info};
 use crate::{
     community::NO_ROOM_FOR_OWN,
     db::{
-        community::Received, community_placements::Placing, community_posting::NotPlaced,
-        community_threads, now_ms,
+        community::Received, community_asking::AskState, community_placements::Placing,
+        community_posting::NotPlaced, community_threads, now_ms,
     },
     node::Core,
 };
@@ -62,6 +62,12 @@ use crate::{
 const NO_NODE_HAS_READ: &str = "no node has read your node's list of this community's posts in \
     the last 24 hours. Your node signs the placement once one does, so that members' nodes have \
     their day to see it";
+
+/// Why it waits with a sponsorship that nobody asked for (ADR 0048, "Asking
+/// for a sponsor").
+const SPONSORED_SINCE: &str = "somebody sponsored that post after you said to place it, and you \
+    hadn't asked for a sponsor. Say again that it should be placed there, and your node does it \
+    with that sponsorship";
 
 #[cfg(test)]
 thread_local! {
@@ -94,6 +100,7 @@ impl Core {
         let now = now_ms();
         self.placeable(&post)?;
         self.writer_ready(community)?;
+        self.end_past_ask(community, &post, now)?;
         if self.db.membership_settled(community)? {
             self.db
                 .check_place(community, &self.signer.identity(), &post, now)?;
@@ -118,9 +125,13 @@ impl Core {
     /// signed yet. From when this succeeds the node never signs it. One
     /// the node has signed, or is signing as this comes, isn't taken back:
     /// the owner is told it's too late.
+    ///
+    /// A request for a sponsor that it waits for is taken back with it. The
+    /// person asked is told within a minute (`tell_asks`).
     pub(crate) fn cancel_placing(&self, community: &CommunityId, post: &ObjectId) -> Result<()> {
         let _turn = self.placing_turn();
-        if !self.db.forget_placing(community, post)? {
+        let asked = self.db.end_ask(community, post, AskState::Back, now_ms())?;
+        if !self.db.forget_placing(community, post)? && asked.is_none() {
             let owner = self.signer.identity();
             let signed = self
                 .db
@@ -226,7 +237,15 @@ impl Core {
             let (signed, media, placing) = match checked {
                 Ok(checked) => checked,
                 // It's there, as when it was asked for twice: nothing waits.
-                Err(e) if NotPlaced::why(&e) == Some(NotPlacedYet::There) => {
+                // So it is less than a day after it was placed, when nobody
+                // can ask for it again: this node stopped right after it
+                // had signed.
+                Err(e)
+                    if matches!(
+                        NotPlaced::why(&e),
+                        Some(NotPlacedYet::There | NotPlacedYet::TooSoon)
+                    ) =>
+                {
                     self.db.forget_placing(community, &post)?;
                     continue;
                 }
@@ -235,6 +254,15 @@ impl Core {
                     continue;
                 }
             };
+            // A sponsorship that nobody asked for, or that came after a
+            // request was over, waits for the owner's word.
+            if let Authority::Sponsorship { sponsorship, .. } = &placing.authority
+                && !self.db.goes_sponsored(community, &post, sponsorship, now)?
+            {
+                debug!(%community, post = %post.fmt_short(), "sponsored, and not asked for");
+                continue;
+            }
+            let authority = placing.authority.clone();
             #[cfg(test)]
             BEFORE_SIGNING.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -243,6 +271,7 @@ impl Core {
             });
             match self.sign_placement(community, post, &signed, media, placing) {
                 Ok(id) => {
+                    self.ask_placed(community, &post, &authority, now)?;
                     self.db.forget_placing(community, &post)?;
                     placed.push((post, id));
                 }
@@ -499,6 +528,12 @@ impl Core {
             .and_then(|_| self.may_place(community, post, now));
         let why = match allowed {
             Err(e) => format!("{e:#}"),
+            Ok(Placing {
+                authority: Authority::Sponsorship { sponsorship, .. },
+                ..
+            }) if !self.db.goes_sponsored(community, post, &sponsorship, now)? => {
+                SPONSORED_SINCE.into()
+            }
             Ok(_)
                 if self
                     .db
@@ -854,7 +889,8 @@ mod tests {
     /// Then a node reads Kim's list, and her node's round checks each
     /// again before it signs: only the fourth and fifth are placed. The
     /// second's request is dropped; the third's goes on waiting and says
-    /// why, and is placed once Bob sponsors the post. Leaving the
+    /// why. Bob sponsors that post, which she hadn't asked for: it waits for
+    /// her word, and is placed with his once she says so. Leaving the
     /// community forgets what still waits.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_waiting_placement_is_checked_again_when_it_is_signed() {
@@ -951,11 +987,21 @@ mod tests {
         }
         assert_eq!(core.db.placing_asked(&c).unwrap(), vec![spelt]);
 
-        // Bob sponsors it: placed in the next round, under his.
+        // Bob sponsors it. She hadn't asked for that, so it's placed once
+        // she says so again (ADR 0048, "Asking for a sponsor").
         sponsor(&bob, spelt);
         core.placements_round(&c).unwrap();
         let (held, why) = stands(&kim, &c, &spelt);
+        assert_eq!((held.len(), why.as_deref()), (0, Some(SPONSORED_SINCE)));
+        assert!(core.place(&c, spelt).unwrap().is_some());
+        let (held, why) = stands(&kim, &c, &spelt);
         assert!(held.len() == 1 && why.is_none(), "{held:?} {why:?}");
+        // Had her node stopped right after it signed, the request would be
+        // here still. It's done, and doesn't place the post again a day
+        // later.
+        core.db.ask_placing(&c, &spelt, now_ms()).unwrap();
+        core.placements_round(&c).unwrap();
+        assert_eq!(core.db.placing_asked(&c).unwrap(), Vec::new());
 
         // What still waits is forgotten with the subscription. The last
         // read of the list is 25 hours old by now.

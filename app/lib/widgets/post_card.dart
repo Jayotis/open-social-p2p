@@ -6,6 +6,7 @@ import '../format.dart';
 import '../node.dart';
 import '../osp_codes.dart';
 import '../report.dart';
+import '../screens/ask_sponsor_screen.dart';
 import '../screens/image_screen.dart';
 import '../screens/player_screen.dart';
 import '../screens/profile_screen.dart';
@@ -76,15 +77,34 @@ class PostCard extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     final to = await pickCommunity(context, node, post: post.id);
     if (to == null) return;
-    try {
-      await node.app.communityPlace(id: to.id, post: post.id);
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text("Couldn't post it in ${to.name}: ${describeError(e)}"),
-        ),
+    if (to.may == CommunityMayPost.needsSponsor) {
+      if (!context.mounted) return;
+      final ask = await askSponsor(
+        context,
+        node,
+        community: to.id,
+        name: to.name,
+        post: post,
       );
-      return;
+      // Without one she may have gone back while it was on its way.
+      if (ask != null) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(askedNowWords(ask, to.name))),
+        );
+      }
+    } else {
+      try {
+        await node.app.communityPlace(id: to.id, post: post.id);
+      } catch (e) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              "Couldn't post it in ${to.name}: ${describeError(e)}",
+            ),
+          ),
+        );
+        return;
+      }
     }
     try {
       await node.readPlaces(post.id);

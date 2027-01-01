@@ -41,10 +41,11 @@ use osp_proto::{
     framing::{read_frame, write_frame},
     machine::MAX_LISTED_POSTS,
     rpc::{
-        ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest, ClientResponse,
-        DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, LinkedReply,
-        PeerRecord, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo,
-        ReplyStatus, SentReplyInfo, SentStatus, StatusInfo, TrustInfo,
+        ActivityEntry, ActivityPerson, ActivityWhat, AskInfo, AskStanding, BlockTarget,
+        ClientRequest, ClientResponse, DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer,
+        IconChange, LinkedReply, NamedPerson, NotGiven, PeerRecord, ProfileInfo, ProfileItemKind,
+        Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, SentReplyInfo, SentStatus,
+        StatusInfo, TrustInfo,
     },
     social::ReplyPolicy,
 };
@@ -621,6 +622,35 @@ enum CommunityCommand {
         post: osp_proto::ObjectId,
         author: PublicKey,
     },
+    /// The people who can sponsor a post there and whom you can ask
+    Sponsors { community: osp_proto::CommunityId },
+    /// Ask one of them to sponsor a post of yours. It goes to their node and
+    /// to no other, with your profile and the note. While it's open, for 14
+    /// days at most, your node places the post once it's sponsored
+    AskSponsor {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        sponsor: PublicKey,
+        /// A note for them, of 200 characters at most
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Take that back: no sponsorship that still comes places the post by
+    /// itself
+    AskSponsorBack {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
+    /// What others ask you to sponsor
+    SponsorRequests,
+    /// Sponsor the post of such a request, or say no to it
+    SponsorAnswer {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        answer: YesNo,
+    },
+    /// The sponsorships you gave there
+    Sponsorships { community: osp_proto::CommunityId },
     /// Place a post of yours in the community as a thread. You must be a
     /// Writer, moderator or founder there, or hold a sponsorship of the
     /// post from the last 14 days. It stays once two other members' nodes
@@ -1249,6 +1279,42 @@ async fn main() -> Result<()> {
             post,
             author,
         },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Sponsors { community }) => {
+            ClientRequest::CommunitySponsors { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::AskSponsor {
+            community,
+            post,
+            sponsor,
+            note,
+        }) => ClientRequest::CommunityAskSponsor {
+            community,
+            post,
+            sponsor,
+            note,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::AskSponsorBack { community, post }) => {
+            ClientRequest::CommunityAskSponsorBack { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::SponsorRequests) => ClientRequest::SponsorRequests,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::SponsorAnswer {
+            community,
+            post,
+            answer,
+        }) => ClientRequest::SponsorAnswer {
+            community,
+            post,
+            yes: matches!(answer, YesNo::Yes),
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Sponsorships { community }) => {
+            ClientRequest::CommunitySponsorships { community }
+        }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Place { community, post }) => {
             ClientRequest::CommunityPlace { community, post }
@@ -2742,6 +2808,32 @@ fn print_universe(snapshot: &osp_proto::universe::Snapshot) {
     }
 }
 
+/// Somebody, by their name if it's known.
+fn person(p: &NamedPerson) -> String {
+    match &p.name {
+        Some(name) => plain(name),
+        None => p.identity.fmt_short().to_string(),
+    }
+}
+
+/// How a request for a sponsor stands.
+fn ask_line(ask: &AskInfo) -> String {
+    let who = person(&ask.sponsor);
+    let day = osp_proto::rfc3339_from_ms(ask.asked_ms.max(0) as u64);
+    match ask.state {
+        AskStanding::OnItsWay => format!("asking {who}: their node hasn't answered yet"),
+        AskStanding::Asked => format!("asked {who} on {}", &day[..10]),
+        AskStanding::Sponsored => format!("{who} sponsored it"),
+        AskStanding::No => format!("{who} didn't take it on"),
+        AskStanding::Cant => format!("{who} can't sponsor there"),
+        AskStanding::OneOpen => {
+            format!("{who} had another request of yours there, and takes one at a time")
+        }
+        AskStanding::OutOfTime => format!("no answer from {who} in 14 days"),
+        AskStanding::Unknown => format!("asked {who}"),
+    }
+}
+
 fn print(resp: ClientResponse, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(&resp)?);
@@ -2993,6 +3085,73 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             println!(
                 "Sponsored. To withdraw it: osp community unsponsor <community> {sponsorship}"
             );
+        }
+        ClientResponse::SponsorsToAsk { people } => {
+            if people.is_empty() {
+                println!("Your node knows nobody to ask there.");
+            }
+            for p in people {
+                let follows = if p.followed { " (you follow them)" } else { "" };
+                println!("{}  {}{follows}", p.person.identity, person(&p.person));
+            }
+        }
+        ClientResponse::SponsorAsk { ask } => println!("{}", ask_line(&ask)),
+        ClientResponse::SponsorRequests { requests } => {
+            if requests.is_empty() {
+                println!("Nobody asks you to sponsor a post.");
+            }
+            for r in requests {
+                let community = r
+                    .community_name
+                    .map_or_else(|| r.community.to_string(), |name| plain(&name));
+                // A name is what somebody calls themselves.
+                let known = match (r.followed, r.member) {
+                    (true, _) => "you follow them",
+                    (false, true) => "a member there, and you don't follow them",
+                    (false, false) => "no member there, and you don't follow them",
+                };
+                println!(
+                    "{} ({}: {known}) asks about {} in {community}:",
+                    person(&r.author),
+                    r.author.identity.fmt_short(),
+                    r.post
+                );
+                println!("  {}", plain(&r.content));
+                if !r.note.is_empty() {
+                    println!("  Note: {}", plain(&r.note));
+                }
+                if let Some(at) = r.again_ms {
+                    let at = osp_proto::rfc3339_from_ms(at.max(0) as u64);
+                    println!("  You can sponsor there again from {at}.");
+                }
+            }
+        }
+        ClientResponse::NotGiven { why, again_ms } => println!(
+            "Not sponsored: {}",
+            match (why, again_ms) {
+                (NotGiven::Limit, Some(at)) => format!(
+                    "that's all for now. You can again from {}.",
+                    osp_proto::rfc3339_from_ms(at.max(0) as u64)
+                ),
+                (NotGiven::Limit, None) => "that's all for now.".into(),
+                (NotGiven::Cant, _) => "you can't sponsor there now.".into(),
+                (NotGiven::Gone, _) => {
+                    "that request is over: answered or taken back, or it ran out.".into()
+                }
+                (NotGiven::Unknown, _) => "your node didn't say why.".into(),
+            }
+        ),
+        ClientResponse::SponsorshipsGiven { given, again_ms } => {
+            for g in given {
+                let by = g
+                    .name
+                    .map_or_else(|| g.author.fmt_short().to_string(), |name| plain(&name));
+                println!("{}  {} by {by}: {:?}", g.sponsorship, g.post, g.state);
+            }
+            if let Some(at) = again_ms {
+                let at = osp_proto::rfc3339_from_ms(at.max(0) as u64);
+                println!("You can sponsor there again from {at}.");
+            }
         }
         ClientResponse::Placed { placement } => {
             println!(
@@ -4650,6 +4809,16 @@ fn item_text(item: &FeedItem) -> String {
         };
         let why = place.why.map(|w| format!(", {w:?}")).unwrap_or_default();
         let _ = writeln!(out, "  in {name}: {:?}{why}", place.state);
+        if let Some(ask) = &place.ask {
+            let _ = writeln!(out, "    {}", ask_line(ask));
+        }
+        if let Some(by) = &place.sponsored_by {
+            let by = person(by);
+            let _ = writeln!(
+                out,
+                "    sponsored by {by}: `osp community place` posts it there"
+            );
+        }
     }
     if !item.found_reshares.is_empty() {
         let names: Vec<String> = item

@@ -220,6 +220,47 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         sponsorship: ObjectId,
     },
+    /// The people who may sponsor in the community whom the owner can ask,
+    /// those they follow first (Doc 46, R5). Answered with
+    /// `SponsorsToAsk`.
+    CommunitySponsors {
+        community: crate::community::CommunityId,
+    },
+    /// Asks `sponsor` to sponsor the owner's `post` there (ADR 0048, 5.5):
+    /// their node and nobody else's. While that's open, a sponsorship of
+    /// the post places it by itself. `note`: at most
+    /// [`MAX_SPONSOR_NOTE_CHARS`](crate::social::MAX_SPONSOR_NOTE_CHARS)
+    /// characters. Answered with `SponsorAsk` once their node has answered,
+    /// or as it's being sent.
+    CommunityAskSponsor {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        sponsor: PublicKey,
+        #[serde(default)]
+        note: String,
+    },
+    /// The owner takes that request back: no sponsorship that still comes
+    /// places the post by itself. Answered with `Ok`, or with an error if
+    /// the post is placed already.
+    CommunityAskSponsorBack {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// What others ask the owner to sponsor. Answered with
+    /// `SponsorRequests`.
+    SponsorRequests,
+    /// The owner sponsors the post of such a request, or says no to it.
+    /// Answered with `Sponsored`, `Ok` for a no, or `NotGiven`.
+    SponsorAnswer {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        yes: bool,
+    },
+    /// The sponsorships the owner gave in the community. Answered with
+    /// `SponsorshipsGiven`.
+    CommunitySponsorships {
+        community: crate::community::CommunityId,
+    },
     /// Places the owner's `post` in the community as a thread (ADR 0049,
     /// 6.1). The owner must be a Writer, moderator or founder with
     /// standing, or hold a sponsorship of the post from the last 14 days.
@@ -1119,6 +1160,30 @@ pub enum ClientResponse {
     /// A sponsorship just signed.
     Sponsored {
         sponsorship: ObjectId,
+    },
+    /// Whom the owner can ask to sponsor a post there.
+    SponsorsToAsk {
+        people: Vec<SponsorToAsk>,
+    },
+    /// The request the owner made, and how it stands.
+    SponsorAsk {
+        ask: AskInfo,
+    },
+    SponsorRequests {
+        requests: Vec<SponsorRequest>,
+    },
+    /// The owner said yes, and the node didn't sign it.
+    NotGiven {
+        why: NotGiven,
+        /// When it may be given by itself, in Unix milliseconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again_ms: Option<i64>,
+    },
+    SponsorshipsGiven {
+        given: Vec<GivenSponsorship>,
+        /// When the owner can sponsor there again, if they can't now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again_ms: Option<i64>,
     },
     /// A placement just signed: not confirmed yet.
     Placed {
@@ -2312,7 +2377,9 @@ pub struct PlacedIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub state: PlacedState,
-    /// Why it isn't there yet, while it waits.
+    /// Why it isn't there yet, while it waits. Of one taken out, or that too
+    /// few saw in time: `NeedsSponsor` if it takes a sponsor to put it there
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<NotPlacedYet>,
     /// Until when one too few members' nodes saw in time is shown, in Unix
@@ -2323,11 +2390,142 @@ pub struct PlacedIn {
     /// there once it's resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Whom the owner asked last to sponsor it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskInfo>,
+    /// Who sponsored it there, if it's for the owner to say whether it's
+    /// posted: it never was, and no request of theirs for it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sponsored_by: Option<NamedPerson>,
+}
+
+/// Somebody, with their name as this node has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedPerson {
+    pub identity: PublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A request of the owner's for a sponsor (ADR 0048, 5.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskInfo {
+    pub sponsor: NamedPerson,
+    pub asked_ms: i64,
+    pub state: AskStanding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStanding {
+    /// Their node hasn't said yet that it has it.
+    OnItsWay,
+    /// They have it to look at.
+    Asked,
+    /// They sponsored it, and it's there.
+    Sponsored,
+    /// They didn't take it on.
+    No,
+    /// They can't sponsor there.
+    Cant,
+    /// A request of the owner's for another post there is open with them.
+    OneOpen,
+    /// No answer in 14 days.
+    OutOfTime,
+    /// Something a newer node tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Somebody who may sponsor in a community.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SponsorToAsk {
+    pub person: NamedPerson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BlobHash>,
+    /// The owner follows them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
+}
+
+/// Somebody asks the owner to sponsor a post of theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SponsorRequest {
+    pub community: crate::community::CommunityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_name: Option<String>,
+    /// Who asks, by the name in the profile that came along: what they call
+    /// themselves, and no more.
+    pub author: NamedPerson,
+    /// The owner follows them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
+    /// They're a member there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub member: bool,
+    pub post: ObjectId,
+    /// The post's words, and how many photos and videos it has.
+    pub content: String,
+    pub files: u32,
+    /// The code the post opens with, from its author's node.
+    pub code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub asked_ms: i64,
+    /// When the owner can sponsor there again, if they can't now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again_ms: Option<i64>,
+}
+
+/// Why the owner's node didn't sign a sponsorship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotGiven {
+    /// 10 are open there, or were given in the last 14 days.
+    Limit,
+    /// The owner can't sponsor there now, or the community is paused.
+    Cant,
+    /// The request isn't open any more: it was answered or taken back, or
+    /// ran out.
+    Gone,
+    /// Something a newer node tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A sponsorship the owner gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenSponsorship {
+    pub sponsorship: ObjectId,
+    pub post: ObjectId,
+    pub author: PublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub given_ms: i64,
+    pub state: GivenState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GivenState {
+    /// Its author can post with it.
+    Open,
+    /// It was posted with it.
+    Placed,
+    /// The owner withdrew it.
+    Withdrawn,
+    /// Its 14 days went by.
+    Over,
+    /// Something a newer node tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlacedState {
+    /// Nothing was asked for: `ask` or `sponsored_by` has what there is.
+    NotThere,
     /// Asked for, and not signed yet: nobody has it there.
     Waiting,
     /// There, and two members' nodes have yet to see it, within its first

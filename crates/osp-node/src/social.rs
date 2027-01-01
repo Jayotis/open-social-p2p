@@ -499,6 +499,24 @@ impl Core {
                 self.asked_trust(remote, &profile, &note)?;
                 SocialResponse::Ok
             }
+            SocialRequest::AskSponsor {
+                community,
+                post,
+                profile,
+                note,
+                open_ms,
+            } => SocialResponse::SponsorAsked {
+                answer: self
+                    .asked_to_sponsor(remote, &community, &post, &profile, &note, open_ms)?,
+            },
+            SocialRequest::AskSponsorBack { community, post } => {
+                self.asked_back(remote, &community, &post)?;
+                SocialResponse::Ok
+            }
+            SocialRequest::NotSponsored { community, post } => {
+                self.not_sponsored(remote, &community, &post)?;
+                SocialResponse::Ok
+            }
             SocialRequest::AskListing { profile } => {
                 self.asked_listing(remote, &profile)?;
                 SocialResponse::Ok

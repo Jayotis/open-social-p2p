@@ -2620,6 +2620,172 @@ impl OspApp {
         Ok(OspCode::Post { id, by }.to_string())
     }
 
+    /// Whom she can ask to sponsor a post in a community, those she follows
+    /// first (Doc 46, R5).
+    pub async fn community_sponsors(&self, id: String) -> Result<Vec<PossibleSponsor>> {
+        let ClientResponse::SponsorsToAsk { people } = self
+            .client
+            .request(&ClientRequest::CommunitySponsors {
+                community: community_id(&id)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySponsors");
+        };
+        Ok(people
+            .into_iter()
+            .map(|p| PossibleSponsor {
+                identity: p.person.identity.to_string(),
+                name: named(&p.person),
+                picture: p.picture.map(|blob| blob.to_string()),
+                followed: p.followed,
+            })
+            .collect())
+    }
+
+    /// Asks somebody to sponsor her post there: their node gets the post, her
+    /// profile and the note, and nobody else's does. While that's open, a
+    /// sponsorship of the post posts it there by itself.
+    pub async fn community_ask_sponsor(
+        &self,
+        id: String,
+        post: String,
+        sponsor: String,
+        note: String,
+    ) -> Result<SponsorAsk> {
+        let ClientResponse::SponsorAsk { ask } = self
+            .client
+            .request(&ClientRequest::CommunityAskSponsor {
+                community: community_id(&id)?,
+                post: object_id(&post)?,
+                sponsor: sponsor.parse()?,
+                note,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityAskSponsor");
+        };
+        Ok(ask.into())
+    }
+
+    /// She takes that back: nothing comes of it by itself any more.
+    pub async fn community_ask_sponsor_back(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityAskSponsorBack {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await
+    }
+
+    /// What others ask her to sponsor: people she knows first, and the newest
+    /// first.
+    pub async fn sponsor_requests(&self) -> Result<Vec<SponsorRequest>> {
+        let ClientResponse::SponsorRequests { requests } =
+            self.client.request(&ClientRequest::SponsorRequests).await?
+        else {
+            bail!("unexpected reply to SponsorRequests");
+        };
+        Ok(requests
+            .into_iter()
+            .map(|r| SponsorRequest {
+                community_name: community_name(r.community_name, &r.community),
+                community: r.community.to_string(),
+                author_identity: r.author.identity.to_string(),
+                author: named(&r.author),
+                followed: r.followed,
+                member: r.member,
+                post: r.post.to_string(),
+                text: r.content,
+                files: r.files,
+                code: r.code,
+                note: r.note,
+                asked_ms: r.asked_ms,
+                again_ms: r.again_ms,
+            })
+            .collect())
+    }
+
+    /// She sponsors the post of a request. Her name is on that for everybody
+    /// in the community.
+    pub async fn sponsor_post(&self, id: String, post: String) -> Result<SponsorOutcome> {
+        let answer = self
+            .client
+            .request(&ClientRequest::SponsorAnswer {
+                community: community_id(&id)?,
+                post: object_id(&post)?,
+                yes: true,
+            })
+            .await?;
+        Ok(match answer {
+            ClientResponse::Sponsored { .. } => SponsorOutcome {
+                came: SponsorCame::Sponsored,
+                again_ms: None,
+            },
+            ClientResponse::NotGiven { why, again_ms } => SponsorOutcome {
+                came: match why {
+                    rpc::NotGiven::Limit => SponsorCame::Limit,
+                    rpc::NotGiven::Cant => SponsorCame::Cant,
+                    rpc::NotGiven::Gone => SponsorCame::Gone,
+                    rpc::NotGiven::Unknown => SponsorCame::Unknown,
+                },
+                again_ms,
+            },
+            _ => bail!("unexpected reply to SponsorAnswer"),
+        })
+    }
+
+    /// She says no to one. Whoever asked is told so, and not why.
+    pub async fn decline_sponsoring(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::SponsorAnswer {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+            yes: false,
+        })
+        .await
+    }
+
+    /// The sponsorships she gave there, the newest first.
+    pub async fn community_sponsorships(&self, id: String) -> Result<SponsorshipsGiven> {
+        let ClientResponse::SponsorshipsGiven { given, again_ms } = self
+            .client
+            .request(&ClientRequest::CommunitySponsorships {
+                community: community_id(&id)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySponsorships");
+        };
+        Ok(SponsorshipsGiven {
+            given: given
+                .into_iter()
+                .map(|g| SponsorshipGiven {
+                    id: g.sponsorship.to_string(),
+                    post: g.post.to_string(),
+                    author: g.name.unwrap_or_else(|| no_name(&g.author)),
+                    author_identity: g.author.to_string(),
+                    given_ms: g.given_ms,
+                    state: match g.state {
+                        rpc::GivenState::Open => SponsorshipState::Open,
+                        rpc::GivenState::Placed => SponsorshipState::Placed,
+                        rpc::GivenState::Withdrawn => SponsorshipState::Withdrawn,
+                        rpc::GivenState::Over => SponsorshipState::Over,
+                        rpc::GivenState::Unknown => SponsorshipState::Unknown,
+                    },
+                })
+                .collect(),
+            again_ms,
+        })
+    }
+
+    /// She withdraws one: a post that's still to come there doesn't any more.
+    pub async fn withdraw_sponsorship(&self, id: String, sponsorship: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityWithdrawSponsorship {
+            community: community_id(&id)?,
+            sponsorship: object_id(&sponsorship)?,
+        })
+        .await
+    }
+
     /// A link to a community, to a thread in it, or to a reply in that (Doc
     /// 46, R6), with this node as where to read it: whoever gets it learns
     /// that this node carries the community.
@@ -4055,15 +4221,148 @@ pub struct PostInCommunity {
     pub id: String,
     pub name: String,
     pub state: PostInState,
-    /// Why it isn't there yet, while it waits.
+    /// Why it isn't there yet, while it waits; of one that was there before,
+    /// `Sponsor` if it takes somebody to put it there again.
     pub why: Option<PostWaitsFor>,
     /// Until when one too few members' nodes saw in time is shown.
     pub until_ms: Option<i64>,
     /// The community is paused: what she does about it goes there later.
     pub paused: bool,
+    /// Whom she asked last to sponsor it there.
+    pub ask: Option<SponsorAsk>,
+    /// Who sponsored it there, by name, if it never was there and it's for
+    /// her to say whether it's posted.
+    pub sponsored_by: Option<String>,
+}
+
+/// A request of hers for a sponsor (Doc 46, R5).
+pub struct SponsorAsk {
+    pub sponsor_identity: String,
+    /// Their name, or the start of their ID.
+    pub sponsor: String,
+    pub asked_ms: i64,
+    pub state: SponsorAskState,
+}
+
+pub enum SponsorAskState {
+    /// Their node hasn't said yet that it has it.
+    OnItsWay,
+    Asked,
+    Sponsored,
+    No,
+    /// They can't sponsor there.
+    Cant,
+    /// Another request of hers there is open with them.
+    OneOpen,
+    OutOfTime,
+    Unknown,
+}
+
+impl From<rpc::AskInfo> for SponsorAsk {
+    fn from(ask: rpc::AskInfo) -> Self {
+        use rpc::AskStanding as Standing;
+        Self {
+            sponsor_identity: ask.sponsor.identity.to_string(),
+            sponsor: named(&ask.sponsor),
+            asked_ms: ask.asked_ms,
+            state: match ask.state {
+                Standing::OnItsWay => SponsorAskState::OnItsWay,
+                Standing::Asked => SponsorAskState::Asked,
+                Standing::Sponsored => SponsorAskState::Sponsored,
+                Standing::No => SponsorAskState::No,
+                Standing::Cant => SponsorAskState::Cant,
+                Standing::OneOpen => SponsorAskState::OneOpen,
+                Standing::OutOfTime => SponsorAskState::OutOfTime,
+                Standing::Unknown => SponsorAskState::Unknown,
+            },
+        }
+    }
+}
+
+/// Somebody's name, or the start of their ID, as everywhere in a community.
+fn named(person: &rpc::NamedPerson) -> String {
+    person
+        .name
+        .clone()
+        .unwrap_or_else(|| no_name(&person.identity))
+}
+
+/// Somebody she can ask to sponsor a post.
+pub struct PossibleSponsor {
+    pub identity: String,
+    pub name: String,
+    pub picture: Option<String>,
+    pub followed: bool,
+}
+
+/// Somebody asks her to sponsor a post of theirs.
+pub struct SponsorRequest {
+    pub community: String,
+    pub community_name: String,
+    pub author_identity: String,
+    /// What they call themselves.
+    pub author: String,
+    /// She follows them.
+    pub followed: bool,
+    /// They're a member there.
+    pub member: bool,
+    pub post: String,
+    pub text: String,
+    /// Photos and videos it has.
+    pub files: u32,
+    /// What the post opens with, from its author's node.
+    pub code: String,
+    pub note: String,
+    pub asked_ms: i64,
+    /// When she can sponsor there again, if she can't now.
+    pub again_ms: Option<i64>,
+}
+
+/// What came of her yes to one.
+pub struct SponsorOutcome {
+    pub came: SponsorCame,
+    /// When she can sponsor there again, if that's why it wasn't signed.
+    pub again_ms: Option<i64>,
+}
+
+pub enum SponsorCame {
+    Sponsored,
+    /// 10 are open there, or were given in the last 14 days.
+    Limit,
+    /// She can't sponsor there now.
+    Cant,
+    /// It was answered or taken back already, or ran out.
+    Gone,
+    Unknown,
+}
+
+/// The sponsorships she gave in a community.
+pub struct SponsorshipsGiven {
+    pub given: Vec<SponsorshipGiven>,
+    /// When she can give one again, if she can't now.
+    pub again_ms: Option<i64>,
+}
+
+pub struct SponsorshipGiven {
+    pub id: String,
+    pub post: String,
+    pub author_identity: String,
+    pub author: String,
+    pub given_ms: i64,
+    pub state: SponsorshipState,
+}
+
+pub enum SponsorshipState {
+    Open,
+    Placed,
+    Withdrawn,
+    Over,
+    Unknown,
 }
 
 pub enum PostInState {
+    /// Nothing was asked for: `ask` or `sponsored_by` has what there is.
+    NotThere,
     Waiting,
     Unconfirmed,
     Confirmed,
@@ -4092,6 +4391,7 @@ impl From<rpc::PlacedIn> for PostInCommunity {
             id: p.community.to_string(),
             name: community_name(p.name, &p.community),
             state: match p.state {
+                State::NotThere => PostInState::NotThere,
                 State::Waiting => PostInState::Waiting,
                 State::Unconfirmed => PostInState::Unconfirmed,
                 State::Confirmed => PostInState::Confirmed,
@@ -4110,6 +4410,8 @@ impl From<rpc::PlacedIn> for PostInCommunity {
             }),
             until_ms: p.until_ms,
             paused: p.paused,
+            ask: p.ask.map(SponsorAsk::from),
+            sponsored_by: p.sponsored_by.as_ref().map(named),
         }
     }
 }

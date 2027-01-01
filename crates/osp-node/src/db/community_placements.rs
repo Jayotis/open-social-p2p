@@ -60,9 +60,9 @@ use osp_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Db, community_behind::Behind, community_posting::NotPlaced, community_sponsorship,
-    community_standing, community_threads, community_vouching, community_walk,
-    community_writer::parsed,
+    Db, blocks, community_asking::goes_sponsored, community_behind::Behind,
+    community_posting::NotPlaced, community_sponsorship, community_standing, community_threads,
+    community_vouching, community_walk, community_writer::parsed,
 };
 
 pub(super) const PLACEMENT: &str = "placement";
@@ -158,7 +158,8 @@ pub(super) const PLACEMENTS_STEP: &str = "
 
 /// Keeps the owner's request for `post` to be placed in `community`, if they
 /// subscribe to it: one made as they left would wait until they came back,
-/// and be done then without being asked for.
+/// and be done then without being asked for. Said again, it's from now: what
+/// was known by then counts (`Db::goes_sponsored`).
 pub(super) fn ask_placing(
     conn: &Connection,
     community: &CommunityId,
@@ -166,9 +167,10 @@ pub(super) fn ask_placing(
     now: i64,
 ) -> Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO community_placing (community, post, requested_ms)
+        "INSERT INTO community_placing (community, post, requested_ms)
          SELECT ?1, ?2, ?3
-         WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)",
+         WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)
+         ON CONFLICT (community, post) DO UPDATE SET requested_ms = excluded.requested_ms",
         params![community.to_string(), post.to_string(), now],
     )?;
     Ok(())
@@ -665,8 +667,8 @@ impl Db {
             .query_row(params![community.to_string(), since], |r| r.get(0))?)
     }
 
-    /// The owner asked at `now` for `post` to be placed in `community`.
-    /// Asked again, the first time stays.
+    /// The owner asked at `now` for `post` to be placed in `community`, or
+    /// asked again.
     pub(crate) fn ask_placing(
         &self,
         community: &CommunityId,
@@ -980,9 +982,11 @@ impl Db {
     /// Moderator or Founder with standing names why they are one, as a
     /// sponsorship would. Anyone else names a sponsorship of this post
     /// that the node holds, that counts, was signed in the last 14 days
-    /// and isn't withdrawn here. A post already placed here isn't placed
-    /// again while a placement of it is confirmed, or less than 24 hours
-    /// old; after that the new one names the last.
+    /// and isn't withdrawn here: of several, the newest that places it
+    /// without another word of theirs (`community_asking::goes_sponsored`),
+    /// or else the newest. None by somebody they blocked. A post already
+    /// placed here isn't placed again while a placement of it is confirmed,
+    /// or less than 24 hours old; after that the new one names the last.
     pub(crate) fn check_place(
         &self,
         community: &CommunityId,
@@ -1062,11 +1066,13 @@ impl Db {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut newest = None;
         for (id, signed) in sponsorships {
             let Some(s) = SponsorshipFacts::of(id.parse()?, &parsed(&signed)?) else {
                 continue;
             };
             if !s.covers(community, post, owner, now)
+                || blocks::blocks_account(&tx, &s.sponsor.to_string())?
                 || withdrawn(&tx, community, &s.id, &s.sponsor)?
                 || community_sponsorship::check(&tx, community, &s)? != BasisCheck::Holds
             {
@@ -1077,7 +1083,14 @@ impl Db {
             if !sponsorship::may_sponsor(&sponsor) {
                 continue;
             }
-            tx.commit()?;
+            if goes_sponsored(&tx, community, post, &s.id, now)? {
+                newest = Some(s);
+                break;
+            }
+            newest.get_or_insert(s);
+        }
+        tx.commit()?;
+        if let Some(s) = newest {
             return Ok(Placing {
                 authority: Authority::Sponsorship {
                     sponsorship: s.id,
@@ -1249,7 +1262,7 @@ pub(in crate::db) mod tests {
         }
     }
 
-    fn sponsored(s: &SignedObject) -> Authority {
+    pub(in crate::db) fn sponsored(s: &SignedObject) -> Authority {
         Authority::Sponsorship {
             sponsorship: s.id(),
             sponsor: s.signer(),
@@ -1317,7 +1330,12 @@ pub(in crate::db) mod tests {
         sign_at(by, Some(c), body, t)
     }
 
-    fn withdraw(by: &SecretKey, c: CommunityId, s: &SignedObject, t: i64) -> SignedObject {
+    pub(in crate::db) fn withdraw(
+        by: &SecretKey,
+        c: CommunityId,
+        s: &SignedObject,
+        t: i64,
+    ) -> SignedObject {
         let body = CommunityBody::SponsorshipWithdrawal(SponsorshipWithdrawal {
             sponsorship: s.id(),
         });
@@ -2090,7 +2108,9 @@ pub(in crate::db) mod tests {
         let p = post(&w.bob, "Tomatoes", t);
         db.ask_placing(&c, &p.id(), t).unwrap();
         db.ask_placing(&c, &p.id(), t + HOUR).unwrap();
-        assert_eq!(db.placing_asked_at(&c, &p.id()).unwrap(), Some(t));
+        // Said again, it's from then: what was known by then counts.
+        let asked = db.placing_asked_at(&c, &p.id()).unwrap();
+        assert_eq!(asked, Some(t + HOUR));
         assert!(db.end_subscription(&c).unwrap().is_some());
         assert!(kept(&db).is_empty());
         assert_eq!(db.placing_asked(&c).unwrap(), Vec::new());

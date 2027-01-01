@@ -472,6 +472,39 @@ fn requests() -> Vec<Sample> {
             &Q::CommunityWriterSuggestions { community: c },
         ),
         sent(
+            "App CommunitySponsors",
+            &Q::CommunitySponsors { community: c },
+        ),
+        sent(
+            "App CommunityAskSponsor",
+            &Q::CommunityAskSponsor {
+                community: c,
+                post: id(49),
+                sponsor: key(2).public(),
+                note: "Could you have a look?".into(),
+            },
+        ),
+        sent(
+            "App CommunityAskSponsorBack",
+            &Q::CommunityAskSponsorBack {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent("App SponsorRequests", &Q::SponsorRequests),
+        sent(
+            "App SponsorAnswer",
+            &Q::SponsorAnswer {
+                community: c,
+                post: id(49),
+                yes: true,
+            },
+        ),
+        sent(
+            "App CommunitySponsorships",
+            &Q::CommunitySponsorships { community: c },
+        ),
+        sent(
             "App CommunitySponsor",
             &Q::CommunitySponsor {
                 community: c,
@@ -1096,6 +1129,13 @@ fn requests() -> Vec<Sample> {
     out
 }
 
+fn bob() -> crate::rpc::NamedPerson {
+    crate::rpc::NamedPerson {
+        identity: key(2).public(),
+        name: Some("Bob".into()),
+    }
+}
+
 fn answers() -> Vec<Sample> {
     use ClientResponse as A;
     let c = CommunityId::from_bytes([30; 32]);
@@ -1386,6 +1426,8 @@ fn answers() -> Vec<Sample> {
                             why: Some(crate::rpc::NotPlacedYet::NobodyRead),
                             until_ms: None,
                             paused: false,
+                            ask: None,
+                            sponsored_by: None,
                         },
                         crate::rpc::PlacedIn {
                             community: c,
@@ -1394,6 +1436,12 @@ fn answers() -> Vec<Sample> {
                             why: None,
                             until_ms: Some(1_767_225_600_000),
                             paused: false,
+                            ask: Some(crate::rpc::AskInfo {
+                                sponsor: bob(),
+                                asked_ms: 1_764_633_600_000,
+                                state: crate::rpc::AskStanding::No,
+                            }),
+                            sponsored_by: Some(bob()),
                         },
                     ],
                     ..feed_item_bare()
@@ -1529,6 +1577,66 @@ fn answers() -> Vec<Sample> {
                     nominators: 2,
                     served_here: true,
                 }],
+            },
+        ),
+        sent(
+            "App answer SponsorsToAsk",
+            &A::SponsorsToAsk {
+                people: vec![crate::rpc::SponsorToAsk {
+                    person: bob(),
+                    picture: None,
+                    followed: true,
+                }],
+            },
+        ),
+        sent(
+            "App answer SponsorAsk",
+            &A::SponsorAsk {
+                ask: crate::rpc::AskInfo {
+                    sponsor: bob(),
+                    asked_ms: 1_764_633_600_000,
+                    state: crate::rpc::AskStanding::OnItsWay,
+                },
+            },
+        ),
+        sent(
+            "App answer SponsorRequests",
+            &A::SponsorRequests {
+                requests: vec![crate::rpc::SponsorRequest {
+                    community: c,
+                    community_name: Some("Gardeners".into()),
+                    author: bob(),
+                    followed: true,
+                    member: true,
+                    post: id(49),
+                    content: "Tomatoes are in".into(),
+                    files: 1,
+                    code: "osp:post/31?by=OSP1".into(),
+                    note: "Could you have a look?".into(),
+                    asked_ms: 1_764_633_600_000,
+                    again_ms: Some(1_764_720_000_000),
+                }],
+            },
+        ),
+        sent(
+            "App answer NotGiven",
+            &A::NotGiven {
+                why: crate::rpc::NotGiven::Limit,
+                again_ms: Some(1_764_720_000_000),
+            },
+        ),
+        sent(
+            "App answer SponsorshipsGiven",
+            &A::SponsorshipsGiven {
+                given: vec![crate::rpc::GivenSponsorship {
+                    sponsorship: id(50),
+                    post: id(49),
+                    author: key(2).public(),
+                    name: Some("Kim".into()),
+                    given_ms: 1_764_633_600_000,
+                    state: crate::rpc::GivenState::Placed,
+                }],
+                again_ms: None,
             },
         ),
         sent(

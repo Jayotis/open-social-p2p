@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     binding::BoundEndpoint,
+    community::CommunityId,
     object::{ObjectId, SignedObject},
     types::BlobHash,
 };
@@ -26,6 +27,10 @@ pub const MAX_REQUEST_LEN: u32 = 64 * 1024;
 /// Longest note sent with a request to be a trusted follower, in
 /// characters (ADR 0013).
 pub const MAX_TRUST_NOTE_CHARS: usize = 200;
+
+/// Longest note sent with a request for a sponsor, in characters (ADR 0048,
+/// 5.5).
+pub const MAX_SPONSOR_NOTE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -91,6 +96,35 @@ pub enum SocialRequest {
     /// [`MAX_TRUST_NOTE_CHARS`] characters. A valid request gets `Ok`
     /// whatever becomes of it, so the asking node never learns the answer.
     AskTrust { profile: SignedObject, note: String },
+    /// "My owner asks yours to sponsor a post of theirs in a community" (ADR
+    /// 0048, 5.5): between the two nodes, and in no record of the community.
+    /// `post` is the signed post, which is public already; `profile` its
+    /// author's signed profile, which must list the sending node; `note` at
+    /// most [`MAX_SPONSOR_NOTE_CHARS`] characters. `open_ms`: how much longer
+    /// the request is open, in milliseconds, so that both sides end it
+    /// together, whatever their clocks say. Answered with
+    /// [`SocialResponse::SponsorAsked`], for the same post again as the
+    /// first time.
+    AskSponsor {
+        community: CommunityId,
+        post: SignedObject,
+        profile: SignedObject,
+        note: String,
+        open_ms: u64,
+    },
+    /// "My owner takes that back": what this node asked with `AskSponsor`.
+    /// `Ok`, whether or not it was still open.
+    AskSponsorBack {
+        community: CommunityId,
+        post: ObjectId,
+    },
+    /// "My owner won't sponsor that post": the plain no to an `AskSponsor`,
+    /// from the node that was asked. `Ok`, whether or not it was still open.
+    /// A yes is the sponsorship itself, in the community.
+    NotSponsored {
+        community: CommunityId,
+        post: ObjectId,
+    },
     /// "How can I reach your other endpoints?" (ADR 0014). `direct` is the
     /// sender's direct endpoint, if its rule allows a direct connection with
     /// this node; without it, this node's endpoint refuses the sender's.
@@ -253,6 +287,25 @@ pub enum ReplyState {
     Deleted,
 }
 
+/// What a node says to being asked for a sponsorship. It goes by the
+/// community's records alone: whether its owner can sponsor there. That they
+/// paused the community, or blocked whoever asks, changes no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SponsorAnswer {
+    /// Its owner has it to look at.
+    Asked,
+    /// Its owner can't sponsor in that community.
+    Cant,
+    /// A request of the same person for another post there is open.
+    OneOpen,
+    /// Its owner said no to that post already.
+    No,
+    /// Something a newer node says.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum SocialResponse {
@@ -302,6 +355,10 @@ pub enum SocialResponse {
     /// for this node's owner, one per voucher, newest first.
     Vouches {
         vouches: Vec<CarriedVouch>,
+    },
+    /// The answer to `AskSponsor`.
+    SponsorAsked {
+        answer: SponsorAnswer,
     },
     /// This node's media endpoint, and its direct one if its rule allows.
     /// `circuit` is how to reach its media through its hop instead, once it

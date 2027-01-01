@@ -10,6 +10,7 @@ import '../widgets/person_tile.dart';
 import '../widgets/post_card.dart';
 import '../widgets/sky_bar.dart';
 import 'community_look_screen.dart';
+import 'sponsoring_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// The Front Page (ADR 0046 §3.5), behind a switch in Advanced until P12's
@@ -151,7 +152,8 @@ class _FrontPageTabState extends State<FrontPageTab> {
     ),
   );
 
-  /// The switch between the two views, and under Joined her subscriptions.
+  /// The switch between the two views, and under Joined her subscriptions
+  /// and what's asked of her there.
   Widget _header() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -172,6 +174,7 @@ class _FrontPageTabState extends State<FrontPageTab> {
         onSelectionChanged: (to) => setState(() => _joined = to.single),
       ),
       if (_joined) _subscriptions(),
+      if (_joined) SponsorRequestsRow(node: widget.node, open: widget.open),
     ],
   );
 
