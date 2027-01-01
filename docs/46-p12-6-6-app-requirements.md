@@ -323,12 +323,17 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 - **"New" goes by when a reply came to her node,** not by its date. A reply written on Monday that arrives on Wednesday is new on Wednesday.
 - **A reply that isn't shown and has nothing under it is left out.** A line that stands in for it is there for what people answered.
 - **A blocked or listed person's reactions aren't counted.**
-- **Counting stops at 1,000:** "1000+ replies". A thread somebody filled costs a page no more than that.
+- **Counting stops at 1,000:** "1000+ replies". It also stops after 2,000 lines of a thread, reactions among them, and then says "+" too.
+- **A thread is listed once,** by the placement whose post is here. Anyone can sign a placement of somebody else's post, and a node keeps it without showing anything for it.
 - **An empty list fills by itself.** The button for what's new is there so that nothing moves under her finger, and there nothing can.
 - **On a page about one reply** the post is a line that opens the whole thread, and only the reply it goes on from stands at the top. The ones above it show when she asks.
-- **Opening a photo or video asks the nodes that carry the community,** and takes turns with the round's pulls. If only communities' posts name a file, the ordinary way never asks for it. A test on real nodes has a followed person's node stand by, which would notice.
+- **Opening a photo or video in a community asks the nodes that carry it, and nobody else,** also when she follows its author and has the post in Home. The app says in which community a file is opened, and the ordinary way isn't taken from there. A test on real nodes has a followed person's node stand by, which would notice.
+- **It comes beside the rounds.** Neither waits for the other, and nothing on its way is fetched twice.
+- **Going on with one branch on its own page** doesn't count as having looked at the thread: what's new elsewhere in it stays new.
 
 **Seen on two phones,** one on Android 16 and one on Android 12, with four temporary nodes on one computer: a photo and a video placed in a community came to the others in the next round and opened there; 24 replies, read a page at a time; a branch six deep, followed to its end on a page of its own; someone new could react, and was refused text.
+
+**Costs more than it will have to,** and is on the list for later with its figures: the list of posts reads one line for every placed post of the communities it shows, and a page of a thread reads past every reaction among its answers.
 
 **Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
 

@@ -133,6 +133,14 @@ abstract class OspApp implements RustOpaqueInterface {
     required String post,
   });
 
+  /// `media_url`, for a file of a post in a community: the node gets one
+  /// it lacks from that community's nodes, and nobody else hears of it.
+  Future<String> communityMediaUrl({
+    required String id,
+    required String blob,
+    required String mediaType,
+  });
+
   /// Whether `text` is one emoji, which is drawn as a reaction.
   bool communityOneEmoji({required String text});
 
@@ -484,6 +492,12 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Stops trusting someone, on every node they were trusted on.
   Future<void> untrust({required String identity});
+
+  /// `wait_for_media`, for a file of a post in a community.
+  Future<void> waitForCommunityMedia({
+    required String id,
+    required String blob,
+  });
 
   /// Waits until the node has the start of a blob, asking it to fetch
   /// the blob if it hasn't, so a player can start on it. The rest
@@ -1233,6 +1247,9 @@ class CommunityPostItem {
   final CommunityNotShown? notShown;
   final bool confirmed;
 
+  /// The owner paused the community, so nothing new comes.
+  final bool paused;
+
   /// Since when its thread takes no new replies. None while it's open.
   final PlatformInt64? closedMs;
 
@@ -1255,6 +1272,7 @@ class CommunityPostItem {
     this.post,
     this.notShown,
     required this.confirmed,
+    required this.paused,
     this.closedMs,
     required this.replies,
     this.newReplies,
@@ -1272,6 +1290,7 @@ class CommunityPostItem {
       post.hashCode ^
       notShown.hashCode ^
       confirmed.hashCode ^
+      paused.hashCode ^
       closedMs.hashCode ^
       replies.hashCode ^
       newReplies.hashCode ^
@@ -1291,6 +1310,7 @@ class CommunityPostItem {
           post == other.post &&
           notShown == other.notShown &&
           confirmed == other.confirmed &&
+          paused == other.paused &&
           closedMs == other.closedMs &&
           replies == other.replies &&
           newReplies == other.newReplies &&
@@ -2230,6 +2250,10 @@ class Media {
   /// Whether the home node already has it, so playback can start at once.
   final bool onNode;
 
+  /// Whether it has the still image, for a community's post. The lists
+  /// show it then, and ask for nothing.
+  final bool? stillOnNode;
+
   const Media({
     required this.isVideo,
     required this.blob,
@@ -2240,6 +2264,7 @@ class Media {
     this.durationMs,
     this.thumbnailBlob,
     required this.onNode,
+    this.stillOnNode,
   });
 
   @override
@@ -2252,7 +2277,8 @@ class Media {
       height.hashCode ^
       durationMs.hashCode ^
       thumbnailBlob.hashCode ^
-      onNode.hashCode;
+      onNode.hashCode ^
+      stillOnNode.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2267,7 +2293,8 @@ class Media {
           height == other.height &&
           durationMs == other.durationMs &&
           thumbnailBlob == other.thumbnailBlob &&
-          onNode == other.onNode;
+          onNode == other.onNode &&
+          stillOnNode == other.stillOnNode;
 }
 
 /// The owner's own totals.

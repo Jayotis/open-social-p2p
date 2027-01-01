@@ -571,6 +571,11 @@ pub(crate) struct Core {
     /// Held while subscribed communities are pulled, so two rounds never
     /// move the same cursor (ADR 0045 §2.4).
     pub pulling_communities: tokio::sync::Mutex<()>,
+    /// Held while communities' files to fetch are picked, and not while
+    /// they come: a round's, and one the owner waits for.
+    pub(crate) picking_files: tokio::sync::Mutex<()>,
+    /// Communities' files that were picked and aren't here yet.
+    pub(crate) on_the_way: crate::community_distribution::OnTheWay,
     /// Held while a subscription changes state and its declaration is
     /// signed, so an unsubscription never misses the declaration it
     /// withdraws (ADR 0047 §4.1); while its check opens or ends or takes
@@ -1064,6 +1069,8 @@ impl Node {
             viewing: Viewing::new(sim.viewing_reuse, viewing::MAX_LIFE).counting(viewing_traffic),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
+            picking_files: tokio::sync::Mutex::new(()),
+            on_the_way: Default::default(),
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
             placing: std::sync::Mutex::new(()),
@@ -1672,6 +1679,15 @@ impl Node {
         self.core
             .ensure_blob(hash, BlobClass::Cache, declared)
             .await
+    }
+
+    /// `open_blob`, for one opened in a post of `community`.
+    pub async fn open_blob_in(
+        &self,
+        community: &osp_proto::CommunityId,
+        hash: &BlobHash,
+    ) -> Result<u64> {
+        self.core.open_community_file(community, hash).await
     }
 
     /// Downloads a blob of at most `size` bytes from specific nodes into

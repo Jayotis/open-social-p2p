@@ -133,6 +133,78 @@ void main() {
       expect(find.text("Show what's new"), findsNothing);
     });
 
+    testWidgets('asks for no file but a still that is on her node', (
+      tester,
+    ) async {
+      Media photo(String blob, {bool? still}) => Media(
+        isVideo: false,
+        blob: blob,
+        mediaType: 'image/webp',
+        size: 1000,
+        width: 4,
+        height: 3,
+        thumbnailBlob: 'still-$blob',
+        onNode: true,
+        stillOnNode: still,
+      );
+      app.posts = (_, _, _) => CommunityPostsPage(
+        posts: [
+          posted('a', media: [photo('one', still: true)]),
+          posted('b', media: [photo('two')]),
+        ],
+      );
+      await joined(tester);
+      expect(app.opened, [('gardeners', 'still-one')]);
+    });
+
+    testWidgets('a paused community is marked, and the order she chose is '
+        'kept', (tester) async {
+      final asked = <bool>[];
+      app.posts = (_, newest, _) {
+        asked.add(newest);
+        return CommunityPostsPage(posts: [posted('a', paused: true)]);
+      };
+      await joined(tester);
+      expect(find.text('Paused'), findsOneWidget);
+      await tester.tap(find.text('Latest talk'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Newest posts first'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await joined(tester);
+      expect(asked.first, false);
+      expect(asked.last, true);
+      expect(find.text('Newest posts'), findsOneWidget);
+      expectPlainWords(tester);
+    });
+
+    testWidgets("somebody's post is gone once she blocked them in its "
+        'thread', (tester) async {
+      var list = [posted('a', author: 'Bob'), posted('b', text: 'Second')];
+      app.posts = (_, _, _) => CommunityPostsPage(posts: list);
+      app.replies = (_, _) => view([], post: list.first);
+      await joined(tester);
+      await tester.tap(find.text('Bob'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More about Bob'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Block Bob'));
+      await tester.pumpAndSettle();
+      app.replies = (_, _) => view(
+        [],
+        post: posted('a', author: 'Bob', gone: CommunityNotShown.blocked),
+      );
+      list = [list.last];
+      await tester.tap(find.text('Block'));
+      await tester.pumpAndSettle();
+      expect(find.text('Someone you blocked'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Bob'), findsNothing);
+      expect(find.text('Second'), findsOneWidget);
+      expect(find.text("Show what's new"), findsNothing);
+    });
+
     testWidgets('an empty list fills by itself', (tester) async {
       var list = <CommunityPostItem>[];
       app.posts = (_, _, _) => CommunityPostsPage(posts: list);
@@ -332,6 +404,16 @@ void main() {
       await tester.tap(find.text('See the whole thread'));
       await tester.pumpAndSettle();
       expect(app.threadsAsked.last, (null, null));
+
+      // She leaves the whole thread, which counts as seen, and then the
+      // page about one branch, which doesn't: what's new elsewhere stays.
+      expect(app.looked, isEmpty);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(app.looked, [('tomatoes', 7)]);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(app.looked, [('tomatoes', 7)]);
     });
 
     testWidgets('new replies wait for her, and a button goes to the next', (

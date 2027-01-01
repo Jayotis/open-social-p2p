@@ -16,9 +16,9 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use osp_proto::{
-    BlobHash, CommunityBody, ObjectId, Payload, PublicKey,
+    BlobHash, CommunityBody, ObjectId, Payload, PublicKey, SignedObject,
     community::{CommunityId, thread_id},
     rpc::{
         CommunityAboutInfo, CommunityPerson, CommunityPost, CommunityReply, CommunityThreadPage,
@@ -29,6 +29,7 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
+    community_distribution::ForTheOwner,
     community_opened::OPENED_TIME,
     db::{
         community_lists::{COUNTED, Head, Shown, Under},
@@ -49,12 +50,19 @@ const LEVELS: u32 = 4;
 /// come. Other files opened earlier are fetched first, two at a time.
 const OPEN_TRIES: usize = 3;
 
+/// How often a file the owner waits for is looked at while a round fetches
+/// it.
+const ON_THE_WAY_CHECK: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// What the app is told of a file that didn't come.
 const NOT_HERE_NOW: &str = "no node that has this file could send it just now";
 
 /// People's names and pictures, each looked up once a page.
 #[derive(Default)]
 struct Names(HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>);
+
+/// A post as it's kept beside its placement, and whether that's confirmed.
+type Placed = (SignedObject, bool);
 
 /// A reply in a page, before its words for the app.
 struct Line {
@@ -103,15 +111,19 @@ impl Core {
             for head in heads {
                 let place = head.place(order);
                 at = Some(place.clone());
-                let post = self.community_post(&head, &mut names).await?;
-                let listed = match post.not_shown {
-                    None => true,
-                    Some(NotShown::Deleted | NotShown::Withdrawn) => {
-                        post.replies > 0 && !self.db.account_blocked(&head.author)?
-                    }
-                    Some(_) => false,
-                };
-                if !listed {
+                let (placed, not_shown) = self.head_state(&head)?;
+                // One that isn't listed has nothing counted for it.
+                if !matches!(
+                    not_shown,
+                    None | Some(NotShown::Deleted | NotShown::Withdrawn)
+                ) {
+                    continue;
+                }
+                let gone = not_shown.is_some();
+                let post = self
+                    .community_post(&head, placed, not_shown, &mut names)
+                    .await?;
+                if gone && post.replies == 0 {
                     continue;
                 }
                 if posts.len() == limit {
@@ -126,36 +138,56 @@ impl Core {
         }
     }
 
-    /// A post as it's shown, or why it isn't.
-    async fn community_post(&self, head: &Head, names: &mut Names) -> Result<CommunityPost> {
-        let (community, thread) = (&head.community, &head.thread);
-        let state = self.db.post_state(community, &head.post, &head.author)?;
+    /// The post kept at a thread's head, with whether it's confirmed, and
+    /// why the owner isn't shown it, if they aren't.
+    fn head_state(&self, head: &Head) -> Result<(Option<Placed>, Option<NotShown>)> {
+        use community_threads::PostState;
+        let state = self
+            .db
+            .post_state(&head.community, &head.post, &head.author)?;
         let placed = match state {
-            Some(community_threads::PostState::Shown) => self.db.placed_post(head)?,
+            Some(PostState::Shown) => self.db.placed_post(head)?,
             _ => None,
         };
-        let confirmed = placed.as_ref().is_some_and(|(_, confirmed)| *confirmed);
-        let mut item = None;
-        let not_shown = match (&placed, state) {
-            (Some((post, _)), _) => match self.db.post_not_shown(post)? {
-                Some(why) => Some(why),
-                None => {
-                    let mut shown = self
-                        .feed_item(post)
-                        .await?
-                        .context("what was placed isn't a post")?;
-                    if shown.actor_name.is_none() {
-                        shown.actor_name = self.shown_name(community, &head.author, names).await?.0;
-                    }
-                    item = Some(shown);
-                    None
-                }
-            },
-            (None, Some(community_threads::PostState::Deleted)) => Some(NotShown::Deleted),
-            (None, Some(community_threads::PostState::Withdrawn)) => Some(NotShown::Withdrawn),
+        let why = match (&placed, state) {
+            (Some((post, _)), _) => self.db.post_not_shown(post)?,
+            (None, Some(PostState::Deleted)) => Some(NotShown::Deleted),
+            (None, Some(PostState::Withdrawn)) => Some(NotShown::Withdrawn),
             (None, _) => Some(NotShown::Unconfirmed),
         };
-        let (replies, new_replies) = self.db.thread_counts(community, thread)?;
+        Ok((placed, why))
+    }
+
+    /// A post as it's shown, or why it isn't (`head_state`).
+    async fn community_post(
+        &self,
+        head: &Head,
+        placed: Option<Placed>,
+        not_shown: Option<NotShown>,
+        names: &mut Names,
+    ) -> Result<CommunityPost> {
+        let (community, thread) = (&head.community, &head.thread);
+        let confirmed = placed.as_ref().is_some_and(|(_, confirmed)| *confirmed);
+        let item = match (&placed, not_shown) {
+            (Some((post, _)), None) => {
+                let mut shown = self
+                    .feed_item(post)
+                    .await?
+                    .context("what was placed isn't a post")?;
+                if shown.actor_name.is_none() {
+                    shown.actor_name = self.shown_name(community, &head.author, names).await?.0;
+                }
+                for a in &mut shown.attachments {
+                    a.still = match &a.attachment.thumbnail {
+                        Some(still) => self.store.has(&still.blob).await?,
+                        None => false,
+                    };
+                }
+                Some(shown)
+            }
+            _ => None,
+        };
+        let (replies, new_replies, more) = self.db.thread_counts(community, thread)?;
         let reading = self.thread_reading(community, thread)?;
         let now = now_ms();
         Ok(CommunityPost {
@@ -167,6 +199,7 @@ impl Core {
             item,
             not_shown,
             confirmed,
+            paused: !self.db.subscription_active(community)?,
             closed_ms: self
                 .db
                 .closing_end(community, thread)?
@@ -175,7 +208,7 @@ impl Core {
                 .filter(|ms| *ms <= now),
             replies,
             new_replies,
-            may_lack: reading.look_for_more() || replies >= COUNTED,
+            may_lack: reading.look_for_more() || more,
             talk_ms: head.talk_ms,
         })
     }
@@ -194,16 +227,14 @@ impl Core {
         // First, so that what comes while the page is read is new next time.
         let upto = self.db.newest_record_seq()?;
         let mut names = Names::default();
-        let mut shown = None;
-        for head in self.db.heads_of(community, &thread)? {
-            let post = self.community_post(&head, &mut names).await?;
-            if post.not_shown.is_none() {
-                shown = Some(post);
-                break;
-            }
-            shown.get_or_insert(post);
-        }
-        let shown = shown.context("this node doesn't hold that post in this community")?;
+        let head = self
+            .db
+            .head_of(community, &thread)?
+            .context("this node doesn't hold that post in this community")?;
+        let (placed, not_shown) = self.head_state(&head)?;
+        let shown = self
+            .community_post(&head, placed, not_shown, &mut names)
+            .await?;
         let looked = self.db.thread_looked(community, &thread)?;
 
         // What a page under a reply stands under, from the top down.
@@ -314,7 +345,10 @@ impl Core {
             if lines.len() >= MAX_THREAD_ROWS {
                 break;
             }
-            lines[at].left = lines[at].left.saturating_sub(1);
+            // Past what's counted there are more, and not how many.
+            if answers < COUNTED {
+                lines[at].left = lines[at].left.saturating_sub(1);
+            }
             self.with_answers(answer, depth + 1, order, lines)?;
         }
         Ok(())
@@ -396,7 +430,10 @@ impl Core {
         community: &CommunityId,
         actor: &PublicKey,
     ) -> Result<Option<String>> {
-        if self.db.profile(actor)?.is_none() && !self.db.profile_may_go(community, actor)? {
+        let known = self.db.profile(actor)?.is_some();
+        if self.db.account_blocked(actor)?
+            || !(known || self.db.profile_may_go(community, actor)?)
+        {
             return Ok(None);
         }
         Ok(self
@@ -482,39 +519,133 @@ impl Core {
         Ok(Default::default())
     }
 
-    /// Opens `blob`, a file that only `community`'s posts name here, for
-    /// the owner, who waits for it: noted as opened, and fetched now, by
-    /// the way a round fetches such a file (ADR 0047, the route's
-    /// correction). Peers are asked from the viewing endpoint for the
-    /// files the owner opened, never from this node's own address.
+    /// Opens `blob`, a file of one of `community`'s posts, for the owner,
+    /// who waits for it: noted as opened, and fetched now if it isn't here,
+    /// by the way a round fetches such a file (ADR 0047, the route's
+    /// correction). Peers are asked from the viewing endpoint for the files
+    /// the owner opened, never from this node's own address, and nobody
+    /// outside the community is asked, whoever else has posted the file.
     ///
-    /// It takes its turn with the rounds, so nothing is fetched twice, and
-    /// it waits for a round that's going. Files opened before it come
-    /// first, so it tries a few times.
+    /// It comes beside the rounds (`fetch_files`). One that a round is
+    /// fetching already is waited for, not fetched twice.
     pub(crate) async fn open_community_file(
         &self,
         community: &CommunityId,
         blob: &BlobHash,
     ) -> Result<u64> {
+        self.subscribed_here(community)?;
+        ensure!(
+            self.db.community_file_size(community, blob)?.is_some(),
+            "no post of that community here includes that file"
+        );
         self.db.note_community_opened(community, blob, now_ms())?;
         for _ in 0..OPEN_TRIES {
-            let _turn = self.pulling_communities.lock().await;
+            while self.on_the_way.has(blob) {
+                tokio::time::sleep(ON_THE_WAY_CHECK).await;
+            }
             if let Some(size) = self.store.stored_size(blob).await? {
                 return Ok(size);
             }
+            ensure!(
+                self.db.subscription_active(community)?,
+                "that community is paused here, so its files aren't fetched"
+            );
+            let _owners = ForTheOwner(&self.on_the_way);
             let mut time = OPENED_TIME;
             if let Err(e) = self.opened_round(community, &[], &mut time).await {
                 debug!("asking about a file just opened: {e:#}");
             }
             let mut budget = self.community_budget(now_ms())?;
-            self.fetch_community_files(community, &mut budget).await?;
-            if let Some(size) = self.store.stored_size(blob).await? {
-                return Ok(size);
-            }
-            if !self.db.subscription_active(community)? {
-                break;
-            }
+            self.fetch_files(community, &mut budget, Some(blob)).await?;
         }
-        bail!("{NOT_HERE_NOW}")
+        self.store.stored_size(blob).await?.context(NOT_HERE_NOW)
+    }
+}
+
+#[cfg(all(test, feature = "sim"))]
+mod tests {
+    use std::time::Duration;
+
+    use osp_proto::rpc::{ClientRequest, ClientResponse};
+
+    use super::*;
+    use crate::{
+        Config, Node, SimSettings,
+        simnet::{Link, SimNet},
+    };
+
+    /// Alice's node posts two files in Gardeners. Kim's node holds the turn
+    /// its rounds take, as through a round whose own files take long. The
+    /// file Kim opens comes all the same. The other is on its way for a
+    /// round, so she waits for that and it isn't fetched twice: it's here
+    /// once the round is done with it, or she's told that it can't be had.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_the_owner_opens_comes_beside_a_round() {
+        crate::community::set_network_wait(Duration::from_millis(500));
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(664);
+        let start = async |name: &str| {
+            let home = dir.path().join(name);
+            let mut config = Config::local_test(name);
+            config.endpoints.enabled = true;
+            Node::init(&home, &config).unwrap();
+            let sim = SimSettings {
+                network: Some(net.link(Link::default())),
+                ..SimSettings::default()
+            };
+            Node::spawn_sim(&home, sim).await.unwrap()
+        };
+        let (alice, kim) = (start("alice").await, start("kim").await);
+        let found = ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alice.identity()],
+        };
+        let ClientResponse::Community { id } = alice.handle(found).await else {
+            panic!("no community");
+        };
+        let alices = alice.media_addr().await.unwrap().id;
+        kim.subscribe_community(&id, Some(alices)).await.unwrap();
+        // With something of Alice's, Kim's node learns where hers is.
+        alice.post_community_note(&id, "hello", Vec::new()).unwrap();
+        kim.pull_communities().await.unwrap();
+        kim.pull_communities().await.unwrap();
+        let mut files = Vec::new();
+        for n in 0..2u8 {
+            let path = dir.path().join(format!("file{n}"));
+            std::fs::write(&path, vec![n + 1; 48 << 10]).unwrap();
+            let file = alice.import_community_file(&id, &path).await.unwrap();
+            let note = alice.post_community_note(&id, "seeds", vec![file]).unwrap();
+            let note = alice.community_record(&note).unwrap().unwrap();
+            kim.receive_community(&note, None).unwrap();
+            files.push(file.blob);
+        }
+        let core = &kim.core;
+        let within = |blob: BlobHash| {
+            tokio::time::timeout(Duration::from_secs(20), async move {
+                core.open_community_file(&id, &blob).await
+            })
+        };
+        let round = core.pulling_communities.lock().await;
+        let size = within(files[0]).await.expect("it waited for the round");
+        assert_eq!(size.unwrap(), 48 << 10);
+
+        let coming = core.on_the_way.begins(&id, &files[1], 48 << 10);
+        net.record_senders();
+        let early = tokio::time::timeout(
+            Duration::from_secs(1),
+            core.open_community_file(&id, &files[1]),
+        );
+        assert!(early.await.is_err(), "it didn't wait for what's coming");
+        assert!(
+            !net.senders().iter().any(|(_, to)| *to == alices),
+            "Alice's node was asked for it meanwhile"
+        );
+        drop(coming);
+        let size = within(files[1]).await.expect("it waited for the round");
+        assert_eq!(size.unwrap(), 48 << 10);
+        drop(round);
+        for node in [alice, kim] {
+            node.shutdown().await.unwrap();
+        }
     }
 }

@@ -248,6 +248,9 @@ impl Core {
             if picks.len() == at_most {
                 break;
             }
+            if self.on_the_way.has(&blob) {
+                continue;
+            }
             if !ready.is_empty() {
                 let sourcing = self.sourcing(community, &blob, free, waited, now)?;
                 if sourcing != Sourcing::Now && self.store.stored_size(&blob).await?.is_none() {
@@ -262,6 +265,7 @@ impl Core {
                 self.end_fill(community, FillEnd::Full)?;
                 break;
             }
+            budget.picked.insert(blob);
             self.db.note_fill_picked(community, &blob, now)?;
             self.community_diag.distribution_picked(Why::Fill);
             self.record(|| {

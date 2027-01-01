@@ -72,6 +72,34 @@ class FakeApp implements OspApp {
   @override
   Future<List<CommunitySub>> communitySubscriptions() async => subs;
 
+  /// The files asked for, each with the community it was opened in.
+  final opened = <(String?, String)>[];
+
+  @override
+  Future<String> mediaUrl({
+    required String blob,
+    required String mediaType,
+  }) async {
+    opened.add((null, blob));
+    throw Exception('no files here');
+  }
+
+  @override
+  Future<String> communityMediaUrl({
+    required String id,
+    required String blob,
+    required String mediaType,
+  }) async {
+    opened.add((id, blob));
+    throw Exception('no files here');
+  }
+
+  @override
+  Future<void> block({required String kind, required String id}) async {}
+
+  @override
+  SavedFeed? savedFeed() => null;
+
   @override
   Future<CommunityBudgetState> communityBudget() async =>
       const CommunityBudgetState(
@@ -91,14 +119,19 @@ class FakeApp implements OspApp {
 const day = Duration(days: 1);
 final start = DateTime(2026, 12, 1, 12).millisecondsSinceEpoch;
 
-Post ordinary(String id, String author, String text) => Post(
+Post ordinary(
+  String id,
+  String author,
+  String text, [
+  List<Media> media = const [],
+]) => Post(
   regions: const [],
   id: id,
   author: author,
   authorIdentity: 'id-$author',
   published: '2026-12-01T00:00:00Z',
   text: text,
-  media: const [],
+  media: media,
   resharerHosts: false,
   liked: false,
   opened: false,
@@ -112,6 +145,8 @@ CommunityPostItem posted(
   int? fresh,
   bool mayLack = false,
   int? closedMs,
+  bool paused = false,
+  List<Media> media = const [],
   CommunityNotShown? gone,
 }) => CommunityPostItem(
   community: 'gardeners',
@@ -120,9 +155,10 @@ CommunityPostItem posted(
   authorIdentity: 'id-$author',
   author: author,
   placedMs: start,
-  post: gone == null ? ordinary(id, author, text) : null,
+  post: gone == null ? ordinary(id, author, text, media) : null,
   notShown: gone,
   confirmed: true,
+  paused: paused,
   closedMs: closedMs,
   replies: replies,
   newReplies: fresh,

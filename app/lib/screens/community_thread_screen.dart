@@ -66,7 +66,9 @@ Future<void> openCommunityThread(
       ),
     ),
   );
-  await look.tell(node, community, post);
+  // A page about one reply shows a part of the thread, and nothing of the
+  // rest was seen on it.
+  if (under == null) await look.tell(node, community, post);
 }
 
 /// Levels that are indented. What's under the last of them opens as a page
@@ -924,7 +926,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (widget.under == null)
-          _PostHead(node: _node, item: p)
+          _PostHead(node: _node, item: p, onBlocked: _load)
         else
           _postLine(context, p),
         // What stands in for a post takes no reactions: they'd be on words
@@ -1114,10 +1116,17 @@ const _step = 16.0;
 
 /// The post a thread starts from, whole, or what stands in for it.
 class _PostHead extends StatelessWidget {
-  const _PostHead({required this.node, required this.item});
+  const _PostHead({
+    required this.node,
+    required this.item,
+    required this.onBlocked,
+  });
 
   final HomeNode node;
   final CommunityPostItem item;
+
+  /// She blocked its author.
+  final VoidCallback onBlocked;
 
   @override
   Widget build(BuildContext context) {
@@ -1194,6 +1203,7 @@ class _PostHead extends StatelessWidget {
                   identity: item.authorIdentity,
                   name: item.author,
                   onReport: () => openReport(reportUri(post: item.id)),
+                  onBlocked: onBlocked,
                 ),
             ],
           ),
@@ -1206,7 +1216,12 @@ class _PostHead extends StatelessWidget {
             ),
           ),
         for (final media in post.media)
-          MediaTile(node: node, post: post, media: media),
+          MediaTile(
+            node: node,
+            post: post,
+            media: media,
+            community: item.community,
+          ),
       ],
     );
   }

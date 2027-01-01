@@ -1633,6 +1633,7 @@ impl Core {
             attachments.push(AttachmentInfo {
                 local: self.store.has(&a.blob).await?,
                 attachment: a,
+                still: false,
             });
         }
         let me = self.signer.identity();

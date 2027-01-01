@@ -586,6 +586,11 @@ pub enum ClientRequest {
         offset: u64,
         #[serde(default)]
         len: Option<u64>,
+        /// The community whose post it's opened in: one the node lacks comes
+        /// from that community's nodes, and nobody else hears of it (Doc
+        /// 46, R10). Without it, it's fetched as ordinary posts' files are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        community: Option<crate::community::CommunityId>,
     },
     /// Carry on with an upload after a broken connection, or start it if the
     /// node doesn't know it (`osp/client/0` only). Repeats the post's text
@@ -2217,6 +2222,10 @@ pub struct AttachmentInfo {
     pub attachment: Attachment,
     /// Whether this node already has the media.
     pub local: bool,
+    /// Whether it has its still image. Said of communities' posts only,
+    /// whose lists fetch nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2577,6 +2586,9 @@ pub struct CommunityPost {
     /// Two members' nodes have seen it: it stays.
     #[serde(default)]
     pub confirmed: bool,
+    /// The owner paused the community: nothing new comes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// Since when its thread takes no new replies, in Unix milliseconds.
     /// None while it's open.
     #[serde(default, skip_serializing_if = "Option::is_none")]

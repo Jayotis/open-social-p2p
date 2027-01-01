@@ -261,20 +261,40 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// P12's core is done, turned on in Advanced (Doc 42). Kept on this
   /// phone as a file; the node isn't told.
   bool frontPage = false;
+
+  /// How often she blocked somebody, or took something of the hide list's
+  /// back, since the app started: what a screen shows is from before then.
+  int blocked = 0;
+
+  /// Communities' posts by when they were placed, not by the latest talk, as
+  /// she last chose. Kept on the phone.
+  bool newestPostsFirst = false;
+  File? _newestPostsFile;
+
+  void setNewestPostsFirst(bool on) {
+    newestPostsFirst = on;
+    _keepSwitch(_newestPostsFile, on);
+  }
+
   File? _frontPageFile;
 
   void setFrontPage(bool on) {
     frontPage = on;
+    _keepSwitch(_frontPageFile, on);
+    notifyListeners();
+  }
+
+  /// Keeps a switch as a file that's there while it's on.
+  static void _keepSwitch(File? file, bool on) {
     try {
       if (on) {
-        _frontPageFile?.writeAsStringSync('on');
-      } else if (_frontPageFile?.existsSync() ?? false) {
-        _frontPageFile!.deleteSync();
+        file?.writeAsStringSync('on');
+      } else if (file?.existsSync() ?? false) {
+        file!.deleteSync();
       }
     } on FileSystemException catch (e) {
-      debugPrint('Front Page switch not kept: $e');
+      debugPrint('a switch not kept: $e');
     }
-    notifyListeners();
   }
 
   /// Whether this phone told its owner about the project's hide list (ADR
@@ -399,6 +419,8 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     node._hideListTold = node._hideListFile!.existsSync();
     node._frontPageFile = File('$dir/front-page');
     node.frontPage = node._frontPageFile!.existsSync();
+    node._newestPostsFile = File('$dir/newest-posts-first');
+    node.newestPostsFirst = node._newestPostsFile!.existsSync();
     try {
       node._termsAgreed =
           int.tryParse(node._termsFile!.readAsStringSync().trim()) ?? 0;
@@ -959,11 +981,19 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// A local URL for a blob on the node, for the player and images.
-  Future<String> mediaUrl(String blob, String mediaType) {
+  /// A local URL for a blob on the node, for the player and images. One of
+  /// a post in a [community] comes from that community's nodes, if hers
+  /// lacks it, and nobody else hears that she opened it.
+  Future<String> mediaUrl(String blob, String mediaType, {String? community}) {
     return _urls.putIfAbsent(
-      blob,
-      () => app.mediaUrl(blob: blob, mediaType: mediaType),
+      community == null ? blob : '$community/$blob',
+      () => community == null
+          ? app.mediaUrl(blob: blob, mediaType: mediaType)
+          : app.communityMediaUrl(
+              id: community,
+              blob: blob,
+              mediaType: mediaType,
+            ),
     );
   }
 

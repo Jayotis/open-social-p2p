@@ -438,6 +438,9 @@ pub struct Media {
     pub thumbnail_blob: Option<String>,
     /// Whether the home node already has it, so playback can start at once.
     pub on_node: bool,
+    /// Whether it has the still image, for a community's post. The lists
+    /// show it then, and ask for nothing.
+    pub still_on_node: Option<bool>,
 }
 
 /// A person's profile (ADR 0032), as the node holds it.
@@ -1302,6 +1305,26 @@ impl OspApp {
         self.client.media_url(&blob, &media_type).await
     }
 
+    /// `media_url`, for a file of a post in a community: the node gets one
+    /// it lacks from that community's nodes, and nobody else hears of it.
+    pub async fn community_media_url(
+        &self,
+        id: String,
+        blob: String,
+        media_type: String,
+    ) -> Result<String> {
+        let (community, blob) = (community_id(&id)?, blob.parse()?);
+        self.client
+            .media_url_in(Some(&community), &blob, &media_type)
+            .await
+    }
+
+    /// `wait_for_media`, for a file of a post in a community.
+    pub async fn wait_for_community_media(&self, id: String, blob: String) -> Result<()> {
+        let (community, blob) = (community_id(&id)?, blob.parse()?);
+        self.client.wait_for_media_in(Some(community), &blob).await
+    }
+
     /// Waits until the node has the start of a blob, asking it to fetch
     /// the blob if it hasn't, so a player can start on it. The rest
     /// reaches the player as it arrives.
@@ -2059,6 +2082,7 @@ impl OspApp {
             }),
             not_shown,
             confirmed: p.confirmed,
+            paused: p.paused,
             closed_ms: p.closed_ms,
             replies: p.replies,
             new_replies: p.new_replies,
@@ -2789,6 +2813,7 @@ fn post(item: FeedItem) -> Post {
                 duration_ms: a.attachment.duration_ms.map(|d| d as u32),
                 thumbnail_blob: a.attachment.thumbnail.map(|t| t.blob.to_string()),
                 on_node: a.local,
+                still_on_node: a.still.then_some(true),
             })
             .collect(),
         reshared_by,
@@ -3408,6 +3433,8 @@ pub struct CommunityPostItem {
     pub post: Option<Post>,
     pub not_shown: Option<CommunityNotShown>,
     pub confirmed: bool,
+    /// The owner paused the community, so nothing new comes.
+    pub paused: bool,
     /// Since when its thread takes no new replies. None while it's open.
     pub closed_ms: Option<i64>,
     /// Replies on the node, without reactions.
@@ -3699,6 +3726,7 @@ mod tests {
                         profile: String::new(),
                     },
                     local: false,
+                    still: false,
                 })
                 .collect(),
             reshared_by: None,
