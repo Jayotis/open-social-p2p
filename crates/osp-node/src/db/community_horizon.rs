@@ -1372,7 +1372,9 @@ mod tests {
                 .then(|| &self.said[held[draw.below(held.len() as u64) as usize]].0);
             let text = "a".repeat(1 + draw.below(2_000) as usize);
             let (kim, t) = (&self.t.w.kim, &self.t);
-            let members = say(kim, t, under, &self.kim_s, founding(), &text, self.now);
+            // No earlier than the one it's under, which may be dated ahead.
+            let dated = under.map_or(self.now, |above| self.now.max(entry(above).1));
+            let members = say(kim, t, under, &self.kim_s, founding(), &text, dated);
             admit(&self.db, &members, full, self.now);
             self.since(&before, None);
         }
