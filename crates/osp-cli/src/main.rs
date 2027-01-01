@@ -3735,7 +3735,7 @@ fn thread_looked_lines(
 }
 
 fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
-    use osp_proto::rpc::{CatchUp, SubscriptionState};
+    use osp_proto::rpc::{CatchUp, MembershipStatus, SubscriptionState};
     let state = match sub.state {
         SubscriptionState::Checking => "checking: asking for its founding record",
         SubscriptionState::Active => "active",
@@ -3769,7 +3769,12 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
         line.push_str(&membership_lines(membership));
     }
     if sub.recognized_member {
-        line.push_str("\n    you're a recognized member: unsubscribing signs a public withdrawal");
+        // A member, or somebody who has been one since they last left.
+        let now = (sub.membership.as_ref()).is_some_and(|m| m.status == MembershipStatus::Member);
+        line.push_str(&format!(
+            "\n    {} a recognized member: unsubscribing signs a public withdrawal",
+            if now { "you're" } else { "you've been" }
+        ));
     }
     for p in &sub.problems {
         line.push_str(&format!("\n    {p}"));
@@ -4945,9 +4950,10 @@ mod tests {
     #[test]
     fn a_subscription_says_where_its_owner_stands() {
         use osp_proto::rpc::{
-            CommunityLeaving, CommunityMembership, LeavingState, MemberRole,
+            CommunityLeaving, CommunityMembership, CommunitySubscription, LeavingState, MemberRole,
             MembershipStatus as Status, WriterOffer,
         };
+        let community = osp_proto::CommunityId::from_bytes([30; 32]);
         let said = |status, role| {
             membership_lines(&CommunityMembership {
                 status,
@@ -5033,9 +5039,36 @@ mod tests {
             ]
         );
 
+        // Leaving is public for a member, and for somebody who has been one:
+        // that they're one now isn't said of them.
+        let leaving = |status| {
+            subscription_line(&CommunitySubscription {
+                recognized_member: true,
+                membership: Some(CommunityMembership {
+                    status,
+                    role: writer,
+                    vouching: true,
+                    offers: Vec::new(),
+                }),
+                ..serde_json::from_str(&format!(
+                    r#"{{"community":"{community}","state":"active","since_ms":0}}"#
+                ))
+                .unwrap()
+            })
+        };
+        let public = "a recognized member: unsubscribing signs a public withdrawal";
+        for (status, who) in [
+            (Status::Member, "you're"),
+            (Status::Lapsed { at_ms: None }, "you've been"),
+            (Status::Restricted, "you've been"),
+            (Status::Pending, "you've been"),
+        ] {
+            let said = leaving(status);
+            assert!(said.ends_with(&format!("\n    {who} {public}")), "{said}");
+        }
+
         // A leaving nobody has confirmed is told apart from one that 1 or 2
         // nodes have, while it's sent and once it isn't any more.
-        let community = osp_proto::CommunityId::from_bytes([30; 32]);
         for (state, confirmed, words) in [
             (
                 LeavingState::Delivering,

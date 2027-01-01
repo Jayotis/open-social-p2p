@@ -2297,10 +2297,11 @@ pub struct CommunitySubscription {
     /// it.
     #[serde(default)]
     pub name: Option<String>,
-    /// The owner is a recognized member by the records this node holds, so
-    /// unsubscribing would sign a public withdrawal (ADR 0048, "Leaving and
-    /// rejoining"). False while that's undecided, which a condition says.
-    /// Read for the owner's requests only.
+    /// Unsubscribing would sign a public withdrawal (ADR 0048, "Leaving and
+    /// rejoining"): by what this node knows the owner is a recognized
+    /// member, or has been one since they last left. Which of the two,
+    /// `membership` says. False while it's undecided, which a condition
+    /// says. Read for the owner's requests only.
     #[serde(default)]
     pub recognized_member: bool,
     /// While it's being checked: whom the node asked for its founding
