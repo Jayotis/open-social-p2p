@@ -79,6 +79,7 @@ use crate::{
         community::{Came, sits_under},
         community_behind,
         community_budget::{Admission, Needed},
+        community_discussion::DiscussionRoom,
         community_peers::{Referral, ReferralTurn, TriesOut},
         community_reopened::Before,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
@@ -539,7 +540,7 @@ impl Core {
         from: Option<EndpointId>,
         request: Option<u64>,
     ) -> Result<Received> {
-        let received = self.receive_community_unlogged(obj, beside, from, Needed::No, false);
+        let received = self.receive_community_unlogged(obj, beside, from, Needed::No, false, false);
         if let Some(peer) = from {
             self.log_came(request, peer, obj, &received);
         }
@@ -549,7 +550,9 @@ impl Core {
     /// `receive_community_beside`, for a record that's `needed` here or
     /// isn't. `in_hand`: a reply that lacks something waits only in room
     /// nothing uses, as its caller keeps it otherwise
-    /// ([`Admission::in_hand`]). Its caller logs it.
+    /// ([`Admission::in_hand`]). `looked_for`: it came by a page of a
+    /// thread the owner opened ([`DiscussionRoom::looked_for`]). Its caller
+    /// logs it.
     pub(crate) fn receive_community_unlogged(
         &self,
         obj: &SignedObject,
@@ -557,6 +560,7 @@ impl Core {
         from: Option<EndpointId>,
         needed: Needed,
         in_hand: bool,
+        looked_for: bool,
     ) -> Result<Received> {
         // A delete takes the own holds of the post it names only if it's by
         // the post's author: who that is, read before the delete is stored.
@@ -579,6 +583,9 @@ impl Core {
         let admission = gate.admission().map(|a| Admission {
             needed,
             in_hand,
+            discussion: a
+                .discussion
+                .map(|room| DiscussionRoom { looked_for, ..room }),
             ..a
         });
         let admitted = self.db.receive_admitted_with(
@@ -2934,6 +2941,7 @@ impl Core {
             community,
             peer,
             run,
+            looks: false,
         };
         let before = pulled.stored;
         let done = pull.run(pulled).await;
@@ -3167,6 +3175,8 @@ pub(crate) struct Pull<'a> {
     pub(crate) peer: EndpointId,
     /// The stretch of being active it began in (`subscription_run`).
     pub(crate) run: i64,
+    /// It's for the owner, who opened a thread and is brought a page of it.
+    pub(crate) looks: bool,
 }
 
 impl Pull<'_> {
@@ -4074,9 +4084,9 @@ impl Pull<'_> {
             let began = Instant::now();
             let beside = sent.beside.as_ref();
             let received = db.look_for(&sent.answer, id, known_of(obj), || {
-                let from = Some(self.peer);
-                let received =
-                    (self.core).receive_community_unlogged(obj, beside, from, needed, !context);
+                let (from, looks) = (Some(self.peer), self.looks);
+                let received = (self.core)
+                    .receive_community_unlogged(obj, beside, from, needed, !context, looks);
                 // Before an answer that brought it earlier is credited
                 // without it.
                 self.log_sent(&sent, obj, &received);

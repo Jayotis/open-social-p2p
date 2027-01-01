@@ -228,6 +228,8 @@ table community_threads_read on community_threads_read: CREATE TABLE community_t
   index sqlite_autoindex_community_threads_read_1 unique=1 origin=u partial=0: community asc BINARY, thread asc BINARY
 table community_tombstones on community_tombstones: CREATE TABLE community_tombstones ( community TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (community, target) )
   index sqlite_autoindex_community_tombstones_1 unique=1 origin=pk partial=0: community asc BINARY, target asc BINARY
+table community_traces_ahead on community_traces_ahead: CREATE TABLE community_traces_ahead ( community BLOB NOT NULL, span INTEGER NOT NULL, page INTEGER NOT NULL, newest_ms INTEGER NOT NULL, bits BLOB NOT NULL, PRIMARY KEY (community, span, page) ) WITHOUT ROWID
+  index sqlite_autoindex_community_traces_ahead_1 unique=1 origin=pk partial=0: community asc BINARY, span asc BINARY, page asc BINARY
 table community_tries on community_tries: CREATE TABLE community_tries ( day INTEGER PRIMARY KEY, count INTEGER NOT NULL )
 table community_unheld on community_unheld: CREATE TABLE community_unheld ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, unreachable INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, until_ms INTEGER NOT NULL DEFAULT 0, shorts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_unheld_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY

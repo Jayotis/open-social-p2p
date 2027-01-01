@@ -370,7 +370,7 @@ impl Taking<'_> {
         let older = community_reading::opened_in(self.tx, r)?;
         let wants = Wants {
             dated: (self.line_for == LineFor::Itself && lowest)
-                .then(|| (r.published_ms.min(self.now), id.as_str())),
+                .then_some((r.published_ms, id.as_str())),
             older: older.as_deref(),
             under: under.as_deref(),
             beside,
@@ -661,7 +661,7 @@ impl Db {
         let c = community.to_string();
         let (line, copies, stored, grew) = {
             let conn = self.conn();
-            community_level::add_up_ahead(&conn, community, &room)?;
+            community_level::add_up_ahead(&conn, community, &room, now)?;
             // Dropped before it's committed, it undoes all of it, and what
             // waited waits as before.
             let tx = conn.unchecked_transaction()?;

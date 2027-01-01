@@ -212,11 +212,14 @@ jobs:
     # two test days and two copies, stage 4.6's world at 12 subscribers
     # twice, and a hostile world with its control: a minute and a half,
     # the same, and three and a half on a desktop.
+    # The first took 27 to 45 minutes around 2026-12-31, and was cut off once
+    # with one world left. 16 are the build, and 20 to 24 the hostile world:
+    # 60 rather than 45, so that a slow runner isn't taken for a fault.
     name: standing-worlds (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

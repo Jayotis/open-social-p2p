@@ -10,8 +10,11 @@
 //! owner, is passed: the cut used to stop there, and nobody's reply was
 //! taken while such a one held the most. So each exchange leaves the most
 //! that anyone holds smaller, or a newer reply of the same author in an
-//! older one's place, and one that went finds no room while the others
-//! stand, whichever peer offers it.
+//! older one's place. That keeps out what went while the others stand only
+//! where replies have one size: one who gives a short reply and then a long
+//! one may hold little enough for the short one to have its place again.
+//! What keeps it out is its author's horizon (`community_horizon`), which
+//! is asked first, in the store and before a fetch.
 //!
 //! **Every order is total,** and none is the order rows come in. One
 //! author's replies: by date, then by ID. Identities with equal bytes:
@@ -46,6 +49,7 @@ use super::{
     community_discussion::{
         DiscussionRoom, Parked, Tips, drop_waiting, held, let_go_for_room, newcomers_refused, tenth,
     },
+    community_horizon::{self, Comes},
     community_reading::GONE_BYTES,
     community_replies, community_standing,
 };
@@ -78,17 +82,19 @@ pub(crate) const SMALLEST_DECLARATION: u64 = 505;
 /// disk: `salt`, the secret of this node that settles who gives among
 /// identities with equal bytes ([`Db::set_level_salt`]); `changes`, which
 /// moves on whenever what newcomers hold here does, what waits for its
-/// evidence, or who is recognized, in any community; and
-/// `newcomers_short`, how often each community was short of room for
-/// newcomers' talk ([`note_newcomers_short`]). What was worked out from the rows
-/// stands while `changes` does ([`KnownLevel`]).
+/// evidence, or who is recognized, in any community; `gone`, how many
+/// newcomers' replies went for room, in any community too
+/// ([`Db::newcomers_gone`]); and `newcomers_short`, how often each community
+/// was short of room for newcomers' talk ([`note_newcomers_short`]). What was
+/// worked out from the rows stands while `changes` does ([`KnownLevel`]).
 ///
 /// A member's reply that was taken back (it has no `salt`) moves it on
 /// too: a newcomer's reply above it isn't kept with the members' by it
 /// (6.0d), and may go once it has gone.
 const LEVEL: &str = "
-    CREATE TEMP TABLE newcomers_level (salt BLOB NOT NULL, changes INTEGER NOT NULL);
-    INSERT INTO newcomers_level (salt, changes) VALUES (zeroblob(32), 0);
+    CREATE TEMP TABLE newcomers_level
+        (salt BLOB NOT NULL, changes INTEGER NOT NULL, gone INTEGER NOT NULL);
+    INSERT INTO newcomers_level (salt, changes, gone) VALUES (zeroblob(32), 0, 0);
     CREATE TEMP TABLE newcomers_short (community TEXT PRIMARY KEY, times INTEGER NOT NULL)
         WITHOUT ROWID;
     CREATE TEMP TRIGGER newcomers_level_reply_in AFTER INSERT ON community_replies
@@ -347,9 +353,12 @@ pub(super) fn add_up_ahead(
     conn: &Connection,
     community: &CommunityId,
     room: &DiscussionRoom,
+    now: i64,
 ) -> Result<()> {
     let c = community.to_string();
-    if 2 * held(conn, &c)?.newcomers_hold() > tenth(room.half) {
+    let newcomers = held(conn, &c)?.newcomers_hold();
+    community_horizon::there_is_room(conn, community, room, newcomers, now)?;
+    if 2 * newcomers > tenth(room.half) {
         add_up(conn, &c)?;
     }
     Ok(())
@@ -382,7 +391,15 @@ pub(super) fn note_newcomers_short(conn: &Connection, community: &str) -> Result
     Ok(())
 }
 
-fn salt(conn: &Connection) -> Result<[u8; 32]> {
+/// How many newcomers' replies went for room here since the database was
+/// opened, in any community.
+pub(super) fn gone(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT gone FROM newcomers_level")?
+        .query_row([], |r| r.get(0))?)
+}
+
+pub(super) fn salt(conn: &Connection) -> Result<[u8; 32]> {
     Ok(conn
         .prepare_cached("SELECT salt FROM newcomers_level")?
         .query_row([], |r| r.get(0))?)
@@ -827,6 +844,7 @@ pub(super) fn heard(conn: &Connection, community: &str, author: &str) -> Result<
 pub(super) struct Asked<'a> {
     pub community: &'a CommunityId,
     pub author: &'a iroh::PublicKey,
+    /// The date that was signed, or that a list's entry says was.
     pub published_ms: i64,
     pub id: &'a ObjectId,
     /// What it takes, or what it's taken for if that isn't known.
@@ -837,6 +855,8 @@ pub(super) struct Asked<'a> {
     pub entry: u64,
     /// Whether the declaration it names is here, if it's known which.
     pub declared: Option<bool>,
+    /// This node's clock.
+    pub now: i64,
 }
 
 /// Whether a reply `author` signed in `community` at `published_ms` may
@@ -936,6 +956,12 @@ impl Db {
         Ok(())
     }
 
+    /// How many newcomers' replies went for room here since this node
+    /// started. More of them later on says that some went since.
+    pub(crate) fn newcomers_gone(&self) -> Result<i64> {
+        gone(&self.conn())
+    }
+
     /// The secret set by [`Db::set_level_salt`].
     pub(crate) fn level_salt(&self) -> Result<[u8; 32]> {
         salt(&self.conn())
@@ -1005,6 +1031,7 @@ impl Db {
     /// knows of its author, nor of one by an author whose standing is
     /// about to be worked out again, as when the voucher that makes them
     /// a member came in this round. Nor of the owner's.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn discussion_would_refuse(
         &self,
         community: &CommunityId,
@@ -1013,6 +1040,7 @@ impl Db {
         id: &ObjectId,
         room: &DiscussionRoom,
         owner: &iroh::PublicKey,
+        now: i64,
     ) -> Result<bool> {
         let asked = Asked {
             community,
@@ -1022,6 +1050,7 @@ impl Db {
             bytes: ASKED_AS,
             entry: GONE_BYTES,
             declared: None,
+            now,
         };
         self.would_refuse(&asked, room, owner)
     }
@@ -1087,9 +1116,21 @@ impl Db {
             return Ok(false);
         };
         let holds = held_by(conn, &c, &by)?;
+        // One that went takes nobody's place, its own author's neither,
+        // before there was room for it. By the date that was signed, and
+        // beside its author's others as said now if that's ahead: as the
+        // store has it.
+        let id = asked.id.to_string();
+        let dated = (asked.published_ms, id.as_str());
+        let comes = Comes {
+            author: &by,
+            dated,
+            bytes: asked.bytes,
+        };
+        let behind = !room.looked_for && community_horizon::is_behind(conn, &c, &comes, asked.now)?;
         let fits = |level: &KnownLevel, bytes: u64| {
             let need = bytes.saturating_sub(room.free);
-            level.could_give(&by, holds + bytes, need, asked.entry)
+            need == 0 || (!behind && level.could_give(&by, holds + bytes, need, asked.entry))
         };
         if fits(level, asked.bytes) {
             let brings_none = match asked.declared {
@@ -1100,8 +1141,8 @@ impl Db {
                 return Ok(false);
             }
         }
-        let dated = (asked.published_ms, asked.id.to_string());
-        Ok(!has_older_tip(conn, &c, &by, (dated.0, &dated.1))?)
+        let as_it_comes = (asked.published_ms.min(asked.now), id.as_str());
+        Ok(behind || !has_older_tip(conn, &c, &by, as_it_comes)?)
     }
 }
 
@@ -1114,7 +1155,7 @@ pub(in crate::db) mod tests {
         Payload, SignedObject,
         community::{CommunityBody, CommunityDelete, CommunityRecord, Participation},
         reply::{Reply, ReplyText, SALT_BYTES},
-        standing::WALK_BATCH,
+        standing::{IssuerBasis, WALK_BATCH},
     };
     use tempfile::TempDir;
 
@@ -1138,34 +1179,57 @@ pub(in crate::db) mod tests {
     const EMOJI: u64 = (osp_proto::emoji::MAX_EMOJI_BYTES / 4) as u64;
 
     /// Someone who isn't a member of Gardeners.
-    struct Newcomer {
-        key: SecretKey,
-        declaration: SignedObject,
+    pub(in crate::db) struct Newcomer {
+        pub(in crate::db) key: SecretKey,
+        pub(in crate::db) declaration: SignedObject,
     }
 
     impl Newcomer {
-        fn new(t: &Talk, n: u8) -> Newcomer {
+        pub(in crate::db) fn new(t: &Talk, n: u8) -> Newcomer {
             let key = key(n);
             let declaration = declare(&key, t, at(1));
             Newcomer { key, declaration }
         }
 
-        fn is(&self) -> PublicKey {
+        pub(in crate::db) fn is(&self) -> PublicKey {
             self.key.public()
         }
 
-        fn says(&self, t: &Talk, under: Option<&Said>, text: &str, at: i64) -> Said {
+        pub(in crate::db) fn says(
+            &self,
+            t: &Talk,
+            under: Option<&Said>,
+            text: &str,
+            at: i64,
+        ) -> Said {
             say(&self.key, t, under, &self.declaration, None, text, at)
         }
     }
 
+    /// The basis of someone Alice alone vouched for, which `db` has and has
+    /// walked: what they write on it may be words, and is a newcomer's.
+    pub(in crate::db) fn vouched_by_alice(
+        db: &Db,
+        t: &Talk,
+        who: &Newcomer,
+        now: i64,
+    ) -> Option<IssuerBasis> {
+        let voucher = voucher(&t.w.alice, t.w.c, &who.key, &[], 2);
+        take(db, &voucher, now).unwrap();
+        db.walk_vouchers(&t.w.c, WALK_BATCH, now).unwrap();
+        db.refresh_standing(&t.w.c, now).unwrap();
+        Some(IssuerBasis::Vouchers {
+            vouchers: vec![voucher.id()],
+        })
+    }
+
     /// Whose node it is, where that's nobody who writes here.
-    fn jo() -> PublicKey {
+    pub(in crate::db) fn jo() -> PublicKey {
         key(90).public()
     }
 
     /// The author and the date a list's entry for `said` gives.
-    fn entry(said: &Said) -> (PublicKey, i64) {
+    pub(in crate::db) fn entry(said: &Said) -> (PublicKey, i64) {
         let Payload::Community(record) = said.0.stored_payload().unwrap() else {
             panic!("not a community's record");
         };
@@ -1174,9 +1238,16 @@ pub(in crate::db) mod tests {
     }
 
     /// Whether `owner`'s node passes `said` by when a list offers it.
-    fn passes(db: &Db, t: &Talk, said: &Said, room: &DiscussionRoom, owner: &PublicKey) -> bool {
+    pub(in crate::db) fn passes(
+        db: &Db,
+        t: &Talk,
+        said: &Said,
+        room: &DiscussionRoom,
+        owner: &PublicKey,
+    ) -> bool {
         let (author, dated) = entry(said);
-        db.discussion_would_refuse(&t.w.c, &author, dated, &said.0.id(), room, owner)
+        let id = said.0.id();
+        db.discussion_would_refuse(&t.w.c, &author, dated, &id, room, owner, i64::MAX)
             .unwrap()
     }
 
@@ -1199,6 +1270,7 @@ pub(in crate::db) mod tests {
             bytes: SMALLEST_REPLY,
             entry: 0,
             declared: None,
+            now: i64::MAX,
         };
         db.would_refuse(&asked, room, owner).unwrap()
     }
@@ -1265,7 +1337,7 @@ pub(in crate::db) mod tests {
 
     /// What comes of `said` when a pull brings it to Jo's node: looked at,
     /// and then, if that's what it lacks, with its author's declaration.
-    fn offered_with(
+    pub(in crate::db) fn offered_with(
         db: &Db,
         said: &Said,
         by: &Newcomer,
@@ -1621,6 +1693,154 @@ pub(in crate::db) mod tests {
         }
         assert!(said.iter().all(here));
         db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// What gave way isn't taken back since its author gave more than was
+    /// needed, with the sizes of the node this was found on (Nia's, in the
+    /// formal round of 2026-12-31). Quin has words of many lengths there,
+    /// 21,292 bytes of them, and Mallory's identities ten reactions each,
+    /// 9,470 bytes. Members write, and eight of Quin's go one after the
+    /// other, the oldest first. The last was long: he's left with 7,519.
+    ///
+    /// Then lists offer the eight again, with 1,063 bytes free. By who holds
+    /// how much, the first of them had its place: with its 1,337 bytes he'd
+    /// have less than each of Mallory's. It took one of theirs, and each of
+    /// the next took the one before's. What he says next still comes in
+    /// another's place, and the eight come once there's room.
+    #[test]
+    fn what_went_isnt_taken_back_for_its_author_gave_more_than_was_needed() {
+        let t = talk();
+        let now = at(9);
+        let (_dir, db) = listening(&t);
+        let wide = room(1 << 30, 1 << 30);
+        let kim_s = declare(&t.w.kim, &t, at(1));
+        let kims = |n: i64| {
+            let text = format!("Row {n}");
+            say(&t.w.kim, &t, None, &kim_s, founding(), &text, at(2) + n)
+        };
+        let top = kims(0);
+        hear_with(&db, &top, &kim_s, now).unwrap();
+        let quin = Newcomer::new(&t, 50);
+        let basis = vouched_by_alice(&db, &t, &quin, now);
+        let words = |n: i64, bytes: u64| {
+            let of = |text: &str| {
+                let (key, declared) = (&quin.key, &quin.declaration);
+                say(key, &t, None, declared, basis.clone(), text, at(3) + n)
+            };
+            let said = of(&"a".repeat((bytes - size(&of(""))) as usize));
+            assert_eq!(size(&said), bytes);
+            said
+        };
+        let went = [1_337, 1_733, 1_584, 1_776, 1_848, 1_483, 1_584, 2_428];
+        let went: Vec<Said> = (0..).zip(went).map(|(n, bytes)| words(n, bytes)).collect();
+        // Said the day after: nobody new says more than ten things a day.
+        let stay = [1_900, 1_873, 1_873, 1_873];
+        let stay: Vec<Said> = (DAY_MS..)
+            .zip(stay)
+            .map(|(n, bytes)| words(n, bytes))
+            .collect();
+        for said in stay.iter().chain(&went) {
+            offered_with(&db, said, &quin, wide, now);
+        }
+        let hers: Vec<Newcomer> = (60..64).map(|n| Newcomer::new(&t, n)).collect();
+        for n in 0..10 {
+            for who in &hers {
+                let said = who.says(&t, Some(&top), "🔥", at(5) + n);
+                offered_with(&db, &said, who, wide, now);
+            }
+        }
+        db.refresh_standing(&t.w.c, now).unwrap();
+        let c = t.w.c.to_string();
+        let holds = |who: &Newcomer| {
+            let conn = db.conn();
+            add_up(&conn, &c).unwrap();
+            held_by(&conn, &c, &who.is().to_string()).unwrap()
+        };
+        assert_eq!((holds(&quin), holds(&hers[0])), (21_292, 9_470));
+
+        // Members write, each a byte more than is free.
+        let half = 100_000;
+        for (n, said) in (1..).zip(&went) {
+            let members = kims(n);
+            assert!(taken(&db, &members, room(half, size(&members) - 1), now));
+            assert!(!held(&db, &said.0), "reply {n} of Quin's goes for it");
+        }
+        assert_eq!((holds(&quin), holds(&hers[3])), (7_519, 9_470));
+
+        let full = room(half, 1_063);
+        let before = holdings(&db);
+        for list in 0..3 {
+            for (n, said) in went.iter().enumerate() {
+                let passed = passes(&db, &t, said, &full, &jo());
+                let got = admit(&db, said, full, now);
+                assert_eq!(
+                    got.received,
+                    Received::NoRoom { essential: false },
+                    "reply {n} of Quin's, {} bytes, from list {list}",
+                    size(said)
+                );
+                assert!(passed, "and it isn't fetched");
+                assert_eq!(holdings(&db), before, "nothing went for it");
+            }
+        }
+
+        let next = words(2 * DAY_MS, 1_500);
+        assert!(!passes(&db, &t, &next, &full, &jo()));
+        assert!(taken(&db, &next, full, now), "what he says next comes");
+        assert!(stay.iter().all(|said| held(&db, &said.0)));
+        assert_eq!(holds(&quin), 9_019);
+        for said in &went {
+            assert!(taken(&db, said, wide, now), "and the rest with room");
+        }
+        db.discussion_bytes(&t.w.c).unwrap();
+    }
+
+    /// A flood written as chains takes no more from people than any other.
+    /// Mallory's twenty identities write two hundred reactions a day, each
+    /// under the last, so only the last of them may go: the newest one of
+    /// whoever wrote it. Three people react beside it. On the third day, in
+    /// room for a hundred and forty, each of them has as much here as one of
+    /// hers does.
+    ///
+    /// By who has the most *newer* talk beside what may go, which was
+    /// approved on 2026-12-31 and isn't the rule, her chain stays and people
+    /// keep one reaction each.
+    #[test]
+    fn a_flood_in_chains_leaves_people_their_part() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let [people, hers] = [50..53, 60..80]
+            .map(|who| who.map(|n| Newcomer::new(&t, n)).collect::<Vec<Newcomer>>());
+        db.refresh_standing(&t.w.c, at(9)).unwrap();
+        let says = |who: &Newcomer, under: Option<&Said>, now: i64| {
+            let said = who.says(&t, under, "🔥", now);
+            let held = db.discussion_bytes(&t.w.c).unwrap().all();
+            let full = room(200_000, 120_000u64.saturating_sub(held));
+            offered_with(&db, &said, who, full, now);
+            said
+        };
+        let mut last = None;
+        for minute in 1..=3 * 200i64 {
+            let now = at(3 + (minute - 1) / 200) + (1 + (minute - 1) % 200) * 60_000;
+            // If the end of her chain went, she begins another.
+            last = last.filter(|last: &Said| held(&db, &last.0));
+            let who = &hers[minute as usize % hers.len()];
+            last = Some(says(who, last.as_ref(), now));
+            if minute % 25 == 0 {
+                let who = &people[minute as usize / 25 % people.len()];
+                says(who, None, now + 1);
+            }
+        }
+        let each = |who: &[Newcomer]| -> u64 {
+            let (conn, c) = (db.conn(), t.w.c.to_string());
+            let held = who
+                .iter()
+                .map(|who| held_by(&conn, &c, &who.is().to_string()));
+            held.map(Result::unwrap).sum::<u64>() / who.len() as u64
+        };
+        let (person, identity) = (each(&people), each(&hers));
+        eprintln!("a person has {person} bytes here, and one of Mallory's {identity}");
+        assert!(person > 4_000 && 10 * person > 9 * identity);
     }
 
     /// The question before a fetch is the store's own rule, over holdings

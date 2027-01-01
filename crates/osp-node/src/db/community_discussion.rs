@@ -27,7 +27,10 @@
 //! - a newcomer's reply past the tenth takes the place of the oldest tip
 //!   of whichever newcomer holds the most there, which is its own author
 //!   if that's who floods, and lets nothing else go. Of its own author's
-//!   it takes the place of an older reply and never of a newer one.
+//!   it takes the place of an older reply and never of a newer one. And
+//!   it takes nobody's place if it went for room itself, or a newer one of
+//!   its author's did, and there was no room for it since
+//!   (`community_horizon`).
 //!
 //! **What waits is a newcomer's.** A reply left waiting for its author's
 //! declaration, the reply above it or a voucher takes room as a
@@ -88,6 +91,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
+    community_horizon::{self, Comes},
     community_level::{self, Arriving, Level, SMALLEST_REPLY, may_be_a_members},
     community_reading, community_replies, community_standing,
 };
@@ -571,6 +575,17 @@ pub(crate) struct DiscussionRoom {
     /// room was made when it was left to wait, and none is made again.
     #[serde(default)]
     pub woken: bool,
+    /// The node's owner opened the thread it's of, and it came by a page of
+    /// that (6.4): it may take another's place though it went for room
+    /// before (`community_horizon`).
+    #[serde(default)]
+    pub looked_for: bool,
+    /// How many newcomers' replies had gone for room on this node as this was
+    /// measured ([`Db::newcomers_gone`]): if more have by the time the store
+    /// looks at the record, this room was there before they went
+    /// (`community_horizon`). None: it's measured now.
+    #[serde(default)]
+    pub as_of: Option<i64>,
 }
 
 /// The least room that counts as room for newcomers' talk again, in
@@ -638,10 +653,11 @@ pub(super) struct Wants<'a> {
     pub size: u64,
     /// The node's owner wrote it.
     pub own: bool,
-    /// Of a newcomer's reply, its date and its ID: it takes the place of
-    /// no reply of its own author that is newer by the two (6.0d, amended
-    /// 2026-12-30). None for what isn't held against them: a delete, and
-    /// a reply that's needed above another.
+    /// Of a newcomer's reply, the date that was signed and its ID: it takes
+    /// the place of no reply of its own author that is newer by the two
+    /// (6.0d, amended 2026-12-30), and of nobody's if it's behind its author's
+    /// horizon. None for what isn't held against them: a delete, and a reply
+    /// that's needed above another.
     pub dated: Option<(i64, &'a str)>,
     /// The reply counts as opened, in this thread (6.4).
     pub older: Option<&'a str>,
@@ -881,10 +897,25 @@ fn let_go_for(
             gave += tips.give(tx, &c, need - gave)?;
         }
     } else {
+        // What went isn't taken back in another's place before there was
+        // room for it.
+        if !room.looked_for
+            && let Some(dated) = dated
+        {
+            let comes = Comes {
+                author,
+                dated,
+                bytes: size - beside,
+            };
+            if community_horizon::is_behind(tx, &c, &comes, now)? {
+                return Ok(None);
+            }
+        }
         let arriving = Arriving {
             author,
             size,
-            dated,
+            // Beside its author's others one dated ahead counts as said now.
+            dated: dated.map(|(at, id)| (at.min(now), id)),
         };
         past = Level::give(tx, &c, tips, Some(arriving), need)?;
         gave += past;
@@ -1157,6 +1188,10 @@ pub(super) fn let_go_for_room(
     now: i64,
 ) -> Result<Gone> {
     let mut gone = let_go(tx, community, id, now)?;
+    if gone.part == Part::Newcomers {
+        let dated = (gone.published_ms, id);
+        community_horizon::goes(tx, community, &gone.author, dated, now)?;
+    }
     if !gone.taken_back {
         let before = community_reading::entries(tx, community)?;
         community_reading::note_let_go(
@@ -1175,6 +1210,10 @@ pub(super) fn let_go_for_room(
         let after = community_reading::entries(tx, community)?;
         gone.bytes = (gone.bytes + before * community_reading::GONE_BYTES)
             .saturating_sub(after * community_reading::GONE_BYTES);
+    } else if gone.part == Part::Newcomers {
+        // No entry, but the time: after a start it's all that says when a
+        // newcomer's last went.
+        community_reading::note_went(tx, community, &gone.thread, gone.part, now)?;
     }
     Ok(gone)
 }
@@ -2302,6 +2341,8 @@ pub(in crate::db) mod tests {
             media_room: 10_000,
             all: 8 * one,
             woken: false,
+            looked_for: false,
+            as_of: None,
         };
 
         // Two more, under half: a copy goes for each, the least lately

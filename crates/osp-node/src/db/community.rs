@@ -587,7 +587,7 @@ impl Db {
             && let Some(community) = &record.community
             && let Some(room) = admission.and_then(|a| a.discussion.as_ref())
         {
-            community_level::add_up_ahead(&conn, community, room)?;
+            community_level::add_up_ahead(&conn, community, room, now)?;
         }
         let tx = conn.unchecked_transaction()?;
         match self.check_and_store_in(&tx, obj, payload, beside, from, arrived, now, admission)? {
@@ -975,8 +975,8 @@ impl Db {
                 // 2026-12-30).
                 let dated = if a.needed != Needed::No {
                     None
-                } else if reply.is_some() {
-                    Some((published_ms, id.to_string()))
+                } else if let Some(r) = &reply {
+                    Some((r.published_ms, id.to_string()))
                 } else if evidence {
                     community_level::newest_waiting_for(tx, &id.to_string())?
                 } else {
@@ -2310,7 +2310,7 @@ impl Waiting<'_> {
             dated: reply
                 .as_ref()
                 .filter(|_| a.needed == Needed::No)
-                .map(|r| (r.published_ms.min(self.arrived), id.as_str())),
+                .map(|r| (r.published_ms, id.as_str())),
             under: under.as_deref(),
             beside: brings,
             ..Wants::of(part, &author, bytes + brings)
@@ -2355,11 +2355,12 @@ impl Waiting<'_> {
             let asked = Asked {
                 community: self.community,
                 author: &self.record.actor,
-                published_ms: r.published_ms.min(self.arrived),
+                published_ms: r.published_ms,
                 id: self.id,
                 bytes,
                 entry: 0,
                 declared: Some(declared),
+                now: self.arrived,
             };
             !db.level_refuses(tx, &asked, room, a.owner.as_deref())?
         } else {

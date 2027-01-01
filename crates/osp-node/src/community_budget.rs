@@ -252,19 +252,26 @@ impl RecordRooms {
             media_room: r.media,
             all: r.room,
             woken: false,
+            looked_for: false,
+            as_of: None,
         })
     }
 
     /// Takes room for `size` bytes of `community`'s discussion: the room
     /// its store may use for them (ADR 0049, 6.0d), and the bytes of them
     /// the budget didn't have. None if the community hasn't been given
-    /// room.
+    /// room. `as_of`: how many newcomers' replies had gone before this
+    /// ([`DiscussionRoom::as_of`]).
     fn reserve_talk(
         &mut self,
         community: &CommunityId,
         size: u64,
+        as_of: i64,
     ) -> Option<(DiscussionRoom, u64)> {
-        let room = self.talk_room(community)?;
+        let room = DiscussionRoom {
+            as_of: Some(as_of),
+            ..self.talk_room(community)?
+        };
         let short = self.note(community, size, false);
         if let Some(r) = self.by.get_mut(community) {
             r.discussion += size;
@@ -749,12 +756,15 @@ impl Core {
     pub(crate) fn gate_talk(&self, community: &CommunityId, size: u64, own: bool) -> Option<Gate> {
         #[cfg(feature = "sim")]
         self.log_newcomers_room(community);
+        // Before it's measured: what goes between here and the store is seen
+        // there. If it can't be read it's taken for no count there ever is.
+        let as_of = self.db.newcomers_gone().unwrap_or(-1);
         let (room, short) = self
             .community_room
             .records
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reserve_talk(community, size)?;
+            .reserve_talk(community, size, as_of)?;
         Some(Gate::Reserved {
             community: *community,
             size,
@@ -1508,15 +1518,15 @@ mod tests {
             room.discussion = 5_000;
         }
         let whole = |r: &RecordRooms| assert_eq!(r.by[&c].held + r.left, 100_000);
-        let (room, short) = r.reserve_talk(&c, 500).unwrap();
-        assert_eq!((room.free, short), (0, 500));
+        let (room, short) = r.reserve_talk(&c, 500, 7).unwrap();
+        assert_eq!((room.free, short, room.as_of), (0, 500, Some(7)));
         r.copies_settled(&c, 0, 30_000);
         r.settled(short);
         whole(&r);
         assert_eq!((r.left, r.by[&c].copies), (29_500, 60_000));
 
-        let (room, short) = r.reserve_talk(&c, 500).unwrap();
-        assert_eq!((room.free, short), (29_500, 0));
+        let (room, short) = r.reserve_talk(&c, 500, 8).unwrap();
+        assert_eq!((room.free, short, room.as_of), (29_500, 0, Some(8)));
         whole(&r);
         // An ordinary record takes from the same room, and one that needs
         // more than there is counts on a copy, which goes whole.
@@ -1528,7 +1538,7 @@ mod tests {
         r.copies_settled(&c, 5_000, 20_000);
         r.settled(a.short);
         whole(&r);
-        assert_eq!(r.reserve_talk(&c, 100).unwrap().0.free, 15_000);
+        assert_eq!(r.reserve_talk(&c, 100, 9).unwrap().0.free, 15_000);
         // The last didn't come in, and 400 bytes of talk went.
         r.unreserve(&c, 100, false);
         r.talk_gave(&c, 100);

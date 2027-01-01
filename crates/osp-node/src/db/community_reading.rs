@@ -349,6 +349,30 @@ pub(super) struct WentForRoom<'a> {
     pub part: Part,
 }
 
+/// A reply of `part` in `thread` went for room at `now`: the thread's row
+/// says so, and never an earlier time than it had, if this node's clock was
+/// set back. Its number, and when that part of it fell back.
+pub(super) fn note_went(
+    tx: &Transaction,
+    community: &str,
+    thread: &str,
+    part: Part,
+    now: i64,
+) -> Result<(i64, Option<i64>)> {
+    let (_, went_ms, fell_ms) = columns(part);
+    Ok(tx
+        .prepare_cached(&format!(
+            "INSERT INTO community_threads_read (community, thread, {went_ms})
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT (community, thread) DO UPDATE
+             SET {went_ms} = MAX(COALESCE({went_ms}, excluded.{went_ms}), excluded.{went_ms})
+             RETURNING n, {fell_ms}"
+        ))?
+        .query_row(params![community, thread, now], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?)
+}
+
 /// This node let the reply `went` go for room at `now`: it keeps an entry
 /// for it, in the caller's transaction, and keeps the entries of its part
 /// inside their allocation of `half`, discussion's half. A reply of a
@@ -367,17 +391,7 @@ pub(super) fn note_let_go(
     half: u64,
     now: i64,
 ) -> Result<bool> {
-    let (_, went_ms, fell_ms) = columns(went.part);
-    let (n, fell): (i64, Option<i64>) = tx
-        .prepare_cached(&format!(
-            "INSERT INTO community_threads_read (community, thread, {went_ms})
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT (community, thread) DO UPDATE SET {went_ms} = excluded.{went_ms}
-             RETURNING n, {fell_ms}"
-        ))?
-        .query_row(params![community, went.thread, now], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+    let (n, fell) = note_went(tx, community, went.thread, went.part, now)?;
     if fell.is_some() {
         return Ok(false);
     }

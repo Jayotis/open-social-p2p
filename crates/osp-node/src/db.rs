@@ -36,6 +36,7 @@ pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
+pub(crate) mod community_horizon;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_level;
@@ -2097,6 +2098,10 @@ const MIGRATIONS: &[&str] = &[
     // from the reopening's date, beside its cursor (ADR 0049, amended
     // 2026-12-29).
     community_reopened::REOPENED_STEP,
+    // Of newcomers' replies that went for room before their own date, which
+    // was ahead of this node's clock: what a start needs to know them by
+    // (ADR 0049, amended 2026-12-31).
+    community_horizon::TRACES_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2641,6 +2646,7 @@ impl Db {
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
         community_level::keep(&conn)?;
+        community_horizon::keep(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
@@ -9845,6 +9851,7 @@ pub(crate) mod tests {
                      DROP TABLE community_closings;
                      DROP TABLE community_threads_read;
                      DROP TABLE community_replies_gone;
+                     DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",

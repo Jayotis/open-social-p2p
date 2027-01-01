@@ -52,6 +52,8 @@ struct Filled {
     _dir: TempDir,
     db: Db,
     who: Vec<PublicKey>,
+    /// When what comes does.
+    now: i64,
 }
 
 /// An ID that's nobody's, spread over the index as a hash is.
@@ -179,6 +181,7 @@ impl Filled {
             _dir: dir,
             db,
             who,
+            now: at(NOW),
         }
     }
 
@@ -220,7 +223,7 @@ impl Filled {
                 obj,
                 Some(&came),
                 Some(key_of_peer()),
-                at(NOW),
+                self.now,
                 |o| o.verify(),
                 Some(&admission),
             )
@@ -366,7 +369,7 @@ impl Filled {
             let dated = at(1) + n as i64 % 1_000;
             assert!(
                 self.db
-                    .discussion_would_refuse(&self.t.w.c, by, dated, &reply, room, &owner)
+                    .discussion_would_refuse(&self.t.w.c, by, dated, &reply, room, &owner, at(NOW))
                     .unwrap()
             );
         }
@@ -605,6 +608,19 @@ struct Holds {
     /// entries for replies that went as it may (ADR 0049, 6.0h). 0: all are
     /// in one thread, and none went yet.
     threads: usize,
+    said: When,
+}
+
+/// When what a node holds was said, as more comes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum When {
+    #[default]
+    DaysAgo,
+    /// In the last minutes, as a flood's are: each that goes leaves a trace
+    /// (`community_horizon`).
+    JustNow,
+    /// It's dated ahead of the node's clock: and one on disk.
+    Ahead,
 }
 
 /// What one more newcomer's reply costs a full node that lets others go
@@ -639,14 +655,21 @@ enum Has {
 /// hold more gives for it: the case the formal round's first world met
 /// (2026-12-31), a flood on a node whose room is gone.
 fn displaced(holds: Holds, come: usize, has: Has) -> Displaced {
-    let f = Filled::with(holds.replies, holds.people, holds.answered);
+    let mut f = Filled::with(holds.replies, holds.people, holds.answered);
     let c = f.t.w.c;
     COMPARED.with(|compared| compared.set(false));
+    let (now, dated) = match holds.said {
+        When::DaysAgo => (at(NOW), at(8)),
+        // By ten replies each, all of them are of one day's first minutes.
+        When::JustNow => (at(2) + 5 * 60_000, at(2) + 4 * 60_000),
+        When::Ahead => (at(2) - 5 * 60_000, at(2) + 4 * 60_000),
+    };
+    f.now = now;
     let said: Vec<Said> = (0..come)
-        .map(|n| f.reacts(&somebody(n), n, at(8) + n as i64))
+        .map(|n| f.reacts(&somebody(n), n, dated + n as i64))
         .collect();
     f.members_said(holds.members);
-    f.db.refresh_standing(&c, at(NOW)).unwrap();
+    f.db.refresh_standing(&c, now).unwrap();
     // Members have what they have besides.
     let held = f.db.discussion_bytes(&c).unwrap();
     let whole = held.newcomers;
@@ -674,7 +697,10 @@ fn displaced(holds: Holds, come: usize, has: Has) -> Displaced {
                 published_ms: at(2),
                 part: Part::Newcomers,
             };
-            assert!(note_let_go(&tx, &c.to_string(), &went, full.half, at(NOW)).unwrap());
+            // Before any of the replies that come was said: what was said
+            // before a node started, and before the last that went there,
+            // takes nobody's place (`community_horizon`).
+            assert!(note_let_go(&tx, &c.to_string(), &went, full.half, at(7)).unwrap());
         }
         tx.commit().unwrap();
     }
@@ -739,12 +765,17 @@ fn displaced(holds: Holds, come: usize, has: Has) -> Displaced {
 /// a reply that finds room next to nothing, the same at every size, on a
 /// node that was asked for room and on an ordinary one.
 ///
+/// Nor does it cost more for how many went where they're a flood's, said
+/// just now or dated ahead of the node's clock, though each that goes leaves
+/// a trace then.
+///
 /// What does grow isn't held here: once a node keeps as many entries for
 /// replies that went as it may, which thread's go is looked for among all of
 /// them (`what_it_costs_once_the_entries_are_full`).
 #[test]
 fn a_reply_that_others_go_for_costs_the_same_whatever_is_held() {
     let (mut full, mut fits, mut plenty) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut just_now, mut ahead) = (Vec::new(), Vec::new());
     for (replies, people, answered, members) in [
         (300, 30, 0, 0),
         (3_000, 30, 0, 0),
@@ -753,18 +784,24 @@ fn a_reply_that_others_go_for_costs_the_same_whatever_is_held() {
         (3_000, 300, 50, 0),
         (300, 30, 0, 3_000),
     ] {
-        let holds = Holds {
-            replies,
-            people,
-            answered,
-            members,
-            threads: 0,
-        };
-        for (has, steps) in [
-            (Has::None, &mut full),
-            (Has::More, &mut fits),
-            (Has::Plenty, &mut plenty),
+        for (said, has, steps) in [
+            (When::DaysAgo, Has::None, &mut full),
+            (When::DaysAgo, Has::More, &mut fits),
+            (When::DaysAgo, Has::Plenty, &mut plenty),
+            (When::JustNow, Has::None, &mut just_now),
+            (When::Ahead, Has::None, &mut ahead),
         ] {
+            if said != When::DaysAgo && replies > 10 * people {
+                continue;
+            }
+            let holds = Holds {
+                replies,
+                people,
+                answered,
+                members,
+                threads: 0,
+                said,
+            };
             let of = displaced(holds, 40, has);
             assert_eq!(of.whole, 0, "nothing is added up");
             assert!(of.went >= 1.0 || has != Has::None);
@@ -774,7 +811,8 @@ fn a_reply_that_others_go_for_costs_the_same_whatever_is_held() {
     eprintln!(
         "steps on a full node {full:?}, once there's room {fits:?}, and with plenty {plenty:?}"
     );
-    for steps in [full, fits, plenty] {
+    eprintln!("where a flood's go, said just now {just_now:?}, and dated ahead {ahead:?}");
+    for steps in [full, fits, plenty, just_now, ahead] {
         let most = steps[0] + steps[0] / 4;
         assert!(steps.iter().all(|steps| *steps <= most), "{steps:?}");
     }
@@ -811,7 +849,7 @@ fn what_a_reply_costs_that_others_go_for() {
             people,
             answered,
             members,
-            threads: 0,
+            ..Holds::default()
         };
         // At the largest a few tell, where each takes a quarter of a second.
         let come = if replies + members > 20_000 { 40 } else { 200 };
@@ -822,6 +860,32 @@ fn what_a_reply_costs_that_others_go_for() {
             "| {replies} | {people} | {answered} | {members} | {:.2} | {} | {} | {:.2} | {} | {:.2} | {} | {:.2} |",
             d.went, d.steps, d.whole, d.ms, fits.steps, fits.ms, plenty.steps, plenty.ms
         );
+    }
+}
+
+/// The same where what goes is a flood's. Each that goes leaves a trace, and
+/// one dated ahead of the node's clock leaves one on disk as well.
+#[test]
+#[ignore = "a measurement: prints a table"]
+fn what_it_costs_where_a_floods_go() {
+    println!(
+        "| Newcomers' replies held | By how many | Went for each that came | \
+         Steps, said days ago | ms | Just now | ms | Dated ahead | ms |"
+    );
+    println!("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (replies, people) in [(1_000, 100), (14_000, 1_400), (100_000, 10_000)] {
+        let of = [When::DaysAgo, When::JustNow, When::Ahead].map(|said| {
+            let holds = Holds {
+                replies,
+                people,
+                said,
+                ..Holds::default()
+            };
+            displaced(holds, 400, Has::None)
+        });
+        let each = of.iter().map(|d| format!("{} | {:.2}", d.steps, d.ms));
+        let each = each.collect::<Vec<_>>().join(" | ");
+        println!("| {replies} | {people} | {:.2} | {each} |", of[1].went);
     }
 }
 
@@ -886,6 +950,7 @@ fn what_a_strangers_entry_costs() {
                 &reply,
                 &full,
                 &owner,
+                at(NOW),
             );
             assert!(!refuses.unwrap());
         };
@@ -922,10 +987,22 @@ fn what_newcomers_hold_is_added_up_once_and_only_where_somebody_is_asked() {
     // Closed first, as a node does: what a connection keeps follows its own
     // changes alone.
     let path = f.path();
-    let Filled { t, _dir, db, who } = f;
+    let Filled {
+        t,
+        _dir,
+        db,
+        who,
+        now,
+    } = f;
     drop(db);
     let db = Db::open(std::path::Path::new(&path)).unwrap();
-    let f = Filled { t, _dir, db, who };
+    let f = Filled {
+        t,
+        _dir,
+        db,
+        who,
+        now,
+    };
     f.db.refresh_standing(&f.t.w.c, at(NOW)).unwrap();
     let kept = || -> i64 {
         let conn = f.db.conn();
