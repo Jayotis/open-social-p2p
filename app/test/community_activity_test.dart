@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:osp_app/activity_notifications.dart';
 import 'package:osp_app/activity_words.dart';
 import 'package:osp_app/node.dart';
+import 'package:osp_app/node_warning.dart';
 import 'package:osp_app/screens/activity_screen.dart';
 import 'package:osp_app/screens/subscriptions_screen.dart';
 import 'package:osp_app/screens/suggested_writers_screen.dart';
@@ -91,8 +94,21 @@ class FakeApp implements OspApp {
   final asked = <bool>[];
   final read = <(int?, bool)>[];
 
+  /// The phone can't reach the node.
+  bool offline = false;
+
+  /// It answers, and not with a page of Activity.
+  bool noPage = false;
+
+  /// Set, a page asked for now comes only when this completes, or not at all
+  /// if it completes with an error.
+  Completer<void>? hold;
+
   @override
-  Future<NodeStatus> status() async => _status();
+  Future<NodeStatus> status() async {
+    if (offline) throw Exception('the node is out of reach');
+    return _status();
+  }
 
   @override
   Future<ActivityPage> activity({
@@ -101,12 +117,14 @@ class FakeApp implements OspApp {
     required bool communities,
   }) async {
     asked.add(communities);
+    if (offline || noPage) throw Exception('the node is out of reach');
     final page = [
       for (final e in entries)
         if ((communities || e.community == null) &&
             (before == null || e.seq < before))
           e,
     ];
+    await hold?.future;
     return ActivityPage(
       entries: page.take(limit).toList(),
       unread: page.length,
@@ -435,6 +453,257 @@ void main() {
         -300,
         scrollable: list,
       );
+    });
+
+    group('when the app comes back,', () {
+      void goes(WidgetTester tester, List<AppLifecycleState> states) =>
+          states.forEach(tester.binding.handleAppLifecycleStateChanged);
+      void leave(WidgetTester tester) => goes(tester, const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]);
+      void back(WidgetTester tester) => goes(tester, const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+
+      /// What Android's notifications are told from here on: 1 is
+      /// Activity's, and 2 the warning that her node can't be reached.
+      List<String> notices(WidgetTester tester) {
+        final told = <String>[];
+        const channel = MethodChannel(
+          'dexterous.com/flutter/local_notifications',
+        );
+        final messenger = tester.binding.defaultBinaryMessenger;
+        AndroidFlutterLocalNotificationsPlugin.registerWith();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final about = call.arguments;
+          told.add('${call.method} ${about is Map ? about['id'] : about}');
+          return null;
+        });
+        hasActivityNotice = true;
+        addTearDown(() {
+          hasActivityNotice = false;
+          messenger.setMockMethodCallHandler(channel, null);
+        });
+        return told;
+      }
+
+      const gone = "Gardeners isn't arriving any more";
+      const member = "You're a member of Gardeners now";
+
+      testWidgets('it is read again, what is new is marked read, and its own '
+          'notification goes and no other', (tester) async {
+        final told = notices(tester);
+        node.setFrontPage(true);
+        app.entries = [_about('community_no_node', seq: 10), _liked];
+        await open(tester);
+        expect(find.text(gone), findsOne);
+        expect(app.asked.length, 1);
+        expect(app.read, [(10, true)]);
+        told.clear();
+
+        // Two days go by. The community is back, and she's a member.
+        leave(tester);
+        app.entries = [_about('membership_earned', seq: 12), _liked];
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 1, reason: 'not in the background');
+        back(tester);
+        await tester.pumpAndSettle();
+        expect(app.asked, [true, true]);
+        expect(find.text(gone), findsNothing);
+        expect(find.text(member), findsOne);
+        expect(app.read, [(10, true), (12, true)]);
+        expect(told, ['cancel 1']);
+
+        // A look at the phone's own settings over it isn't coming back.
+        goes(tester, const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]);
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 2);
+      });
+
+      testWidgets('and her node is out of reach, no notification goes, and it '
+          'is read once more when the node answers', (tester) async {
+        final told = notices(tester);
+        node.setFrontPage(true);
+        app.entries = [_about('community_no_node', seq: 10)];
+        await open(tester);
+        told.clear();
+
+        // The warning that her node can't be reached is up.
+        leave(tester);
+        final unanswered = File('${root.path}/node-unanswered');
+        unanswered.writeAsStringSync('{"since": 0, "told": true}');
+        node.warning = NodeWarning(root.path);
+        app.offline = true;
+        app.entries = [_about('membership_earned', seq: 12)];
+        back(tester);
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 2);
+        expect(find.textContaining("Couldn't load your activity"), findsOne);
+        expect(find.text(gone), findsOne);
+        expect(told, isEmpty);
+        expect(app.read.length, 1, reason: 'she saw nothing new');
+
+        // Nor does it answer the app's own check, so it isn't asked.
+        await node.checkStatus();
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 2);
+        expect(told, isEmpty);
+
+        // It answers. The warning goes by the app's own rule.
+        app.offline = false;
+        await node.checkStatus();
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 3);
+        expect(find.textContaining("Couldn't load"), findsNothing);
+        expect(find.text(member), findsOne);
+        expect(app.read.last, (12, true));
+        expect(told, unorderedEquals(['cancel 1', 'cancel 2']));
+        await node.checkStatus();
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 3, reason: 'once');
+      });
+
+      testWidgets(
+        'and it fails again once the node answers, it waits for her',
+        (tester) async {
+          node.setFrontPage(true);
+          app.entries = [_about('community_no_node', seq: 10)];
+          await open(tester);
+          leave(tester);
+          app.noPage = true;
+          back(tester);
+          await tester.pumpAndSettle();
+          expect(app.asked.length, 2);
+          for (var check = 0; check < 3; check++) {
+            await node.checkStatus();
+            await tester.pumpAndSettle();
+          }
+          expect(app.asked.length, 3);
+          app.noPage = false;
+          leave(tester);
+          back(tester);
+          await tester.pumpAndSettle();
+          expect(app.asked.length, 4);
+          expect(find.textContaining("Couldn't load"), findsNothing);
+        },
+      );
+
+      testWidgets('what comes after she has left again is not taken for seen', (
+        tester,
+      ) async {
+        final told = notices(tester);
+        node.setFrontPage(true);
+        app.entries = [_about('community_no_node', seq: 10)];
+        await open(tester);
+        told.clear();
+        leave(tester);
+        app.entries = [_about('membership_earned', seq: 12)];
+        final hold = app.hold = Completer();
+        back(tester);
+        await tester.pump();
+        leave(tester);
+        hold.complete();
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 2);
+        expect(app.read.length, 1);
+        expect(told, isEmpty);
+
+        app.hold = null;
+        back(tester);
+        await tester.pumpAndSettle();
+        expect(app.asked.length, 3);
+        expect(app.read.last, (12, true));
+        expect(told, ['cancel 1']);
+      });
+
+      testWidgets('a read from before says nothing any more', (tester) async {
+        node.setFrontPage(true);
+        app.entries = [_about('membership_earned', seq: 12)];
+        final first = app.hold = Completer();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ActivityScreen(node: node, open: (_) async {}),
+          ),
+        );
+        await tester.pump();
+        leave(tester);
+        app.hold = null;
+        back(tester);
+        await tester.pumpAndSettle();
+        expect(find.text(member), findsOne);
+        // The connection it waited on was let go in the background.
+        first.completeError(Exception('the connection was lost'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining("Couldn't load"), findsNothing);
+      });
+
+      testWidgets('the earlier entries she had asked for stay', (tester) async {
+        node.setFrontPage(true);
+        app.entries = [
+          for (var seq = 60; seq > 0; seq--)
+            _about('membership_earned', seq: seq, name: 'Garden $seq'),
+        ];
+        await open(tester);
+        final list = find.byType(Scrollable).first;
+        Future<void> scrollTo(Finder what, double by) =>
+            tester.scrollUntilVisible(what, by, scrollable: list);
+        await scrollTo(find.text('Earlier'), 300);
+        await tester.tap(find.text('Earlier'));
+        await tester.pumpAndSettle();
+        leave(tester);
+        app.entries = [
+          _about('membership_earned', seq: 61, name: 'Garden 61'),
+          ...app.entries,
+        ];
+        back(tester);
+        await tester.pumpAndSettle();
+        await scrollTo(find.text("You're a member of Garden 1 now"), 300);
+        await scrollTo(find.text("You're a member of Garden 61 now"), -300);
+      });
+
+      testWidgets('with a page over it, it is read when she is back on it, and '
+          'once', (tester) async {
+        final told = notices(tester);
+        final over = GlobalKey<NavigatorState>();
+        Future<void> push() => over.currentState!.push<void>(
+          MaterialPageRoute(builder: (_) => const Text('over it')),
+        );
+        node.setFrontPage(true);
+        app.entries = [_about('community_no_node', seq: 10)];
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: over,
+            home: ActivityScreen(node: node, open: (_) => push()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // One it opened itself, and one a notification did.
+        for (final (reads, opens) in [
+          (1, () async => tester.tap(find.text(gone))),
+          (2, () async => unawaited(push())),
+        ]) {
+          await opens();
+          await tester.pumpAndSettle();
+          expect(find.text('over it'), findsOne);
+          told.clear();
+          leave(tester);
+          back(tester);
+          await tester.pumpAndSettle();
+          expect(app.asked.length, reads);
+          expect(told, isEmpty);
+          over.currentState!.pop();
+          await tester.pumpAndSettle();
+          expect(app.asked.length, reads + 1);
+          expect(told, ['cancel 1']);
+        }
+      });
     });
 
     testWidgets("one a newer node sends says it can't be shown, and opens "

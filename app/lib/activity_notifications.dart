@@ -169,9 +169,14 @@ Future<void> stopActivityChecks() async {
   }
 }
 
-/// Takes the notification away, as once Activity is open.
+/// Whether Activity has a notification here: on Android. The tests turn it on
+/// to read what Android would be told.
+@visibleForTesting
+bool hasActivityNotice = Platform.isAndroid;
+
+/// Takes the notification away, as once Activity is open: Activity's alone.
 Future<void> clearActivityNotice() async {
-  if (!Platform.isAndroid) return;
+  if (!hasActivityNotice) return;
   try {
     await _plugin.cancel(id: _notificationId);
   } catch (e) {
