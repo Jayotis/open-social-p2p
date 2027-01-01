@@ -667,7 +667,7 @@ mod tests {
         let mut said = Vec::new();
         let mut says = |parent: Option<ObjectId>| {
             let n = said.len();
-            let text = ReplyText::new([n as u8; SALT_BYTES], &format!("Bean {n}"));
+            let text = ReplyText::new([n as u8; SALT_BYTES], format!("Bean {n}"));
             let reply = Reply {
                 thread: thread_id(&c, &post),
                 parent,
