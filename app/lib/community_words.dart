@@ -142,10 +142,13 @@ List<String> showProfileWords(String community, String identity) => [
       'and pass it on among themselves. It holds your name and picture, the '
       'text and links you put on it, and which home node is yours and how to '
       'reach it.',
+  'People who know you already, as those who follow you, see your name '
+      'either way.',
 ];
 
 /// Once under her first reaction.
-String seenAsWords(String identity) => 'Others see ${shortId(identity)}.';
+String seenAsWords(String identity) =>
+    "People who don't know you see ${shortId(identity)}.";
 
 const stopShowingWords =
     'Your node stops giving your profile out here. Other nodes drop it once '
@@ -155,7 +158,8 @@ const stopShowingWords =
 String profileHereWords(CommunityShowsProfile shows, String identity) =>
     switch (shows) {
       CommunityShowsProfile.notAsked || CommunityShowsProfile.no =>
-        'Not shown with what you write. Others see ${shortId(identity)}.',
+        "Not shown with what you write. People who don't know you see "
+            '${shortId(identity)}.',
       CommunityShowsProfile.yes => 'Shown with what you write',
       CommunityShowsProfile.posted => 'Shown: your post here took it along',
     };

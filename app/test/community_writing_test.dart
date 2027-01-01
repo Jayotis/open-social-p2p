@@ -534,13 +534,13 @@ void main() {
       expect(app.answers, isEmpty);
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('👍 2'), findsOneWidget);
-      expect(find.text('Others see 8a88e3dd74.'), findsOneWidget);
+      expect(find.text(seenAsWords(kim)), findsOneWidget);
       await tester.tap(find.text('Show who you are here'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Show my profile'));
       await tester.pumpAndSettle();
       expect(app.answers, [true]);
-      expect(find.text('Others see 8a88e3dd74.'), findsNothing);
+      expect(find.text(seenAsWords(kim)), findsNothing);
     });
 
     testWidgets('how others see her is said once, and not again after the '
@@ -554,7 +554,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('🎉'));
       await tester.pumpAndSettle();
-      expect(find.text('Others see 8a88e3dd74.'), findsOneWidget);
+      expect(find.text(seenAsWords(kim)), findsOneWidget);
       node.dispose();
       node = open();
       await thread(tester);
@@ -563,7 +563,7 @@ void main() {
       await tester.tap(find.text('😂'));
       await tester.pumpAndSettle();
       expect(app.written.length, 3);
-      expect(find.text('Others see 8a88e3dd74.'), findsNothing);
+      expect(find.text(seenAsWords(kim)), findsNothing);
       expect(app.answers, isEmpty);
     });
 
@@ -580,7 +580,7 @@ void main() {
       await tester.tap(find.text('About'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Not shown with what you write. Others see 8a88e3dd74.'),
+        find.text(profileHereWords(CommunityShowsProfile.no, kim)),
         findsOneWidget,
       );
       await tester.tap(find.text('Your profile here'));
@@ -596,7 +596,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.answers, [true, false]);
       expect(
-        find.text('Not shown with what you write. Others see 8a88e3dd74.'),
+        find.text(profileHereWords(CommunityShowsProfile.no, kim)),
         findsOneWidget,
       );
     });
@@ -621,7 +621,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('👍 1'), findsOneWidget);
       expect(app.talk.last.text, null, reason: 'hers was taken back');
-      expect(find.text('Others see 8a88e3dd74.'), findsNothing);
+      expect(find.text(seenAsWords(kim)), findsNothing);
     });
 
     testWidgets('can be any emoji from the keyboard, and one only', (

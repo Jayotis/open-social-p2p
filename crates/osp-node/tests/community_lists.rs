@@ -333,8 +333,11 @@ async fn a_post_and_its_thread_are_read_page_by_page_on_each_node() {
 /// gets her profile from hers. Bob's node, which never meets Kim's, gets it
 /// from Jimmy's. Then she says no. Her own node gives it to nobody from
 /// that moment, whatever her last reply still says. With the next one
-/// Jimmy's stops passing it on as well, and her name is gone there in the
-/// round after.
+/// Jimmy's stops passing it on as well, and doesn't show her name any more.
+///
+/// Then she posts in Birds, where Jimmy subscribes too. So his node has her
+/// profile once more, and shows her name there. What she wrote in Gardeners
+/// stays under her ID.
 ///
 /// Alice's node is there all along, has none of this, and is one that
 /// Jimmy's could ask. His asks Kim's, which handed over her reply: after an
@@ -407,6 +410,7 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     pull(&[&jimmy]).await;
     assert_eq!(names(&jimmy).await, [None]);
     assert!(!gives(&kims).await);
+    assert_eq!(asked(), about_alice);
 
     // She says yes, and what she wrote before stays as she signed it.
     shows(true).await;
@@ -438,8 +442,23 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     reply(&kim, community, tomatoes, None, "And dill").await;
     pull(&[&jimmy]).await;
     assert!(!gives(&jimmys).await);
-    pull(&[&jimmy]).await;
     assert_eq!(names(&jimmy).await, [None, None, None]);
+
+    // She posts in Birds, and his node has her profile again. It names her
+    // there, and neither names her nor gives it on in Gardeners.
+    let birds = found(&kim, vec![k], vec![k]).await;
+    jimmy.subscribe_community(&birds, Some(kims)).await.unwrap();
+    let place = ClientRequest::CommunityPlace {
+        community: birds,
+        post: post_photo(&kim, dir.path(), "A wren").await,
+    };
+    call(&kim, place).await;
+    pull(&[&jimmy, &kim, &jimmy]).await;
+    let in_birds = &posts(&jimmy, Some(birds)).await[0];
+    let item = in_birds.item.as_ref().expect("her post is shown there");
+    assert_eq!(item.actor_name.as_deref(), Some("Kim"));
+    assert_eq!(names(&jimmy).await, [None, None, None]);
+    assert!(!gives(&jimmys).await);
     for node in [alice, kim, jimmy, bob] {
         node.shutdown().await.unwrap();
     }
