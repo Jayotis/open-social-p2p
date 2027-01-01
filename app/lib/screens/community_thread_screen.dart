@@ -12,7 +12,7 @@ import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../thread_rows.dart';
 import '../widgets/emoji_sheet.dart';
-import '../widgets/empty_state.dart';
+import '../widgets/not_given.dart';
 import '../widgets/person_avatar.dart';
 import '../widgets/post_card.dart';
 import '../widgets/reply_bar.dart';
@@ -112,6 +112,12 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   /// When that was, if it's what the phone kept of an earlier look because
   /// the node can't be reached (Doc 46, R9).
   DateTime? _readAt;
+
+  /// When the node last gave what's shown.
+  DateTime? _seenAt;
+
+  /// The phone said what it kept, or that it kept nothing.
+  bool _lookedHere = false;
   late ThreadRows _rows = ThreadRows(top: widget.under, newest: false);
   bool _newest = false;
   bool _loading = false;
@@ -222,6 +228,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     final newest = _newest;
     // At once: finding that it doesn't answer can take a while.
     if (!_online) await _fromPhone();
+    if (mounted) setState(() => _lookedHere = true);
     try {
       final view = await _read(keep: true);
       if (!mounted || newest != _newest) return;
@@ -232,6 +239,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
         _counted = view.post.replies;
         _stale = false;
         _readAt = null;
+        _seenAt = DateTime.now();
         _error = null;
       });
     } catch (e) {
@@ -301,6 +309,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     }
     if (!mounted || !identical(rows, _rows)) return;
     setState(() {
+      _seenAt = DateTime.now();
       _stale =
           view.post.replies != _counted ||
           view.replies.any((r) => !rows.holds(r.id));
@@ -922,16 +931,12 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     await _again(null);
   }
 
-  Widget _waiting() => _error == null
-      ? const Center(child: CircularProgressIndicator())
-      : EmptyState(
-          icon: Icons.cloud_off,
-          message: "Couldn't ask your node: $_error",
-          action: FilledButton(
-            onPressed: _load,
-            child: const Text('Try again'),
-          ),
-        );
+  Widget _waiting() => NotGiven(
+    node: _node,
+    error: _error,
+    onAgain: _load,
+    looking: !_lookedHere,
+  );
 
   Widget _thread(BuildContext context, CommunityThreadView view) {
     final rows = _rows.rows(folded: _folded);
@@ -987,16 +992,12 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_readAt case final read?)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
-            child: Text(
-              readBeforeWords(
-                read,
-                away: _node.reachability == Reachability.offline,
-              ),
-            ),
-          ),
+        ReadBefore(
+          node: _node,
+          kept: _readAt,
+          seen: _seenAt,
+          padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
+        ),
         if (widget.under == null)
           _PostHead(node: _node, item: p, onBlocked: _load)
         else

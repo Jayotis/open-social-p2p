@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -38,7 +39,13 @@ class FakeApp implements OspApp {
     required bool newest,
     CommunityPostPlace? after,
     required int limit,
-  }) async => posts(id, newest, after);
+  }) async {
+    await silent?.future;
+    return posts(id, newest, after);
+  }
+
+  /// Until it completes, the node doesn't answer what she asks to read.
+  Completer<void>? silent;
 
   @override
   Future<CommunityThreadView> communityThread({
@@ -50,6 +57,7 @@ class FakeApp implements OspApp {
     required bool keep,
   }) async {
     threadsAsked.add((under, after?.reply));
+    await silent?.future;
     return replies(under, after);
   }
 
@@ -81,7 +89,8 @@ class FakeApp implements OspApp {
 
   @override
   Future<CommunityAboutView> communityAbout({required String id}) async =>
-      about;
+      aboutFails ? throw Exception('no contact') : about;
+  bool aboutFails = false;
 
   @override
   Future<List<CommunitySub>> communitySubscriptions() async => subs;

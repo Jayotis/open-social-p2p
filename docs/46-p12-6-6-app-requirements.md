@@ -372,7 +372,8 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 [R9's](#r9-honest-state-and-the-phone-away-from-its-node) last part: `osp-client/src/read_lately.rs`, and the two screens.
 
 - **Kept on the phone:** the first page of Joined, and the first page of each thread she opened, as the node gave them. 20 MB at most, and the thread read longest ago goes first. Nothing of it goes anywhere.
-- **Shown at once when the phone knows that her node is away,** under "Your node can't be reached now. This is what was here at 10:50." Nothing that needs the node can be tapped. When the node is back, what it says now takes its place by itself.
+- **Shown at once when the phone knows that her node is away,** under "Your node can't be reached now. This is what was here at 10:50." Nothing that needs the node can be tapped. When the node is back, what it says now takes its place by itself. A page that was on the screen already as the node went away says the same.
+- **Where nothing was kept, that's said at once too,** and not after the 20 seconds a question takes to fail.
 - **A node that answers isn't away.** What was kept never stands in for a refusal.
 - **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
 - **Not kept:** a community's own page, a page about one reply, and photos and videos.
