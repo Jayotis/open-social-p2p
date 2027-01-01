@@ -73,7 +73,7 @@ use osp_proto::{
     },
     placement::{self, PlacementFacts, WithdrawalFacts},
     reply::{ReplyFacts, Standing},
-    rpc::{NotShown, VisitInfo, VisitedBasis, VisitedReply, VisitedThread},
+    rpc::{NotShown, SubscriptionState, VisitInfo, VisitedBasis, VisitedReply, VisitedThread},
     standing::IssuerBasis,
 };
 use tracing::{debug, warn};
@@ -404,10 +404,14 @@ impl Core {
         Ok(all)
     }
 
-    /// A community the node subscribes to is read from its own store.
+    /// A community the node subscribes to is read from its own store. Not
+    /// one whose founding record is still being looked for: there's nothing
+    /// of it yet, and may never be.
     fn may_visit(&self, community: &CommunityId) -> Result<()> {
         ensure!(
-            self.db.subscription(community)?.is_none(),
+            self.db
+                .subscription(community)?
+                .is_none_or(|sub| sub.state == SubscriptionState::Checking),
             "this node subscribes to that community: its threads are on the node"
         );
         Ok(())

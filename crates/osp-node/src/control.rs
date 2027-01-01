@@ -313,8 +313,11 @@ impl Core {
                 community,
                 post,
                 reply,
+                from,
             } => {
-                let (post, reply) = self.open_linked(&community, &post, reply.as_ref()).await?;
+                let (post, reply) = self
+                    .open_linked(&community, &post, reply.as_ref(), &from)
+                    .await?;
                 ClientResponse::CommunityLinked { post, reply }
             }
             ClientRequest::CommunityThreadOpen { community, post } => {

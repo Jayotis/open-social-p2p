@@ -103,6 +103,11 @@ pub(crate) struct Hand {
 }
 
 impl Hand {
+    /// The reply `id`, if it's in hand.
+    pub(crate) fn of(&self, id: &ObjectId) -> Option<&SignedObject> {
+        self.replies.get(id).map(|held| &held.sent.obj)
+    }
+
     /// Keeps `sent`, a reply that was looked at and isn't stored. `lacks`:
     /// it's to be stored once what it lacks has come.
     pub(crate) fn keep(&mut self, sent: Sent, lacks: bool) {
@@ -891,7 +896,7 @@ impl Pull<'_> {
                 }
                 pulled.stored += 1;
                 self.carried(obj, beside, &sent.answer)?;
-                self.core.author_heard(obj, self.peer)?;
+                self.core.author_heard(obj, self.peer, self.looks)?;
             }
         }
         self.core.db.credit_answers(now_ms())

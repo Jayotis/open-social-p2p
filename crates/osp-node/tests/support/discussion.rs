@@ -256,6 +256,8 @@ pub struct Liar {
     fetched: Arc<Mutex<Vec<ObjectId>>>,
     /// The endpoint each request came from, and the request's kind.
     asked: Arc<Mutex<Vec<(EndpointId, &'static str)>>>,
+    /// Whose profiles it was asked for.
+    about: Arc<Mutex<Vec<PublicKey>>>,
     /// Replies it adds to every thread it lists, with the text it sends
     /// beside each: ones the node behind it doesn't hold.
     added: Arc<Mutex<Vec<(SignedObject, osp_proto::reply::ReplyText)>>>,
@@ -310,9 +312,13 @@ impl ProtocolHandler for Liar {
                 CommunityRequest::Thread { .. } => "thread",
                 CommunityRequest::Introduce { .. } => "introduce",
                 CommunityRequest::Peers { .. } => "peers",
+                CommunityRequest::Profiles { .. } => "profiles",
                 _ => "other",
             };
             self.asked.lock().unwrap().push((conn.remote_id(), kind));
+            if let CommunityRequest::Profiles { authors, .. } = &req {
+                self.about.lock().unwrap().extend(authors);
+            }
             let discussion = matches!(
                 &req,
                 CommunityRequest::Ids {
@@ -512,6 +518,7 @@ impl Liar {
             lie,
             fetched: Arc::default(),
             asked: Arc::default(),
+            about: Arc::default(),
             added: Arc::default(),
             pages: Arc::default(),
             page: Arc::default(),
@@ -591,8 +598,13 @@ impl Liar {
         from
     }
 
+    /// Whose profiles it was asked for so far.
+    pub fn asked_about(&self) -> Vec<PublicKey> {
+        self.about.lock().unwrap().clone()
+    }
+
     /// The endpoints that sent it a request of `kind`: `ids`, `get`,
-    /// `path`, `thread`, `introduce` or `peers`.
+    /// `path`, `thread`, `introduce`, `peers` or `profiles`.
     pub fn asked(&self, kind: &str) -> Vec<EndpointId> {
         let asked = self.asked.lock().unwrap();
         asked

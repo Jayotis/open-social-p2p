@@ -207,7 +207,9 @@ impl Db {
 
     /// People who replied in `community` and said yes, whose profile this
     /// node lacks or couldn't use, due to be asked about at `now`: at most
-    /// `limit`, and never anyone its owner blocked.
+    /// `limit`, and never anyone its owner blocked. Nor anyone whose yes is
+    /// here only because the owner opened an older thread: asking about them
+    /// would tell a peer so (`community_authors`).
     pub(crate) fn repliers_to_ask(
         &self,
         community: &CommunityId,
@@ -221,6 +223,10 @@ impl Db {
                                 WHERE b.kind = 'account' AND b.target = ?1)
                 AND NOT EXISTS (SELECT 1 FROM community_author_asks a
                                 WHERE a.actor = ?1 AND a.due_ms > ?2)
+                AND EXISTS (SELECT 1 FROM community_replies r
+                                INDEXED BY community_replies_agreed
+                            WHERE r.community = ?3 AND r.author = ?1 AND r.profile
+                              AND NOT r.opened)
                 AND (EXISTS (SELECT 1 FROM community_author_asks a
                              WHERE a.actor = ?1 AND a.stale)
                      OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = ?1)
@@ -231,7 +237,8 @@ impl Db {
             if due.len() == limit {
                 break;
             }
-            if actor != own.to_string() && ask.query_row(params![actor, now], |r| r.get(0))? {
+            let key = params![actor, now, community.to_string()];
+            if actor != own.to_string() && ask.query_row(key, |r| r.get(0))? {
                 due.push(actor.parse().context("a stored author")?);
             }
         }
