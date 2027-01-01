@@ -354,6 +354,7 @@ reply {
     declaration,  // its author's participation declaration
     basis,        // absent, or as a voucher's issuer basis: founding, or the author's counted vouchers
     text,         // BLAKE3(salt ‖ text)
+    profile,      // true if its author lets their profile go with it here; absent otherwise (added 2027-01-01)
 }
 ```
 
@@ -389,6 +390,8 @@ Checked with a script against Unicode's own test list for Emoji 15.1: all 5,034 
 **Declarations open as evidence only.** A node serves Kim's declaration by its ID to a node asking for it, when it holds a reply of hers that names it. It never lists declarations, so there is no list of a community's subscribers to read, only the authors of replies, who are public by replying (decision 35). A declaration is kept while a reply naming it is, and goes with the last. Other people's withdrawals of their declarations stay closed: leaving doesn't undo what someone said (Doc 25).
 
 **The checks,** in the one checking path: the signature; the kind's fields and size; the evidence is here; the basis holds, and the content fits it (emoji with none); the parent is here, in the same thread and community, and not dated after the reply; the thread has a placement that counts or is shown meanwhile, whether or not it was withdrawn or deleted since; the thread wasn't closed to a reply of this date (6.3); the limits of 6.0e; room. A reply whose evidence or parent isn't here yet waits in the pending table, as records do now. One that fails a check is refused. One stopped by a limit or by room is only not held. A node dates a reply no earlier than the reply it answers.
+
+**Whether the author's profile may go with it** (added 2027-01-01, decided by the maintainer). `profile` is true only if the author was told what a profile holds and agreed, for this community. A reply without it means no, and a node never fills it in by itself. It's read from the newest live reply of theirs that a node holds ([ADR 0047's amendment](0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)). Nothing else about a reply depends on it: not whether it's taken, nor its room, nor its order.
 
 **Order.** Replies to the same parent are shown oldest first by signed date, then by ID (Doc 42). The app's ranking, if any, is local.
 
@@ -442,9 +445,19 @@ Measured alongside: bytes a new reply and a reaction cost each node, how long a 
 
 ### 6.6 The app
 
-Its requirements get their own document with 6.6, as Doc 44 did for 4.7. From this record it needs: the facts of 6.0h in the node's answers, "not yet confirmed" for a placement's author, the three placeholders, fetching a thread's earlier replies a page at a time, reactions drawn from emoji replies, and, for a newcomer, that text opens when a member's node has vouched for theirs.
+Its requirements get their own document with 6.6, as Doc 44 did for 4.7: [Doc 46](../46-p12-6-6-app-requirements.md), accepted by the maintainer on 2027-01-01. From this record it needs: the facts of 6.0h in the node's answers, "not yet confirmed" for a placement's author, the three placeholders, fetching a thread's earlier replies a page at a time, reactions drawn from emoji replies, and, for a newcomer, that text opens when a member's node has vouched for theirs.
 
 **For a visitor (carried from 6.4, the maintainer, 2026-12-27):** a clear explanation, where he reads, of what is and isn't verified. That he's reading the community as one node holds it, and which. What his node checked: who signed each post and reply, that the words are theirs, and who the founding members are. What it didn't: whether an author is a member, whether a placement was confirmed, whether the thread is closed. What "standing not checked" on a reply means, and that subscribing is how he gets the checked view. And when his node's room for visits is used up, that it read no further and how to make room.
+
+**Decided for 6.6** (the maintainer, 2027-01-01, after the external review of Doc 46):
+
+- **The New view waits for stage 9.** Until communities can be found, it would repeat Joined.
+- **A replier's profile is passed on only with their explicit yes** ([6.2](#62-replies)).
+- **A post in a community is also on its author's profile,** as built, and the composer says so.
+- **A sponsor is asked privately,** and only an open request places a post by itself ([ADR 0048, 5.5](0048-community-standing-and-sponsorship.md#55-sponsorship)).
+- **Replies aren't queued** while the home node can't be reached. The phone keeps a draft.
+- **Founders get *Close* and *Reopen* in the app now,** ahead of stage 10's tools.
+- **The project's hide list covers posts and replies in communities** ([ADR 0042, 6](0042-content-rules-reports-and-the-project-hide-list.md#6-the-projects-hide-list)).
 
 ### Rights
 

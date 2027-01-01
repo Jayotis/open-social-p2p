@@ -20,9 +20,13 @@ Bounded private local cache of previously loaded authorized content, persistent 
 
 **Amended 2026-12-16** (the maintainer, for stage 4.7): subscribing and unsubscribing aren't queued while the node can't be reached. They're disabled with the reason, and every action shows its real outcome ([Doc 44](44-p12-4-7-app-requirements.md#r5-honest-state)). Posts, replies and the other actions are as above.
 
+**Amended 2027-01-01** (the maintainer, for stage 6.6): replies, reactions and sponsoring aren't queued either. The phone keeps what was being written as a draft, and its owner sends it ([Doc 46](46-p12-6-6-app-requirements.md#r9-honest-state-and-the-phone-away-from-its-node)). A post waiting in the composer's queue goes as it does today, with the communities chosen for it.
+
 ## 65 — Unified composer and independent placements (agreed)
 
 Extend ordinary composer with optional Home and community destinations. One original signed author contribution, independent authorized community placements and separate discussions/moderation. Respect author's choice of destinations; no implicit personal-feed publication solely because community placement is selected. Shared verified media bytes with independent holds (Docs 34/36, ADR 0026); do not duplicate payload storage. Exact-contribution sponsorship where required, with approved version binding and independent placement permission checks. Return per-destination outcome; valid successful placements remain even if another fails. Durable request idempotency and retry only failed destinations with current authority. Original Delete versus placement withdrawal follow Doc 36. Resolve actual composer/attachment support, visibility, sponsorship workflow and partial-failure semantics; no additional media types introduced by this decision.
+
+**Amended 2027-01-01** (the maintainer, for stage 6.6): a post placed in a community is an ordinary post, so it's on its author's profile too, and the composer says so ([Doc 46](46-p12-6-6-app-requirements.md#r4-posting-to-communities)). Choosing a community without the profile isn't offered.
 
 ## 66 — Progressive nested discussion rendering (agreed)
 
