@@ -425,7 +425,12 @@ void main() {
 
       refused();
       await tester.pumpAndSettle();
-      expect(find.textContaining("aren't subscribed"), findsOneWidget);
+      // The keyboard doesn't stay over it.
+      expect(tester.testTextInput.isVisible, false);
+      expect(
+        find.textContaining("aren't subscribed").hitTestable(),
+        findsOneWidget,
+      );
       // As it was it's sent on, and not as a new one.
       await tester.tap(find.widgetWithText(FilledButton, 'Post'));
       await tester.pump();
