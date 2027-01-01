@@ -74,6 +74,9 @@ class _FrontPageTabState extends State<FrontPageTab> {
         }
         final held = _groups.map((g) => g.handle).toSet();
         _groups.addAll(page.groups.where((g) => !held.contains(g.handle)));
+        for (final g in page.groups) {
+          widget.node.readNow(g.posts);
+        }
         _next += 1;
         _more = page.more;
         _error = null;

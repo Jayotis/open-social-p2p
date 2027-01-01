@@ -337,7 +337,46 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 **Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
 
-**Not in it yet:** what she read last while her node can't be reached ([R9](#r9-honest-state-and-the-phone-away-from-its-node)). It comes after step 3.
+**What she read last while her node can't be reached** ([R9](#r9-honest-state-and-the-phone-away-from-its-node)) came [after step 3](#what-she-read-last-while-her-node-is-away-2027-01-01).
+
+### Step 3: posting (2027-01-01)
+
+The composer's *Where*, the lines under her own posts, *Post in a community* in a post's menu, and *New post* on a community's page. On the node: `community_posting.rs` and `db/community_posting.rs`. In the app, under `widgets/`: `where_to_post.dart` and `post_places.dart`. The command line has it as `osp post --in`.
+
+**The communities are part of the post's request to the node.** The post, its place in what followers get, the communities it waits for and what became of its upload are kept in one step, or none of them is. So a node that stops can't publish it twice, lose a community, or hold a post that nobody gets. A video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+
+**A community she has left isn't posted in later.** If she unsubscribes while a post is on its way, it's left out there, she's told, and nothing of it waits for her to come back.
+
+**Read where the requirements left room:**
+
+- **A post goes to at most 20 communities at once** (provisional).
+- **The list has every community she subscribes to.** One she can't post in is switched off and says why.
+- **She's told once what goes along:** where her profile goes already, because she posted there or said yes for her replies, nothing is asked.
+- **Four more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), a node that's still checking what she may do there, and one that has no room for her own post.
+- **Deleting says what happens in each community:** it goes from the ones it's in, from a paused one once she resumes it, and isn't posted where it was still waiting.
+- **After a refusal she can change the post,** its communities as well, and post it again. One that lost contact stays as it was, since her node may have it.
+- **"Post discarded" is said when her node has answered.** If it didn't, she reads that it may have the post already. Her node takes nothing more of a post she discarded, whatever still arrives of it.
+- **"Your node is preparing your post" is said once her node has all of it,** and not when the phone has handed it to its own network.
+- **The line of a post on its way follows by itself.** One that's there and not confirmed yet changes when the list is read again.
+- **Right after posting she reads where it waits,** if it does.
+- **What the node refuses afterwards** is said in the node's own words.
+
+**Corrected with it, a fault in every post without files,** since phones first posted: if the phone lost contact as she tapped *Post*, the app went on with it as with an upload, and the node answered "an upload needs at least one file". *Try again* did the same each time, so that the post could never go, and nobody could tell whether it was out already. Now the node records such a post as it does one with files, and publishes it once, however often it's asked. What a finished upload said isn't kept beside the post any more, so that deleting the post leaves no copy of its words there.
+
+**Seen on the two phones:** a post from Home and one from a community's page; each way a community can stand in the list; the wait in a new community and its end, without a tap; confirmed, taken out and put back; the post on the other phone within a minute, with its author's name; and one written while the node was off, which was out and in its community seven seconds after the node was back.
+
+**Not in it yet:** asking for a sponsor (step 5).
+
+### What she read last, while her node is away (2027-01-01)
+
+[R9's](#r9-honest-state-and-the-phone-away-from-its-node) last part: `osp-client/src/read_lately.rs`, and the two screens.
+
+- **Kept on the phone:** the first page of Joined, and the first page of each thread she opened, as the node gave them. 20 MB at most, and the thread read longest ago goes first. Nothing of it goes anywhere.
+- **Shown at once when the phone knows that her node is away,** under "Your node can't be reached now. This is what was here at 10:50." Nothing that needs the node can be tapped. When the node is back, what it says now takes its place by itself. A page that was on the screen already as the node went away says the same.
+- **Where nothing was kept, that's said at once too,** and not after the 20 seconds a question takes to fail.
+- **A node that answers isn't away.** What was kept never stands in for a refusal.
+- **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
+- **Not kept:** a community's own page, a page about one reply, and photos and videos.
 
 ### Step 2: writing (2027-01-01)
 

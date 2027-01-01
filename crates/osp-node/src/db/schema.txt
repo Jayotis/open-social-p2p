@@ -194,7 +194,7 @@ table community_placements on community_placements: CREATE TABLE community_place
   index sqlite_autoindex_community_placements_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_places on community_places: CREATE TABLE community_places ( id TEXT PRIMARY KEY, thread TEXT NOT NULL, parent TEXT NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_community_places_1 unique=1 origin=pk partial=0: id asc BINARY
-table community_placing on community_placing: CREATE TABLE community_placing ( community TEXT NOT NULL, post TEXT NOT NULL, requested_ms INTEGER NOT NULL, PRIMARY KEY (community, post) ) WITHOUT ROWID
+table community_placing on community_placing: CREATE TABLE community_placing ( community TEXT NOT NULL, post TEXT NOT NULL, requested_ms INTEGER NOT NULL, no_room INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, post) ) WITHOUT ROWID
   index sqlite_autoindex_community_placing_1 unique=1 origin=pk partial=0: community asc BINARY, post asc BINARY
 table community_receipts on community_receipts: CREATE TABLE community_receipts ( id TEXT PRIMARY KEY, placement TEXT NOT NULL, community TEXT NOT NULL, witness TEXT NOT NULL, counts INTEGER NOT NULL DEFAULT 0 ) WITHOUT ROWID
   index sqlite_autoindex_community_receipts_1 unique=1 origin=pk partial=0: id asc BINARY
@@ -417,7 +417,7 @@ table tombstones on tombstones: CREATE TABLE tombstones ( id TEXT PRIMARY KEY, a
 table trust on trust: CREATE TABLE trust ( node TEXT PRIMARY KEY, actor TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL, state TEXT NOT NULL, asked_ms INTEGER, answered_ms INTEGER )
   index sqlite_autoindex_trust_1 unique=1 origin=pk partial=0: node asc BINARY
 table universe_places on universe_places: CREATE TABLE universe_places ( id INTEGER PRIMARY KEY CHECK (id = 0), saved BLOB NOT NULL )
-table uploads on uploads: CREATE TABLE uploads ( device TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, files TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, updated_ms INTEGER NOT NULL, PRIMARY KEY (device, id) )
+table uploads on uploads: CREATE TABLE uploads ( device TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, files TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, updated_ms INTEGER NOT NULL, communities TEXT, PRIMARY KEY (device, id) )
   index sqlite_autoindex_uploads_1 unique=1 origin=pk partial=0: device asc BINARY, id asc BINARY
 table visited_communities on visited_communities: CREATE TABLE visited_communities ( community TEXT PRIMARY KEY, founding TEXT NOT NULL, source TEXT NOT NULL, began_ms INTEGER NOT NULL, read_ms INTEGER NOT NULL, bytes INTEGER NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_visited_communities_1 unique=1 origin=pk partial=0: community asc BINARY

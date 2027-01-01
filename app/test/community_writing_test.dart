@@ -135,6 +135,7 @@ class ThreadNode extends FakeApp {
     String? under,
     required bool newest,
     CommunityReplyPlace? after,
+    required bool keep,
   }) async {
     if (unreachable) throw Exception('no contact');
     final rows = <CommunityReplyItem>[];

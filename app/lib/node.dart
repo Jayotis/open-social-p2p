@@ -89,6 +89,30 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// its Undo, which can't keep the post from then on.
   final Map<String, void Function()> _onSending = {};
 
+  /// Where her posts stand in communities, for those she did something about
+  /// since they were read: a list read before doesn't know.
+  final Map<String, List<PostInCommunity>> _places = {};
+
+  /// Where her [post] stands in each community it was to go to.
+  List<PostInCommunity> placesOf(Post post) =>
+      _places[post.id] ?? post.places ?? const [];
+
+  /// Asks the node where her post stands now.
+  Future<List<PostInCommunity>> readPlaces(String post) async {
+    final places = await app.postPlaces(post: post);
+    _places[post] = places;
+    notifyListeners();
+    return places;
+  }
+
+  /// [posts] were read just now, and say best where they stand.
+  List<Post> readNow(List<Post> posts) {
+    for (final p in posts) {
+      if (_places.containsKey(p.id)) _places[p.id] = p.places ?? const [];
+    }
+    return posts;
+  }
+
   /// The feed, less the posts whose delete is waiting.
   List<Post> get visiblePosts =>
       posts.where((p) => !_deleting.containsKey(p.deletable)).toList();
@@ -577,6 +601,13 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(warning?.answered());
   }
 
+  /// The node answered something else than its status. If it was thought to
+  /// be away, its status is asked for now: the next poll may be 20 seconds
+  /// off, and until then nothing that needs the node could be tapped.
+  Future<void> heard() async {
+    if (reachability != Reachability.online) await checkStatus();
+  }
+
   void _failed(Object e) {
     reachability = Reachability.offline;
     lastError = describeError(e);
@@ -604,7 +635,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       status = await app.status();
       if (watchingUniverse) unawaited(loadUniverse());
       if (status?.overTor ?? false) {
-        posts = await app.feed(limit: 100);
+        posts = readNow(await app.feed(limit: 100));
         savedAt = null;
       }
       _reached();
@@ -627,7 +658,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       if (sync) await app.sync_();
       // First, so the app hides what the list holds in what follows.
       await loadHideList();
-      posts = await app.feed(limit: 100);
+      posts = readNow(await app.feed(limit: 100));
       savedAt = null;
       _reached();
       status = await app.status();
@@ -936,13 +967,17 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Stops and discards the post that didn't finish sending, on the phone
-  /// and the node. Fails with the node's reason if it's too late.
-  Future<void> discardPost() async {
+  /// and the node. Whether the node heard. Fails with its reason if it's too
+  /// late. The phone's copies of its files go with it, unless they're to be
+  /// posted again ([keepFiles]): the next post takes them over.
+  Future<bool> discardPost({bool keepFiles = false}) async {
     final files = [...?app.pendingPost()?.files.map((f) => f.path)];
     try {
-      await app.discardPost();
+      return await app.discardPost();
     } finally {
-      if (app.pendingPost() == null) await uploads.release(files);
+      if (app.pendingPost() == null && !keepFiles) {
+        await uploads.release(files);
+      }
       checkUnsent();
     }
   }

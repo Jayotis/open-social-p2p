@@ -31,7 +31,10 @@ use osp_proto::{
 use tokio::sync::{Semaphore, watch};
 use tracing::{debug, info};
 
-use crate::{config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download};
+use crate::{
+    config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download,
+    uploads::NewPost,
+};
 
 /// How long a pairing ticket works.
 const PAIRING_TTL: Duration = Duration::from_secs(600);
@@ -194,9 +197,31 @@ async fn serve_stream(
                 attachments,
                 uploads,
                 upload,
-            } if attachments.is_empty() && !uploads.is_empty() => {
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
                 let resp = reply(
-                    core.receive_post(device, upload, content, &uploads, &mut recv)
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
+                        .await
+                        .map(|id| ClientResponse::Posted { id }),
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::PostIn {
+                communities,
+                content,
+                attachments,
+                uploads,
+                upload,
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
+                let resp = reply(
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
                         .await
                         .map(|id| ClientResponse::Posted { id }),
                 );
@@ -206,9 +231,31 @@ async fn serve_stream(
                 upload,
                 content,
                 uploads,
+                again,
             } => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
                 let resp = reply(
-                    core.resume_upload(device, upload, content, &uploads, &mut send, &mut recv)
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
+                        .await,
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::ResumePostIn {
+                communities,
+                upload,
+                content,
+                uploads,
+                again,
+            } => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
+                let resp = reply(
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
                         .await,
                 );
                 write_frame(&mut send, &resp).await?;
@@ -631,10 +678,17 @@ mod tests {
             uploads: uploads.clone(),
             upload: Some(upload),
         };
-        let resume = ClientRequest::ResumeUpload {
+        // `PostIn` and `ResumeUpload` carry less than this one does.
+        let communities = vec![
+            osp_proto::CommunityId::from_bytes([0xff; 32]);
+            osp_proto::rpc::MAX_POST_COMMUNITIES
+        ];
+        let resume = ClientRequest::ResumePostIn {
+            communities,
             upload,
             content,
             uploads,
+            again: true,
         };
         for req in [post, resume] {
             let len = serde_json::to_vec(&req).unwrap().len();

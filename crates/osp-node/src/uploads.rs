@@ -8,7 +8,8 @@
 //! are here, the node prepares the post (transcodes and publishes it)
 //! whether or not the device is still connected, and records the outcome.
 //! A device that asks again gets the same post ID, so each upload is
-//! published at most once.
+//! published at most once. A post without files goes the same way, for the
+//! same reason: its answer can be lost too.
 
 use std::{
     collections::HashSet,
@@ -24,20 +25,20 @@ use iroh::{
     endpoint::{RecvStream, SendStream},
 };
 use osp_proto::{
-    ObjectId,
+    CommunityId, ObjectId,
     framing::write_frame,
     rpc::{ClientResponse, Upload, UploadId, UploadStatus},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{MutexGuard, watch},
+    sync::{MutexGuard, SemaphorePermit, watch},
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     client::IDLE_TIMEOUT,
     control,
-    db::{UploadRow, UploadState, now_ms},
+    db::{DISCARDED, UploadRow, UploadState, now_ms},
     node::Core,
     store::Reservation,
 };
@@ -61,6 +62,21 @@ pub(crate) type UploadKey = (EndpointId, UploadId);
 
 /// The post ID, or the reason the post failed.
 type Outcome = Result<ObjectId, String>;
+
+/// What an upload's post says, and the communities it's for.
+pub(crate) struct NewPost {
+    pub content: String,
+    pub communities: Vec<CommunityId>,
+}
+
+impl NewPost {
+    fn of(row: &UploadRow) -> Self {
+        Self {
+            content: row.content.clone(),
+            communities: row.communities.clone(),
+        }
+    }
+}
 
 /// What the node keeps in memory about an upload while streams use it.
 pub(crate) struct LiveUpload {
@@ -102,12 +118,13 @@ impl Core {
         self: &Arc<Self>,
         device: EndpointId,
         upload: Option<UploadId>,
-        content: String,
+        post: NewPost,
         files: &[Upload],
         recv: &mut RecvStream,
     ) -> Result<ObjectId> {
-        check_upload(&content, files)?;
-        let _slot = self.media_post_slot()?;
+        check_upload(&post.content, files)?;
+        self.check_communities(&post.communities)?;
+        let _slot = self.slot_for(files)?;
         let id = match upload {
             Some(id) => id,
             None => random_id()?,
@@ -123,10 +140,10 @@ impl Core {
         let guard = live.receiving.lock().await;
         // Room for every file before any arrives, so two uploads at once
         // can't both count on the same free space.
-        let room = self.store.reserve_upload(total_size(files)).await?;
-        self.start_upload(&key, &content, files).await?;
+        let room = self.room_for(files, total_size(files)).await?;
+        self.start_upload(&key, &post, files).await?;
         let posted = self
-            .finish_upload(&key, content, files, 0, recv, &live, mine, guard, room)
+            .finish_upload(&key, post, files, 0, recv, &live, mine, guard, room)
             .await;
         if posted.is_err() && upload.is_none() {
             // Nobody can resume it, so its files are no use.
@@ -138,29 +155,55 @@ impl Core {
         posted
     }
 
-    /// Answers `ResumeUpload`: carries on with an upload from the last byte
-    /// this node has, or starts it if this node doesn't know it. Writes the
-    /// `Resume` reply itself, then returns the final reply.
+    /// A place among the posts with media, for a post with files: words wait
+    /// for no video.
+    fn slot_for(&self, files: &[Upload]) -> Result<Option<SemaphorePermit<'_>>> {
+        match files {
+            [] => Ok(None),
+            _ => self.media_post_slot().map(Some),
+        }
+    }
+
+    /// Disk space for the `bytes` of `files` still to come. Words need none.
+    async fn room_for(&self, files: &[Upload], bytes: u64) -> Result<Option<Reservation<'_>>> {
+        match files {
+            [] => Ok(None),
+            _ => self.store.reserve_upload(bytes).await.map(Some),
+        }
+    }
+
+    /// Answers `ResumeUpload` and `ResumePostIn`: carries on with an upload
+    /// from the last byte this node has, or starts it if this node doesn't
+    /// know it. Writes the `Resume` reply itself, then returns the final
+    /// reply. `again`: one that failed starts over, as its owner has read
+    /// why.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resume_upload(
         self: &Arc<Self>,
         device: EndpointId,
         id: UploadId,
-        content: String,
+        post: NewPost,
         files: &[Upload],
+        again: bool,
         send: &mut SendStream,
         recv: &mut RecvStream,
     ) -> Result<ClientResponse> {
-        check_upload(&content, files)?;
+        check_upload(&post.content, files)?;
         let key = (device, id);
         let live = self.live_upload(&key);
-        // Finished, or being prepared: nothing to receive.
-        if let Some(row) = self.db.upload(&device, &id)? {
-            check_same_files(&row, files)?;
-            if row.state != UploadState::Receiving {
-                return self.upload_outcome(&row, send).await;
-            }
+        if again
+            && let Some(row) = self.db.upload(&device, &id)?
+            && matches!(&row.state, UploadState::Failed(why) if why != DISCARDED)
+        {
+            self.db.remove_upload(&device, &id)?;
         }
-        let _slot = self.media_post_slot()?;
+        // Finished, or being prepared: nothing to receive.
+        if let Some(row) = self.db.upload(&device, &id)?
+            && row.state != UploadState::Receiving
+        {
+            return self.upload_outcome(&row, files, send).await;
+        }
+        let _slot = self.slot_for(files)?;
         let mine = live.take_turn();
         let guard = live.receiving.lock().await;
         // Read again, now that the stream before has stopped.
@@ -172,7 +215,7 @@ impl Core {
             }
             Some(row) => {
                 drop(guard);
-                return self.upload_outcome(&row, send).await;
+                return self.upload_outcome(&row, files, send).await;
             }
         };
         let total = total_size(files);
@@ -180,11 +223,12 @@ impl Core {
             Some(_) => received_bytes(&self.upload_dir(&key), files),
             None => 0,
         };
-        let room = self.store.reserve_upload(total - from).await?;
-        let content = match known {
+        let room = self.room_for(files, total - from).await?;
+        let post = match known {
             None => {
-                self.start_upload(&key, &content, files).await?;
-                content
+                self.check_communities(&post.communities)?;
+                self.start_upload(&key, &post, files).await?;
+                post
             }
             Some(row) => {
                 // When it last moved, for `KEEP_UNFINISHED`.
@@ -195,20 +239,28 @@ impl Core {
                     upload = %id.fmt_short(),
                     "resuming an upload at {from} of {total} bytes"
                 );
-                row.content
+                NewPost::of(&row)
             }
         };
         write_frame(send, &ClientResponse::Resume { received: from }).await?;
         let id = self
-            .finish_upload(&key, content, files, from, recv, &live, mine, guard, room)
+            .finish_upload(&key, post, files, from, recv, &live, mine, guard, room)
             .await?;
         Ok(ClientResponse::Posted { id })
     }
 
     /// Answers `CancelUpload`: stops the stream receiving the upload, if
-    /// any, and drops the upload with its files. Cancelling one this node
-    /// doesn't know is fine; one being prepared or published is refused.
+    /// any, and drops the upload with its files. One being prepared or
+    /// published is refused. One this node doesn't know may still be on its
+    /// way: a phone's requests can overtake each other. So each that's
+    /// cancelled is kept as that, and nothing comes of it later.
     pub(crate) async fn cancel_upload(&self, device: EndpointId, id: &UploadId) -> Result<()> {
+        self.stop_upload(device, id, true).await
+    }
+
+    /// `cancel_upload`, or without `for_good` for one that gives way to
+    /// others: its device may start it over.
+    async fn stop_upload(&self, device: EndpointId, id: &UploadId, for_good: bool) -> Result<()> {
         let key = (device, *id);
         let live = self.live_upload(&key);
         live.take_turn();
@@ -218,8 +270,12 @@ impl Core {
                 bail!("your home node is already preparing this post")
             }
             Some(UploadState::Posted(_)) => bail!("this post was published already"),
-            _ => self.drop_upload(&key),
+            _ => self.drop_upload(&key)?,
         }
+        if for_good {
+            self.db.discard_upload(&key.0, &key.1, now_ms())?;
+        }
+        Ok(())
     }
 
     /// At start, before devices can connect: clears away old uploads and
@@ -249,7 +305,9 @@ impl Core {
             tokio::spawn(async move {
                 // Waits for a place, rather than refusing as for a device.
                 let _slot = core.media_posts.acquire().await;
-                let outcome = core.prepare_upload(&key, row.content, &row.files).await;
+                let outcome = core
+                    .prepare_upload(&key, NewPost::of(&row), &row.files)
+                    .await;
                 debug!(upload = %key.1.fmt_short(), "prepared an upload after a restart: {outcome:?}");
             });
         }
@@ -320,7 +378,7 @@ impl Core {
 
     /// Records a new upload and makes its folder, after dropping the
     /// device's oldest unfinished uploads beyond `MAX_UNFINISHED_PER_DEVICE`.
-    async fn start_upload(&self, key: &UploadKey, content: &str, files: &[Upload]) -> Result<()> {
+    async fn start_upload(&self, key: &UploadKey, post: &NewPost, files: &[Upload]) -> Result<()> {
         let (device, id) = key;
         let unfinished: Vec<UploadRow> = self
             .db
@@ -331,12 +389,19 @@ impl Core {
         let excess = (unfinished.len() + 1).saturating_sub(MAX_UNFINISHED_PER_DEVICE);
         for old in &unfinished[..excess] {
             debug!(upload = %old.id.fmt_short(), "dropping a device's oldest unfinished upload");
-            if let Err(e) = self.cancel_upload(old.device, &old.id).await {
+            if let Err(e) = self.stop_upload(old.device, &old.id, false).await {
                 debug!("couldn't drop an old upload: {e:#}");
             }
         }
         ensure!(
-            self.db.add_upload(device, id, content, files, now_ms())?,
+            self.db.add_upload(
+                device,
+                id,
+                &post.content,
+                files,
+                &post.communities,
+                now_ms()
+            )?,
             "this upload has started already; resume it instead"
         );
         let dir = self.upload_dir(key);
@@ -345,20 +410,20 @@ impl Core {
     }
 
     /// Receives the files from byte `from` on, then prepares the post. The
-    /// caller holds `live.receiving` (as `guard`), a media slot, and `room`
-    /// for the bytes still to come.
+    /// caller holds `live.receiving` (as `guard`), and for a post with files
+    /// a media slot and `room` for the bytes still to come.
     #[allow(clippy::too_many_arguments)]
     async fn finish_upload(
         self: &Arc<Self>,
         key: &UploadKey,
-        content: String,
+        post: NewPost,
         files: &[Upload],
         from: u64,
         recv: &mut RecvStream,
         live: &LiveUpload,
         mine: u64,
         guard: MutexGuard<'_, ()>,
-        room: Reservation<'_>,
+        room: Option<Reservation<'_>>,
     ) -> Result<ObjectId> {
         let dir = self.upload_dir(key);
         let received = receive_files(&dir, files, from, recv, live.turn.subscribe(), mine).await;
@@ -374,7 +439,7 @@ impl Core {
         self.db
             .set_upload_state(&key.0, &key.1, &UploadState::Preparing, now_ms())?;
         drop(guard);
-        self.prepare_upload(key, content, files)
+        self.prepare_upload(key, post, files)
             .await
             .map_err(anyhow::Error::msg)
     }
@@ -384,7 +449,7 @@ impl Core {
     async fn prepare_upload(
         self: &Arc<Self>,
         key: &UploadKey,
-        content: String,
+        post: NewPost,
         files: &[Upload],
     ) -> Outcome {
         let dir = self.upload_dir(key);
@@ -393,16 +458,16 @@ impl Core {
             .enumerate()
             .map(|(i, file)| dir.join(file_name(i, &file.name)))
             .collect();
+        // Published, the upload says so from the same moment.
         let outcome = self
-            .publish_post(content, &paths)
+            .publish_post(post.content, &paths, &post.communities, Some(key))
             .await
             .map_err(|e| format!("{e:#}"));
-        let state = match &outcome {
-            Ok(id) => UploadState::Posted(*id),
-            Err(reason) => UploadState::Failed(reason.clone()),
-        };
-        if let Err(e) = self.db.set_upload_state(&key.0, &key.1, &state, now_ms()) {
-            warn!("couldn't record how an upload went: {e:#}");
+        if let Err(reason) = &outcome {
+            let failed = UploadState::Failed(reason.clone());
+            if let Err(e) = self.db.set_upload_state(&key.0, &key.1, &failed, now_ms()) {
+                warn!("couldn't record that an upload failed: {e:#}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
         outcome
@@ -432,9 +497,13 @@ impl Core {
     async fn upload_outcome(
         &self,
         row: &UploadRow,
+        files: &[Upload],
         send: &mut SendStream,
     ) -> Result<ClientResponse> {
         let mut state = row.state.clone();
+        if !matches!(state, UploadState::Failed(_)) {
+            check_same_files(row, files)?;
+        }
         if state == UploadState::Preparing {
             let received = total_size(&row.files);
             write_frame(send, &ClientResponse::Resume { received }).await?;
@@ -486,7 +555,6 @@ impl Core {
 /// long, or a file empty or too big.
 fn check_upload(content: &str, files: &[Upload]) -> Result<()> {
     control::check_post(content, files.len())?;
-    ensure!(!files.is_empty(), "an upload needs at least one file");
     for file in files {
         ensure!(file.size > 0, "{} is empty", file.name);
         ensure!(

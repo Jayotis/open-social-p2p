@@ -115,6 +115,7 @@ fn feed_item() -> FeedItem {
         opened: true,
         regions: vec!["eu".into()],
         actor_picture: Some(blob(1)),
+        places: Vec::new(),
     }
 }
 
@@ -138,6 +139,7 @@ fn feed_item_bare() -> FeedItem {
         opened: false,
         regions: Vec::new(),
         actor_picture: None,
+        places: Vec::new(),
     }
 }
 
@@ -645,6 +647,24 @@ fn requests() -> Vec<Sample> {
             },
         ),
         sent(
+            "App PostIn",
+            &Q::PostIn {
+                communities: vec![c],
+                content: "Tomatoes are in".into(),
+                attachments: Vec::new(),
+                uploads: vec![upload()],
+                upload: Some(upload_id()),
+            },
+        ),
+        sent(
+            "App CommunityDestinations",
+            &Q::CommunityDestinations { post: None },
+        ),
+        sent(
+            "App CommunityDestinations of a post",
+            &Q::CommunityDestinations { post: Some(id(49)) },
+        ),
+        sent(
             "App Post bare",
             &Q::Post {
                 content: "Hello".into(),
@@ -791,6 +811,17 @@ fn requests() -> Vec<Sample> {
                 upload: upload_id(),
                 content: "Tomatoes are in".into(),
                 uploads: vec![upload()],
+                again: false,
+            },
+        ),
+        sent(
+            "App ResumePostIn, tried again after it failed",
+            &Q::ResumePostIn {
+                communities: vec![c],
+                upload: upload_id(),
+                content: "Tomatoes are in".into(),
+                uploads: vec![upload()],
+                again: true,
             },
         ),
         sent(
@@ -1313,6 +1344,51 @@ fn answers() -> Vec<Sample> {
                 }),
                 profile: crate::rpc::ShowsProfile::No,
             })),
+        ),
+        sent(
+            "App answer CommunityDestinations",
+            &A::CommunityDestinations {
+                communities: vec![
+                    crate::rpc::Destination {
+                        community: c,
+                        name: Some("Gardeners".into()),
+                        may: crate::rpc::MayPost::Yes,
+                        profile: crate::rpc::ShowsProfile::NotAsked,
+                    },
+                    crate::rpc::Destination {
+                        community: c,
+                        name: None,
+                        may: crate::rpc::MayPost::NeedsSponsor,
+                        profile: crate::rpc::ShowsProfile::Posted,
+                    },
+                ],
+            },
+        ),
+        sent(
+            "App answer Item in communities",
+            &A::Item {
+                item: FeedItem {
+                    places: vec![
+                        crate::rpc::PlacedIn {
+                            community: c,
+                            name: Some("Gardeners".into()),
+                            state: crate::rpc::PlacedState::Waiting,
+                            why: Some(crate::rpc::NotPlacedYet::NobodyRead),
+                            until_ms: None,
+                            paused: false,
+                        },
+                        crate::rpc::PlacedIn {
+                            community: c,
+                            name: None,
+                            state: crate::rpc::PlacedState::TooFew,
+                            why: None,
+                            until_ms: Some(1_767_225_600_000),
+                            paused: false,
+                        },
+                    ],
+                    ..feed_item_bare()
+                },
+            },
         ),
         sent(
             "App answer CommunityVisited",

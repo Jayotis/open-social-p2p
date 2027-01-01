@@ -9,6 +9,7 @@ import '../screens/community_thread_screen.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import 'empty_state.dart';
+import 'not_given.dart';
 import 'person_avatar.dart';
 import 'while_seen.dart';
 
@@ -55,6 +56,16 @@ class _CommunityPostListState extends State<CommunityPostList> {
   /// The first page as it is now, if its order differs from what's shown.
   CommunityPostsPage? _waiting;
 
+  /// When what's shown was read, if it's what the phone kept of an earlier
+  /// look because the node can't be reached (Doc 46, R9).
+  DateTime? _readAt;
+
+  /// When the node last gave what's shown.
+  DateTime? _seenAt;
+
+  /// The phone said what it kept, or that it kept nothing.
+  bool _lookedHere = false;
+
   @override
   void initState() {
     super.initState();
@@ -81,21 +92,47 @@ class _CommunityPostListState extends State<CommunityPostList> {
     setState(() => _loading = true);
     final newest = _newest;
     final blocked = widget.node.blocked;
+    // At once: finding that it doesn't answer can take a while.
+    if (!_online) await _fromPhone();
+    if (mounted) setState(() => _lookedHere = true);
     try {
       final page = await _read(null);
+      await widget.node.heard();
       if (!mounted || newest != _newest) return;
       setState(() {
         _blocked = blocked;
         _posts = page.posts;
         _next = page.next;
         _waiting = null;
+        _readAt = null;
+        _seenAt = DateTime.now();
         _error = null;
       });
     } catch (e) {
+      // What was kept from before says so itself.
+      if (!mounted || !_online && await _fromPhone()) return;
       if (mounted) setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  bool get _online => widget.node.reachability == Reachability.online;
+
+  /// Shows what the phone kept of Joined, if nothing newer is on the screen.
+  /// Whether it is.
+  Future<bool> _fromPhone() async {
+    if (_readAt != null) return true;
+    if (widget.community != null || _posts != null) return false;
+    final kept = await widget.node.app.savedCommunityPosts();
+    if (kept == null || !mounted) return false;
+    setState(() {
+      _posts = kept.page.posts;
+      _next = null;
+      _readAt = at(kept.readMs);
+      _error = null;
+    });
+    return true;
   }
 
   Future<void> _more() async {
@@ -128,18 +165,20 @@ class _CommunityPostListState extends State<CommunityPostList> {
   /// another now, or there's a post that isn't here, a button says so.
   Future<void> _refresh() async {
     final shown = _posts;
-    if (shown == null || _loading) return _load();
+    if (shown == null || _loading || _readAt != null) return _load();
     // What she blocked since goes at once, and not when she asks for what's
     // new.
     if (_blocked != widget.node.blocked) return _load();
     final CommunityPostsPage page;
     try {
       page = await _read(null);
+      await widget.node.heard();
     } catch (_) {
       // The next one tries again, and the screen keeps what it has.
       return;
     }
     if (!mounted || !identical(shown, _posts)) return;
+    _seenAt = DateTime.now();
     if (shown.isEmpty) {
       // Nothing is there that could move.
       setState(() {
@@ -266,6 +305,13 @@ class _CommunityPostListState extends State<CommunityPostList> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ?widget.header,
+      if (_posts != null)
+        ReadBefore(
+          node: widget.node,
+          kept: _readAt,
+          seen: _seenAt,
+          padding: const EdgeInsets.symmetric(vertical: Space.s),
+        ),
       if (_posts?.isNotEmpty ?? false)
         // As high with the button as without, however large the letters are:
         // nothing moves as it comes.
@@ -311,22 +357,13 @@ class _CommunityPostListState extends State<CommunityPostList> {
   );
 
   Widget _bottom(BuildContext context) {
-    final error = _error;
-    if (error != null) {
-      return EmptyState(
-        icon: Icons.cloud_off,
-        message: "Couldn't ask your node: $error",
-        action: FilledButton(
-          onPressed: _posts == null ? _load : _more,
-          child: const Text('Try again'),
-        ),
-      );
-    }
     final posts = _posts;
-    if (posts == null) {
-      return const Padding(
-        padding: EdgeInsets.all(Space.l),
-        child: Center(child: CircularProgressIndicator()),
+    if (posts == null || _error != null) {
+      return NotGiven(
+        node: widget.node,
+        error: _error,
+        onAgain: posts == null ? _load : _more,
+        looking: !_lookedHere,
       );
     }
     if (posts.isEmpty) {

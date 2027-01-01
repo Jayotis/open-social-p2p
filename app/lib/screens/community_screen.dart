@@ -7,9 +7,12 @@ import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/not_given.dart';
 import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
+import '../widgets/where_to_post.dart';
 import '../widgets/while_seen.dart';
+import 'compose_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// A community's page (Doc 46, R2): its posts, what it says of itself, and
@@ -54,6 +57,25 @@ class _CommunityScreenState extends State<CommunityScreen> {
       if (mounted) setState(() => _error = describeError(e));
     }
   }
+
+  /// A new post for here, if she can post here and agrees to what goes along.
+  Future<void> _newPost() async {
+    final to = await pickThis(context, widget.node, widget.id);
+    if (to == null || !mounted) return;
+    final posted = await Navigator.of(context).push(
+      MaterialPageRoute<bool>(
+        builder: (_) => ComposeScreen(node: widget.node, community: to),
+      ),
+    );
+    if (!mounted) return;
+    if (posted ?? false) setState(() => _posted++);
+    // Her profile went along with it.
+    await _load();
+  }
+
+  /// Her new posts from here. The list begins again with each, so that she
+  /// sees it in its place.
+  int _posted = 0;
 
   String get _me => widget.node.paired?.identity ?? '';
 
@@ -109,6 +131,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
         AppBar(
           title: Text(_about?.name ?? widget.name),
           bottom: const TabBar(
+            // Larger letters have room too.
+            labelPadding: EdgeInsets.symmetric(horizontal: Space.xs),
             tabs: [
               Tab(text: 'Discussions'),
               Tab(text: 'About'),
@@ -124,6 +148,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
         child: TabBarView(
           children: [
             CommunityPostList(
+              key: ValueKey(_posted),
               node: widget.node,
               community: widget.id,
               empty: const EmptyState(
@@ -138,6 +163,21 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ],
         ),
       ),
+      floatingActionButton: ListenableBuilder(
+        listenable: widget.node,
+        builder: (context, _) {
+          final online = widget.node.reachability == Reachability.online;
+          return FloatingActionButton.extended(
+            tooltip: online
+                ? 'New post'
+                : "Can't post while your node is unreachable",
+            onPressed: online ? _newPost : null,
+            backgroundColor: online ? null : Theme.of(context).disabledColor,
+            icon: const Icon(Icons.edit),
+            label: const Text('New post'),
+          );
+        },
+      ),
     ),
   );
 
@@ -146,19 +186,11 @@ class _CommunityScreenState extends State<CommunityScreen> {
         builder: (context) {
           final about = _about;
           if (about == null) {
-            return _error == null
-                ? const Center(child: CircularProgressIndicator())
-                : EmptyState(
-                    icon: Icons.cloud_off,
-                    message: "Couldn't ask your node: $_error",
-                    action: FilledButton(
-                      onPressed: _load,
-                      child: const Text('Try again'),
-                    ),
-                  );
+            return NotGiven(node: widget.node, error: _error, onAgain: _load);
           }
           return ListView(
-            padding: const EdgeInsets.all(Space.m),
+            // Room for the button under the last line.
+            padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 96),
             children: lines(context, about),
           );
         },

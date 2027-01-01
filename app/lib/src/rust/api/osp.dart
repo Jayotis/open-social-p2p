@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_post_item`, `community_replies`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -121,6 +121,14 @@ abstract class OspApp implements RustOpaqueInterface {
     required String reply,
   });
 
+  /// Where the owner may post: for a new post, or for their `post` that's
+  /// out already. Fails on a node from before this question.
+  Future<List<CommunityDestination>> communityDestinations({String? post});
+
+  /// Takes back what was asked and isn't there yet. Fails if the node has
+  /// placed it meanwhile.
+  Future<void> communityDontPlace({required String id, required String post});
+
   /// Whether `text` may go as a reply before text is open to the owner:
   /// emoji and spacing, by the table every node uses, and not too much of
   /// it. Nobody is asked.
@@ -148,6 +156,10 @@ abstract class OspApp implements RustOpaqueInterface {
   bool communityOneEmoji({required String text});
 
   Future<void> communityPause({required String id});
+
+  /// Asks for the owner's `post` to be placed in a community, or put back
+  /// there.
+  Future<void> communityPlace({required String id, required String post});
 
   /// A page of the posts of a community, or of every community subscribed
   /// to, as the node shows them (Doc 46, R1). `after` is the last page's
@@ -205,15 +217,20 @@ abstract class OspApp implements RustOpaqueInterface {
   /// (Doc 44, R2).
   Future<List<CommunitySub>> communitySubscriptions();
 
+  /// Takes the owner's post out of a community. The thread stays there.
+  Future<void> communityTakeOut({required String id, required String post});
+
   /// A page of the thread a post starts in a community (Doc 46, R3): the
   /// answers to the post, or to the reply `under`. `after` is the last
-  /// page's `next`, or the last answer shown there.
+  /// page's `next`, or the last answer shown there. `keep` it on the phone
+  /// if it's what the thread's screen opens with.
   Future<CommunityThreadView> communityThread({
     required String id,
     required String post,
     String? under,
     required bool newest,
     CommunityReplyPlace? after,
+    required bool keep,
   });
 
   /// The owner looked at the thread as it was when a page said `upto`:
@@ -238,9 +255,10 @@ abstract class OspApp implements RustOpaqueInterface {
   String deviceId();
 
   /// Stops the post being sent, if any, and discards the pending post on
-  /// the phone and the node. Fails with the node's reason if it's too
-  /// late: the node is preparing the post, or published it.
-  Future<void> discardPost();
+  /// the phone and the node. Whether the node answered: if it didn't, and
+  /// has all of the post, it publishes it. Fails with the node's reason if
+  /// it's too late: the node is preparing the post, or published it.
+  Future<bool> discardPost();
 
   /// Closes the connection while the app is in the background.
   Future<void> disconnect();
@@ -349,6 +367,19 @@ abstract class OspApp implements RustOpaqueInterface {
     required List<String> files,
   });
 
+  /// `post`, for a post that goes to `communities` as well (Doc 46, R4).
+  /// They go to the node with it, and it says how each goes with the post
+  /// (`Post.places`).
+  Stream<PostProgress> postInCommunities({
+    required String text,
+    required List<String> files,
+    required List<String> communities,
+  });
+
+  /// Where the owner's `post` stands now in each community it was to go
+  /// to.
+  Future<List<PostInCommunity>> postPlaces({required String post});
+
   /// One person's profile, the owner's own too, and what the node holds
   /// of them. Nothing leaves the node.
   Future<Profile> profile({required String identity});
@@ -384,6 +415,17 @@ abstract class OspApp implements RustOpaqueInterface {
   /// Call when the app comes back to the foreground. The network may have
   /// changed meanwhile, and iOS may have taken back the app's sockets.
   Future<void> resumed();
+
+  /// The first page of Joined as it was last read, for when the node can't
+  /// be reached (Doc 46, R9).
+  Future<SavedCommunityPosts?> savedCommunityPosts();
+
+  /// The first page of a thread as it was last read, for when the node
+  /// can't be reached. None if it isn't among those read most lately.
+  Future<SavedCommunityThread?> savedCommunityThread({
+    required String id,
+    required String post,
+  });
 
   SavedFeed? savedFeed();
 
@@ -1103,6 +1145,37 @@ enum CommunityContactAnswer {
   served,
 }
 
+/// A community the owner subscribes to, and whether they may post there.
+class CommunityDestination {
+  final String id;
+  final String name;
+  final CommunityMayPost may;
+
+  /// Whether their profile goes there already. A post takes it along.
+  final CommunityShowsProfile profile;
+
+  const CommunityDestination({
+    required this.id,
+    required this.name,
+    required this.may,
+    required this.profile,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ may.hashCode ^ profile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityDestination &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          may == other.may &&
+          profile == other.profile;
+}
+
 /// What a look for more brought.
 class CommunityLookedFor {
   final int replies;
@@ -1135,6 +1208,19 @@ class CommunityLookedFor {
           recovered == other.recovered &&
           notKept == other.notKept &&
           reading == other.reading;
+}
+
+enum CommunityMayPost {
+  yes,
+  needsSponsor,
+
+  /// Not known there yet.
+  settling,
+  paused,
+
+  /// The post is there, or on its way.
+  there,
+  unknown,
 }
 
 /// What the owner may write in a thread now, as the node has it. The node
@@ -2583,6 +2669,10 @@ class Post {
   /// Search only: where its author is on the map, as for a person.
   final List<String> regions;
 
+  /// For one of the owner's own, the communities it was to go to, and
+  /// where it stands in each. None if it was to go to none.
+  final List<PostInCommunity>? places;
+
   const Post({
     required this.id,
     required this.author,
@@ -2601,6 +2691,7 @@ class Post {
     this.reshared,
     required this.opened,
     required this.regions,
+    this.places,
   });
 
   @override
@@ -2621,7 +2712,8 @@ class Post {
       liked.hashCode ^
       reshared.hashCode ^
       opened.hashCode ^
-      regions.hashCode;
+      regions.hashCode ^
+      places.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2644,8 +2736,57 @@ class Post {
           liked == other.liked &&
           reshared == other.reshared &&
           opened == other.opened &&
-          regions == other.regions;
+          regions == other.regions &&
+          places == other.places;
 }
+
+/// Where a post of the owner's stands in one community.
+class PostInCommunity {
+  final String id;
+  final String name;
+  final PostInState state;
+
+  /// Why it isn't there yet, while it waits.
+  final PostWaitsFor? why;
+
+  /// Until when one too few members' nodes saw in time is shown.
+  final PlatformInt64? untilMs;
+
+  /// The community is paused: what she does about it goes there later.
+  final bool paused;
+
+  const PostInCommunity({
+    required this.id,
+    required this.name,
+    required this.state,
+    this.why,
+    this.untilMs,
+    required this.paused,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      state.hashCode ^
+      why.hashCode ^
+      untilMs.hashCode ^
+      paused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PostInCommunity &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          state == other.state &&
+          why == other.why &&
+          untilMs == other.untilMs &&
+          paused == other.paused;
+}
+
+enum PostInState { waiting, unconfirmed, confirmed, tooFew, takenOut, unknown }
 
 class PostProgress {
   final PostStage stage;
@@ -2705,6 +2846,21 @@ enum PostStage {
   processing,
   done,
   failed,
+}
+
+enum PostWaitsFor {
+  /// Another node of the community.
+  anotherNode,
+
+  /// The node's next round.
+  nextRound,
+  paused,
+  settling,
+  sponsor,
+
+  /// Room on the node for the owner's own post there.
+  room,
+  unknown,
 }
 
 /// A person's profile (ADR 0032), as the node holds it.
@@ -2895,6 +3051,44 @@ class Reply {
           state == other.state &&
           why == other.why &&
           seq == other.seq;
+}
+
+/// A page of posts kept on the phone, and when it was read.
+class SavedCommunityPosts {
+  final CommunityPostsPage page;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityPosts({required this.page, required this.readMs});
+
+  @override
+  int get hashCode => page.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityPosts &&
+          runtimeType == other.runtimeType &&
+          page == other.page &&
+          readMs == other.readMs;
+}
+
+/// A thread's first page kept on the phone, and when it was read.
+class SavedCommunityThread {
+  final CommunityThreadView view;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityThread({required this.view, required this.readMs});
+
+  @override
+  int get hashCode => view.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityThread &&
+          runtimeType == other.runtimeType &&
+          view == other.view &&
+          readMs == other.readMs;
 }
 
 /// The feed as last fetched, for when the node can't be reached.
@@ -3717,14 +3911,19 @@ class UnsentPost {
   /// When it was started (RFC 3339).
   final String started;
 
+  /// The communities it goes to as well.
+  final List<String>? communities;
+
   const UnsentPost({
     required this.text,
     required this.files,
     required this.started,
+    this.communities,
   });
 
   @override
-  int get hashCode => text.hashCode ^ files.hashCode ^ started.hashCode;
+  int get hashCode =>
+      text.hashCode ^ files.hashCode ^ started.hashCode ^ communities.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3733,7 +3932,8 @@ class UnsentPost {
           runtimeType == other.runtimeType &&
           text == other.text &&
           files == other.files &&
-          started == other.started;
+          started == other.started &&
+          communities == other.communities;
 }
 
 enum UnsentStage {

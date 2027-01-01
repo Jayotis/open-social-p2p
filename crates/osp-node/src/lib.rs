@@ -28,6 +28,7 @@ mod community_leads;
 mod community_lists;
 mod community_opened;
 mod community_placements;
+mod community_posting;
 pub mod community_reading;
 mod community_replies;
 mod community_room_again;

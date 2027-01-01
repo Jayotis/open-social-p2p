@@ -127,9 +127,8 @@ class _UnsentCard extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Discard this post?'),
-        content: const Text(
-          "It hasn't been published. What was sent so far is deleted.",
-        ),
+        // What the node last said of it is known, or nothing is.
+        content: Text(discardWords(heard: status != null)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -144,8 +143,12 @@ class _UnsentCard extends StatelessWidget {
     );
     if (go != true) return;
     try {
-      await node.discardPost();
-      messenger.showSnackBar(const SnackBar(content: Text('Post discarded.')));
+      final heard = await node.discardPost();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(heard ? 'Post discarded.' : discardedUnheardWords),
+        ),
+      );
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(content: Text('Too late to discard: ${describeError(e)}')),
