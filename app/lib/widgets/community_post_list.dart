@@ -231,45 +231,80 @@ class _CommunityPostListState extends State<CommunityPostList> {
               },
             ),
           ),
-          if (_waiting != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s),
-              child: FilledButton.icon(
-                onPressed: _showNew,
-                icon: const Icon(Icons.arrow_upward),
-                label: const Text("Show what's new"),
-              ),
-            ),
+          // Over the posts once the line it stands in has gone off the top.
+          ListenableBuilder(
+            listenable: _scroll,
+            builder: (context, _) => _waiting != null && _pastTop
+                ? Padding(
+                    padding: const EdgeInsets.only(top: Space.s),
+                    child: _newButton(),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );
   }
 
+  final _topKey = GlobalKey();
+
+  /// What's above the posts is out of sight. Far down it isn't laid out.
+  bool get _pastTop {
+    if (!_scroll.hasClients) return false;
+    final top = _topKey.currentContext?.findRenderObject() as RenderBox?;
+    return _scroll.offset > (top != null && top.hasSize ? top.size.height : 0);
+  }
+
+  Widget _newButton() => FilledButton.icon(
+    onPressed: _showNew,
+    icon: const Icon(Icons.arrow_upward),
+    label: const Text("Show what's new"),
+  );
+
   Widget _top(BuildContext context) => Column(
+    key: _topKey,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ?widget.header,
       if (_posts?.isNotEmpty ?? false)
-        Align(
-          alignment: Alignment.centerRight,
-          child: PopupMenuButton<bool>(
-            initialValue: _newest,
-            onSelected: _order,
-            tooltip: 'Order',
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: false, child: Text('Latest talk first')),
-              PopupMenuItem(value: true, child: Text('Newest posts first')),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.all(Space.s),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_newest ? 'Newest posts' : 'Latest talk'),
-                  const Icon(Icons.arrow_drop_down),
-                ],
+        // As high with the button as without, however large the letters are:
+        // nothing moves as it comes.
+        ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: kMinInteractiveDimension,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: kMinInteractiveDimension,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: _waiting == null ? null : _newButton(),
+                  ),
+                ),
               ),
-            ),
+              PopupMenuButton<bool>(
+                initialValue: _newest,
+                onSelected: _order,
+                tooltip: 'Order',
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: false, child: Text('Latest talk first')),
+                  PopupMenuItem(value: true, child: Text('Newest posts first')),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.s),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_newest ? 'Newest posts' : 'Latest talk'),
+                      const Icon(Icons.arrow_drop_down),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
     ],

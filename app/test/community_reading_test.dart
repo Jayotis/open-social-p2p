@@ -133,6 +133,40 @@ void main() {
       expect(find.text("Show what's new"), findsNothing);
     });
 
+    testWidgets("the button for what's new covers nothing at the top, and "
+        'stays in sight further down', (tester) async {
+      phoneSized(tester);
+      // Large letters, as on many phones.
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var list = [for (var i = 0; i < 30; i++) posted('$i', text: 'Post $i')];
+      app.posts = (_, _, _) => CommunityPostsPage(posts: list);
+      await joined(tester);
+      final first = tester.getTopLeft(find.text('Post 0'));
+      list = [posted('new', text: 'The newest'), ...list];
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(FilledButton, "Show what's new");
+      expect(button, findsOneWidget);
+      expect(tester.getTopLeft(find.text('Post 0')), first, reason: 'it moved');
+      final shown = tester.getRect(button);
+      for (final other in ['Joined', 'Discover', 'Latest talk', 'Post 0']) {
+        expect(
+          shown.overlaps(tester.getRect(find.text(other))),
+          false,
+          reason: 'it covers $other',
+        );
+      }
+
+      await tester.drag(find.byType(ListView), const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(find.text('Joined'), findsNothing);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('The newest'), findsOneWidget);
+      expect(button, findsNothing);
+    });
+
     testWidgets('asks for no file but a still that is on her node', (
       tester,
     ) async {
