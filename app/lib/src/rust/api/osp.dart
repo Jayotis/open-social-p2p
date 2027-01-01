@@ -149,6 +149,9 @@ abstract class OspApp implements RustOpaqueInterface {
     required String mediaType,
   });
 
+  /// A new salt for `community_reply`.
+  String communityNewSalt();
+
   /// Whether `text` is one emoji, which is drawn as a reaction.
   bool communityOneEmoji({required String text});
 
@@ -179,12 +182,15 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Writes a reply, or a reaction, in a community's thread: to the post,
   /// or to the reply `parent`. Refused, the answer says why by name, and
-  /// nothing was signed.
+  /// nothing was signed. With a `salt` used before for the same words, as
+  /// after an answer that was lost, it's the same reply and isn't signed
+  /// twice.
   Future<CommunityReplySent> communityReply({
     required String id,
     required String post,
     String? parent,
     required String text,
+    required String salt,
   });
 
   Future<void> communityResume({required String id});
@@ -249,9 +255,10 @@ abstract class OspApp implements RustOpaqueInterface {
   String deviceId();
 
   /// Stops the post being sent, if any, and discards the pending post on
-  /// the phone and the node. Fails with the node's reason if it's too
-  /// late: the node is preparing the post, or published it.
-  Future<void> discardPost();
+  /// the phone and the node. Whether the node answered: if it didn't, and
+  /// has all of the post, it publishes it. Fails with the node's reason if
+  /// it's too late: the node is preparing the post, or published it.
+  Future<bool> discardPost();
 
   /// Closes the connection while the app is in the background.
   Future<void> disconnect();
@@ -2745,12 +2752,16 @@ class PostInCommunity {
   /// Until when one too few members' nodes saw in time is shown.
   final PlatformInt64? untilMs;
 
+  /// The community is paused: what she does about it goes there later.
+  final bool paused;
+
   const PostInCommunity({
     required this.id,
     required this.name,
     required this.state,
     this.why,
     this.untilMs,
+    required this.paused,
   });
 
   @override
@@ -2759,7 +2770,8 @@ class PostInCommunity {
       name.hashCode ^
       state.hashCode ^
       why.hashCode ^
-      untilMs.hashCode;
+      untilMs.hashCode ^
+      paused.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2770,7 +2782,8 @@ class PostInCommunity {
           name == other.name &&
           state == other.state &&
           why == other.why &&
-          untilMs == other.untilMs;
+          untilMs == other.untilMs &&
+          paused == other.paused;
 }
 
 enum PostInState { waiting, unconfirmed, confirmed, tooFew, takenOut, unknown }
@@ -2844,6 +2857,9 @@ enum PostWaitsFor {
   paused,
   settling,
   sponsor,
+
+  /// Room on the node for the owner's own post there.
+  room,
   unknown,
 }
 

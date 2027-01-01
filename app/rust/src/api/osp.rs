@@ -1509,9 +1509,10 @@ impl OspApp {
     }
 
     /// Stops the post being sent, if any, and discards the pending post on
-    /// the phone and the node. Fails with the node's reason if it's too
-    /// late: the node is preparing the post, or published it.
-    pub async fn discard_post(&self) -> Result<()> {
+    /// the phone and the node. Whether the node answered: if it didn't, and
+    /// has all of the post, it publishes it. Fails with the node's reason if
+    /// it's too late: the node is preparing the post, or published it.
+    pub async fn discard_post(&self) -> Result<bool> {
         let stop = self
             .stop_post
             .lock()
@@ -2101,13 +2102,16 @@ impl OspApp {
 
     /// Writes a reply, or a reaction, in a community's thread: to the post,
     /// or to the reply `parent`. Refused, the answer says why by name, and
-    /// nothing was signed.
+    /// nothing was signed. With a `salt` used before for the same words, as
+    /// after an answer that was lost, it's the same reply and isn't signed
+    /// twice.
     pub async fn community_reply(
         &self,
         id: String,
         post: String,
         parent: Option<String>,
         text: String,
+        salt: String,
     ) -> Result<CommunityReplySent> {
         let request = ClientRequest::CommunityReply {
             community: community_id(&id)?,
@@ -2115,6 +2119,7 @@ impl OspApp {
             parent: parent.as_deref().map(object_id).transpose()?,
             text,
             named: true,
+            salt: Some(salt),
         };
         Ok(match self.client.request(&request).await? {
             ClientResponse::Replied { reply } => CommunityReplySent {
@@ -2129,6 +2134,12 @@ impl OspApp {
             },
             _ => bail!("unexpected reply to CommunityReply"),
         })
+    }
+
+    /// A new salt for `community_reply`.
+    #[frb(sync)]
+    pub fn community_new_salt(&self) -> Result<String> {
+        osp_client::new_reply_salt()
     }
 
     /// Whether `text` may go as a reply before text is open to the owner:
@@ -2724,12 +2735,10 @@ impl OspApp {
 fn report_to(sink: StreamSink<PostProgress>) -> impl Fn(osp_client::PostProgress) {
     move |p| {
         let report = match p {
-            osp_client::PostProgress::Sending { sent, total } if sent < total => {
+            osp_client::PostProgress::Sending { sent, total } => {
                 progress(PostStage::Sending, sent, total)
             }
-            osp_client::PostProgress::Sending { sent, total } => {
-                progress(PostStage::Processing, sent, total)
-            }
+            osp_client::PostProgress::Received => progress(PostStage::Processing, 0, 0),
             osp_client::PostProgress::Waiting => progress(PostStage::Waiting, 0, 0),
         };
         let _ = sink.add(report);
@@ -3785,6 +3794,8 @@ pub struct PostInCommunity {
     pub why: Option<PostWaitsFor>,
     /// Until when one too few members' nodes saw in time is shown.
     pub until_ms: Option<i64>,
+    /// The community is paused: what she does about it goes there later.
+    pub paused: bool,
 }
 
 pub enum PostInState {
@@ -3804,6 +3815,8 @@ pub enum PostWaitsFor {
     Paused,
     Settling,
     Sponsor,
+    /// Room on the node for the owner's own post there.
+    Room,
     Unknown,
 }
 
@@ -3827,9 +3840,11 @@ impl From<rpc::PlacedIn> for PostInCommunity {
                 Why::Paused => PostWaitsFor::Paused,
                 Why::Settling => PostWaitsFor::Settling,
                 Why::NeedsSponsor => PostWaitsFor::Sponsor,
+                Why::NoRoom => PostWaitsFor::Room,
                 Why::TooSoon | Why::There | Why::Unknown => PostWaitsFor::Unknown,
             }),
             until_ms: p.until_ms,
+            paused: p.paused,
         }
     }
 }
@@ -3877,7 +3892,8 @@ pub enum CommunityShowsProfile {
 impl From<rpc::ShowsProfile> for CommunityShowsProfile {
     fn from(shows: rpc::ShowsProfile) -> Self {
         match shows {
-            rpc::ShowsProfile::NotAsked => Self::NotAsked,
+            // What a newer node says isn't a yes: she's asked.
+            rpc::ShowsProfile::NotAsked | rpc::ShowsProfile::Unknown => Self::NotAsked,
             rpc::ShowsProfile::Yes => Self::Yes,
             rpc::ShowsProfile::No => Self::No,
             rpc::ShowsProfile::Posted => Self::Posted,

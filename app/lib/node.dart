@@ -960,13 +960,17 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Stops and discards the post that didn't finish sending, on the phone
-  /// and the node. Fails with the node's reason if it's too late.
-  Future<void> discardPost() async {
+  /// and the node. Whether the node heard. Fails with its reason if it's too
+  /// late. The phone's copies of its files go with it, unless they're to be
+  /// posted again ([keepFiles]): the next post takes them over.
+  Future<bool> discardPost({bool keepFiles = false}) async {
     final files = [...?app.pendingPost()?.files.map((f) => f.path)];
     try {
-      await app.discardPost();
+      return await app.discardPost();
     } finally {
-      if (app.pendingPost() == null) await uploads.release(files);
+      if (app.pendingPost() == null && !keepFiles) {
+        await uploads.release(files);
+      }
       checkUnsent();
     }
   }

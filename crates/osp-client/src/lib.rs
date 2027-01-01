@@ -217,6 +217,10 @@ pub struct PendingPost {
     /// The communities it goes to as well (Doc 46, R4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub communities: Vec<CommunityId>,
+    /// The node said why it didn't take it: tried again, one it couldn't
+    /// publish starts over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 /// A file of a pending post, with what it looked like when the post began.
@@ -242,6 +246,7 @@ impl PendingPost {
                 .collect::<Result<_>>()?,
             started: osp_proto::now_rfc3339(),
             communities,
+            refused: false,
         })
     }
 
@@ -307,9 +312,11 @@ impl PendingFile {
 /// How a post is getting on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostProgress {
-    /// `sent` of `total` bytes have gone to the home node. Once all have,
-    /// the node is preparing the post.
+    /// `sent` of `total` bytes are on their way to the home node.
     Sending { sent: u64, total: u64 },
+    /// The node has all of it, and publishes the post whether or not this
+    /// device is there.
+    Received,
     /// Lost contact with the home node; trying again.
     Waiting,
 }
@@ -971,12 +978,13 @@ impl Client {
     }
 
     /// Forgets the pending post on this device, and asks the home node to
-    /// drop what it has of it if the node answers within `DISCARD_WAIT`
-    /// (otherwise the node drops it within a day). Fails with the node's
-    /// reason if the post is already being prepared or was published.
-    pub async fn discard_post(&self) -> Result<()> {
+    /// drop what it has of it and take nothing more of it. Whether the node
+    /// said so within `DISCARD_WAIT`. If not, one it has all of is published
+    /// all the same, and it drops the rest within a day. Fails with the
+    /// node's reason if the post is already being prepared or was published.
+    pub async fn discard_post(&self) -> Result<bool> {
         let Some(pending) = self.pending_post() else {
-            return Ok(());
+            return Ok(true);
         };
         let req = ClientRequest::CancelUpload {
             upload: pending.upload,
@@ -991,10 +999,10 @@ impl Client {
         std::fs::remove_file(self.dir.join(PENDING_POST))?;
         match reply {
             Ok(ClientResponse::Error { message }) => bail!(message),
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(e) => {
                 debug!("couldn't tell the home node to drop the post: {e:#}");
-                Ok(())
+                Ok(false)
             }
         }
     }
@@ -1026,7 +1034,16 @@ impl Client {
                     std::fs::remove_file(self.dir.join(PENDING_POST)).ok();
                     return Ok(id);
                 }
-                Ok(Attempt::Refused(message)) => bail!(message),
+                Ok(Attempt::Refused(message)) => {
+                    let refused = PendingPost {
+                        refused: true,
+                        ..pending.clone()
+                    };
+                    if let Err(e) = write_json(&self.dir.join(PENDING_POST), &refused) {
+                        debug!("couldn't note that the node refused a post: {e:#}");
+                    }
+                    bail!(message)
+                }
                 Err(e) => e,
             };
             debug!("post interrupted, trying again: {e:#}");
@@ -1070,11 +1087,18 @@ impl Client {
                 uploads,
                 upload: Some(pending.upload),
             },
-            (false, _) => ClientRequest::ResumeUpload {
+            (false, true) => ClientRequest::ResumeUpload {
                 upload: pending.upload,
                 content,
                 uploads,
+                again: pending.refused,
+            },
+            (false, false) => ClientRequest::ResumePostIn {
                 communities,
+                upload: pending.upload,
+                content,
+                uploads,
+                again: pending.refused,
             },
         };
         let (mut send, mut recv) = self.send_request(&req).await?;
@@ -1097,6 +1121,11 @@ impl Client {
             sent: from,
             total: pending.total(),
         });
+        // The node said that it has every byte there is.
+        let mut received = !first && from == pending.total();
+        if received {
+            progress(PostProgress::Received);
+        }
         let sent = send_files(pending, from, &mut send, progress, contact).await;
         // If the node refuses the post part way, it stops reading and its
         // reply says why, so read the reply even when sending failed.
@@ -1105,7 +1134,25 @@ impl Client {
         } else {
             REFUSAL_WAIT
         };
-        match (sent, read_reply(&mut recv, wait).await) {
+        let answer = {
+            let answer = read_reply(&mut recv, wait);
+            tokio::pin!(answer);
+            loop {
+                tokio::select! {
+                    answer = &mut answer => break answer,
+                    // What was written is only in this device's buffers
+                    // until the other side has said that it came.
+                    got = send.stopped(), if sent.is_ok() && !received => {
+                        received = true;
+                        if matches!(got, Ok(None)) {
+                            *contact = true;
+                            progress(PostProgress::Received);
+                        }
+                    }
+                }
+            }
+        };
+        match (sent, answer) {
             (_, Ok(ClientResponse::Posted { id })) => Ok(Attempt::Posted(id)),
             (_, Ok(ClientResponse::Error { message })) => Ok(Attempt::Refused(message)),
             (Err(e), _) => Err(e.context("sending files to the home node")),
@@ -1462,6 +1509,14 @@ fn check(resp: ClientResponse) -> Result<ClientResponse> {
 /// A new device key, written as 64 hex digits for storing outside the client.
 pub fn new_device_key() -> String {
     device_key_to_hex(&SecretKey::generate())
+}
+
+/// Random bytes for a reply in a community, in hexadecimal: its salt, by
+/// which the home node knows the same reply when it's sent again.
+pub fn new_reply_salt() -> Result<String> {
+    let mut salt = [0u8; osp_proto::reply::SALT_BYTES];
+    getrandom::fill(&mut salt).map_err(|e| anyhow!("no secure random numbers available: {e}"))?;
+    Ok(data_encoding::HEXLOWER.encode(&salt))
 }
 
 /// Reads a device key written as 64 hex digits.

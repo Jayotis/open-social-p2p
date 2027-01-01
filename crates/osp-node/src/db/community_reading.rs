@@ -66,6 +66,7 @@
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{
+    ObjectId,
     community::{CommunityId, ThreadId},
     reply::ReplyFacts,
 };

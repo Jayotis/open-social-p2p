@@ -8,7 +8,7 @@
 //! endpoint does today, so the item waits (`community_work_pending`). After
 //! the round's pulls Jo's node asks Bob's endpoint `worker`, on a new
 //! connection, and gets a day assignment, signed by that endpoint, naming
-//! Bob, with Bob's profile binding the endpoint. Once it checks out
+//! Bob, with Bob's word that the endpoint is his. Once it checks out
 //! (`take_assignment`), the day goes to Bob, because the record's author is
 //! Alice, not Bob (choice 2). Later items from Bob's endpoint that day are
 //! credited at once, with no question.
@@ -125,13 +125,13 @@ const KEPT: i64 = 0;
 const CONFLICTED: i64 = 1;
 const STOPPED: i64 = 2;
 
-/// A day assignment that checked out, as taken: the worker, when the
-/// profile that bound the endpoint was published, and when the key that
-/// signed that profile was certified (None for the identity key itself).
+/// A day assignment that checked out, as taken: the worker, when they gave
+/// their word that the endpoint is theirs, and when the key that signed it
+/// was certified (None for the identity key itself).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Answered {
     pub worker: PublicKey,
-    pub profile_ms: i64,
+    pub said_ms: i64,
     pub key_ms: Option<i64>,
 }
 
@@ -624,7 +624,7 @@ impl Db {
     /// still in use is stopped first if what this node has learned since
     /// it was taken shows the binding gone: a later profile of the worker
     /// that doesn't bind the endpoint, or a revocation of the key that
-    /// signed the profile it came with. What it credited before stays,
+    /// signed the word it came with. What it credited before stays,
     /// as an honest voucher does; it credits nothing more.
     fn held_assignment(
         &self,
@@ -813,7 +813,7 @@ impl Db {
 
     /// Takes the day assignment of `w`'s endpoint, community and day, as
     /// `answered`: its caller checked it names exactly those, is signed by
-    /// that endpoint, and is bound by the worker's latest profile, signed
+    /// that endpoint, and carries the worker's word that it's theirs, signed
     /// by a key not revoked. The first kept for the three holds for 30
     /// days. A different one later is the endpoint's penalty, as for bad
     /// data: every day its work credited here goes, and its work doesn't
@@ -881,7 +881,7 @@ impl Db {
                             w.day,
                             worker.to_string(),
                             KEPT,
-                            answered.profile_ms,
+                            answered.said_ms,
                             answered.key_ms
                         ],
                     )?;
@@ -1195,12 +1195,12 @@ mod tests {
         keys.iter().map(|k| key(*k).public()).collect()
     }
 
-    /// An answer naming `worker`, from a profile at the epoch signed by
+    /// An answer naming `worker`, with their word at the epoch, signed by
     /// their identity key.
     fn ans(worker: u8) -> Answered {
         Answered {
             worker: key(worker).public(),
-            profile_ms: 0,
+            said_ms: 0,
             key_ms: None,
         }
     }
@@ -1776,7 +1776,7 @@ mod tests {
                 .unwrap();
             let answered = Answered {
                 worker: bob.public(),
-                profile_ms: 1_000,
+                said_ms: 1_000,
                 key_ms: Some(500),
             };
             db.take_assignment(&waiting(e, day), &answered, T).unwrap();

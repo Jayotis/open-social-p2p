@@ -2498,6 +2498,9 @@ pub struct UploadRow {
     pub communities: Vec<CommunityId>,
 }
 
+/// Why nothing comes of an upload its owner discarded.
+pub(crate) const DISCARDED: &str = "you discarded this post";
+
 /// How far an upload got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadState {
@@ -2783,6 +2786,11 @@ impl Db {
         ensure!(
             !matches!(payload, Payload::Like(_) | Payload::Undo(_)),
             "a like isn't kept among objects"
+        );
+        // Said to one node at a time, and kept by none (ADR 0048, 5.1).
+        ensure!(
+            !matches!(payload, Payload::Serves(_)),
+            "whose an endpoint is isn't kept among objects"
         );
         // Kept in the community store (ADR 0045), never among objects.
         ensure!(
@@ -6151,20 +6159,20 @@ impl Db {
         state: &UploadState,
         now: i64,
     ) -> Result<()> {
-        let finished = state.is_finished();
-        let (state, outcome) = state.to_columns();
+        set_upload_state(&self.conn(), device, id, state, now)
+    }
+
+    /// The owner discarded the upload `id` of `device`'s, which this node may
+    /// never have heard of: what comes of it after this, as from a request
+    /// that was overtaken on the way, is refused.
+    pub fn discard_upload(&self, device: &EndpointId, id: &UploadId, now: i64) -> Result<()> {
         self.conn().execute(
-            "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5,
-                 content = CASE WHEN ?6 THEN '' ELSE content END
-             WHERE device = ?1 AND id = ?2",
-            params![
-                device.to_string(),
-                id.to_string(),
-                state,
-                outcome,
-                now,
-                finished
-            ],
+            "INSERT INTO uploads (device, id, content, files, state, outcome, updated_ms)
+             VALUES (?1, ?2, '', '[]', 'failed', ?3, ?4)
+             ON CONFLICT (device, id) DO UPDATE SET
+                 content = '', state = 'failed', outcome = excluded.outcome,
+                 updated_ms = excluded.updated_ms",
+            params![device.to_string(), id.to_string(), DISCARDED, now],
         )?;
         Ok(())
     }
@@ -6317,6 +6325,33 @@ impl Db {
             .query_row("SELECT COUNT(*) FROM followers", [], |row| row.get(0))?;
         Ok(n as usize)
     }
+}
+
+/// Changes an upload's state (`Db::set_upload_state`), also as part of
+/// something larger.
+fn set_upload_state(
+    conn: &Connection,
+    device: &EndpointId,
+    id: &UploadId,
+    state: &UploadState,
+    now: i64,
+) -> Result<()> {
+    let finished = state.is_finished();
+    let (state, outcome) = state.to_columns();
+    conn.execute(
+        "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5,
+             content = CASE WHEN ?6 THEN '' ELSE content END
+         WHERE device = ?1 AND id = ?2",
+        params![
+            device.to_string(),
+            id.to_string(),
+            state,
+            outcome,
+            now,
+            finished
+        ],
+    )?;
+    Ok(())
 }
 
 /// An `uploads` row as stored: device, id, content, files, state, outcome, updated_ms.
@@ -9902,6 +9937,7 @@ pub(crate) mod tests {
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     DROP TABLE community_said_no;
                      ALTER TABLE uploads DROP COLUMN communities;
                      PRAGMA user_version = 24;",
                 )

@@ -55,7 +55,7 @@ async fn invite_for_gives_the_owners_ticket_or_a_held_profiles_node() {
     // Only the node's ID: no address of Kim's travels in Jimmy's code.
     assert_eq!(held.node.addrs.len(), 0, "{:?}", held.node);
     let code = OspCode::Person(held.clone()).to_string();
-    assert_eq!(code.parse::<OspCode>().unwrap().ticket(), &held);
+    assert_eq!(code.parse::<OspCode>().unwrap().ticket(), Some(&held));
 
     // Jimmy holds nothing of Alice.
     let for_alice = ClientRequest::InviteFor {

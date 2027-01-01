@@ -647,6 +647,10 @@ pub(crate) struct Core {
     /// owner's own: set only by `osp-sim`, for a shared node (ADR 0048
     /// §5.6). Empty: the owner alone.
     pub day_worker_candidates: Mutex<HashMap<osp_proto::CommunityId, Vec<iroh::PublicKey>>>,
+    /// The words of those identities that this node's endpoint is theirs,
+    /// by who gave each (ADR 0048, 5.1). The owner's own isn't here: it's
+    /// signed as it's asked for.
+    pub day_worker_words: Mutex<HashMap<iroh::PublicKey, osp_proto::SignedObject>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -1094,6 +1098,7 @@ impl Node {
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
             day_worker_candidates: Default::default(),
+            day_worker_words: Default::default(),
             atlas: Default::default(),
         });
 

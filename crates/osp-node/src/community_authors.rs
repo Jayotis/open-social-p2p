@@ -23,11 +23,11 @@
 //! against a source any peer is under. If an author's node can't be
 //! reached there, the peers are asked for a newer profile, once due.
 //!
-//! The peer it asks is the one that handed over what an author wrote, if
-//! there's one (`ProfileLeads`): that one asked the node it had it from in
-//! its turn, back to the author's own, so as a rule it has the profile. One
-//! picked at random seldom does while a profile is new, and after an ask in
-//! vain the next is an hour away.
+//! The peer it asks is the one that handed over what the first of those due
+//! wrote, if there's one (`ProfileLeads`): that one asked the node it had it
+//! from in its turn, back to the author's own, so as a rule it has the
+//! profile. One picked at random seldom does while a profile is new, and
+//! after an ask in vain the next is an hour away.
 
 use std::collections::HashMap;
 
@@ -39,7 +39,7 @@ use osp_proto::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, MAX_GET_PAGE_BYTES,
         MAX_PROFILES,
     },
-    rpc::BlockTarget,
+    rpc::{BlockTarget, ShowsProfile},
 };
 use tracing::debug;
 
@@ -49,6 +49,11 @@ use crate::{
     node::Core,
     store::{Observed, Outcome},
 };
+
+/// Largest profile a node keeps for being passed on (provisional). One with
+/// all its links, nodes and endpoints takes a few thousand bytes. An object
+/// may be 128 KB, filled with what nobody reads, and identities are free.
+const MAX_PASSED_BYTES: usize = 16 * 1024;
 
 /// People whose hand-over is remembered at once, in all communities. Past
 /// it somebody is asked about at random, as without one.
@@ -95,12 +100,21 @@ fn lets_a_profile_go(record: &CommunityRecord) -> bool {
     }
 }
 
-/// Which of `ready` to ask: the one that handed over most of those asked
-/// about, or the first if none did.
-fn whom_to_ask(ready: &[EndpointId], leads: &HashMap<PublicKey, EndpointId>) -> Option<EndpointId> {
-    let gave = |p: &EndpointId| leads.values().filter(|l| *l == p).count();
-    // The first of the most, so that `ready`'s order decides between equals.
-    ready.iter().rev().max_by_key(|p| gave(p)).copied()
+/// Which of `ready` to ask about `who`, who are in the order they matter:
+/// the one that handed over the first of them, or the first of `ready` if
+/// that isn't known or can't be reached. Not the one that handed over most:
+/// identities are free, and a node that brings new ones every round would
+/// be asked every time, and nobody ever about an author.
+fn whom_to_ask(
+    ready: &[EndpointId],
+    who: &[PublicKey],
+    leads: &HashMap<PublicKey, EndpointId>,
+) -> Option<EndpointId> {
+    who.first()
+        .and_then(|first| leads.get(first))
+        .filter(|lead| ready.contains(lead))
+        .or(ready.first())
+        .copied()
 }
 
 impl Core {
@@ -164,10 +178,14 @@ impl Core {
                 if seen.contains(author) || !self.db.profile_may_go(community, author)? {
                     continue;
                 }
-                // The owner's own word ends it at once, whatever a reply of
-                // theirs still says.
+                // The owner's own goes by what they say now, whatever a
+                // reply of theirs still says: after they turned it off, or
+                // left and came back and haven't been asked again.
                 if *author == own
-                    && self.db.shows_profile(community, &own)? == osp_proto::rpc::ShowsProfile::No
+                    && !matches!(
+                        self.db.shows_profile(community, &own)?,
+                        ShowsProfile::Yes | ShowsProfile::Posted
+                    )
                 {
                     continue;
                 }
@@ -195,8 +213,8 @@ impl Core {
     /// After a round's pulls of `community`: asks one of its reachable
     /// peers not waited for as busy about the authors due, from this node's
     /// community media endpoint, and keeps the profiles that check out. The
-    /// peer is the one that handed over most of what they wrote, or one at
-    /// random. Nothing without a media endpoint.
+    /// peer is the one that handed over what the first of them wrote, or one
+    /// at random. Nothing without a media endpoint.
     pub(crate) async fn ask_profiles(&self, community: &CommunityId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
@@ -226,7 +244,7 @@ impl Core {
         ready.retain(|p| !self.busy.waiting(p, now));
         let ready = crate::community::shuffled(ready);
         let leads = self.profile_leads.of(community, &authors);
-        let Some(peer) = whom_to_ask(&ready, &leads) else {
+        let Some(peer) = whom_to_ask(&ready, &authors, &leads) else {
             return Ok(());
         };
         // Those another ready peer handed over are asked about there, in a
@@ -305,6 +323,11 @@ impl Core {
         // Who it claims to be, checked by `verify_received` below.
         let actor = obj.signer();
         ensure!(asked.contains(&actor), "not asked for");
+        let bytes = serde_json::to_vec(obj)?.len();
+        ensure!(
+            bytes <= MAX_PASSED_BYTES,
+            "it's {bytes} bytes, and {MAX_PASSED_BYTES} at most are kept"
+        );
         ensure!(
             self.db.profile_may_go(community, &actor)?,
             "neither an author of a post here nor somebody who said yes in a reply"
@@ -479,21 +502,22 @@ mod tests {
 
     use super::*;
 
-    /// The peer that handed over the most is asked, one that isn't ready
-    /// never, and without any the first of those picked at random.
+    /// The peer that handed over what the first of them wrote is asked, one
+    /// that isn't ready never, and without any the first of those picked at
+    /// random. One that brings a crowd every round isn't asked before.
     #[test]
-    fn whoever_handed_over_what_people_wrote_is_asked_about_them() {
+    fn whoever_handed_over_what_the_first_wrote_is_asked() {
         let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
         let [a, b, c, away] = [1, 2, 3, 4].map(key);
         let gave = |of: &[(u8, PublicKey)]| of.iter().map(|(n, p)| (key(*n), *p)).collect();
+        let who = [10, 11, 12].map(key);
         let ready = [a, b, c];
-        assert_eq!(whom_to_ask(&ready, &gave(&[])), Some(a));
-        assert_eq!(
-            whom_to_ask(&ready, &gave(&[(10, c), (11, b), (12, c)])),
-            Some(c)
-        );
-        assert_eq!(whom_to_ask(&ready, &gave(&[(10, c), (11, b)])), Some(b));
-        assert_eq!(whom_to_ask(&ready, &gave(&[(10, away)])), Some(a));
-        assert_eq!(whom_to_ask(&[], &gave(&[(10, a)])), None);
+        let asked = |of: &[(u8, PublicKey)]| whom_to_ask(&ready, &who, &gave(of));
+        assert_eq!(asked(&[]), Some(a));
+        assert_eq!(asked(&[(10, b), (11, c), (12, c)]), Some(b));
+        assert_eq!(asked(&[(11, c), (12, c)]), Some(a));
+        assert_eq!(asked(&[(10, away), (11, c)]), Some(a));
+        assert_eq!(whom_to_ask(&ready, &[], &gave(&[(10, b)])), Some(a));
+        assert_eq!(whom_to_ask(&[], &who, &gave(&[(10, a)])), None);
     }
 }

@@ -279,6 +279,9 @@ String placeWords(PostInCommunity p, {DateTime? now}) {
         'Your node is checking what you can do in $c. It posts it there if '
             'you may.',
       PostWaitsFor.sponsor => 'It needs a sponsor in $c.',
+      PostWaitsFor.room =>
+        'Your node has no room for your own post in $c. You can give this '
+            'community more.',
       PostWaitsFor.anotherNode ||
       PostWaitsFor.unknown ||
       null => 'Waiting for another node of $c. Your node posts it there then.',
@@ -313,18 +316,44 @@ String takeOutWords(String community) =>
 String tooLateWords(String community) =>
     "Too late: it's in $community already. You can take it out.";
 
-/// Deleting a post takes it out of its communities. Null if it's in none.
-String? deleteTakesOutWords(List<PostInCommunity>? places) {
-  final names = [
-    for (final p in places ?? const <PostInCommunity>[])
-      if (p.state != PostInState.takenOut) p.name,
+/// What deleting a post does in its communities. Null if it's in none, and
+/// was to go to none.
+String? deleteTakesOutWords(List<PostInCommunity> places, {DateTime? now}) {
+  final there = <String>[], later = <String>[], waiting = <String>[];
+  for (final p in places) {
+    switch (p.state) {
+      case PostInState.waiting:
+        waiting.add(p.name);
+      case PostInState.takenOut:
+        break;
+      case PostInState.tooFew
+          when p.untilMs != null &&
+              !at(p.untilMs!).isAfter(now ?? DateTime.now()):
+        break;
+      default:
+        (p.paused ? later : there).add(p.name);
+    }
+  }
+  final words = [
+    if (there.isNotEmpty) 'It goes from ${_all(there)} too.',
+    if (later.isNotEmpty)
+      '${_all(later)} ${later.length == 1 ? 'is' : 'are'} paused: it goes '
+          'from there once you resume ${later.length == 1 ? 'it' : 'them'}.',
+    if (there.isNotEmpty || later.isNotEmpty) 'What people said there stays.',
+    if (waiting.isNotEmpty) "It isn't posted in ${_all(waiting)} then.",
   ];
-  if (names.isEmpty) return null;
-  final all = names.length == 1
-      ? names.single
-      : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
-  return 'It goes from $all too. What people said there stays.';
+  return words.isEmpty ? null : words.join(' ');
 }
+
+/// `Birds`, `Birds and Clouds`, `Birds, Clouds and Rivers`.
+String _all(List<String> names) => names.length == 1
+    ? names.single
+    : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+
+/// A post's communities that it isn't in, though it was to go there: she
+/// left them while it was on its way.
+String leftOutWords(List<String> names) =>
+    "Not in ${_all(names)}: you don't subscribe there any more.";
 
 /// Over what the phone kept of a list or a thread, until her node answers:
 /// it's [away], or the phone is still connecting to it.

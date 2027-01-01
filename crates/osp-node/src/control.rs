@@ -39,6 +39,7 @@ use crate::{
     directory, health, machine, media, network,
     node::{Core, check_addr, remember},
     social::FOLLOWER_SILENCE,
+    uploads::UploadKey,
 };
 
 /// Followers notified at once after a post.
@@ -225,7 +226,8 @@ impl Core {
                 parent,
                 text,
                 named,
-            } => match self.community_reply(&community, post, parent, text) {
+                salt,
+            } => match self.community_reply(&community, post, parent, text, salt.as_deref()) {
                 Ok(reply) => ClientResponse::Replied { reply },
                 Err(e) => match e.downcast_ref::<Unsigned>() {
                     Some(no) if named => ClientResponse::NotReplied {
@@ -810,6 +812,7 @@ impl Core {
             ClientRequest::Pair { .. }
             | ClientRequest::ReadBlob { .. }
             | ClientRequest::ResumeUpload { .. }
+            | ClientRequest::ResumePostIn { .. }
             | ClientRequest::CancelUpload { .. }
             | ClientRequest::UploadStatus { .. } => {
                 bail!("this request is only accepted over osp/client/0")
@@ -1045,7 +1048,7 @@ impl Core {
         } else {
             Some(self.media_post_slot()?)
         };
-        self.publish_post(content, paths, communities).await
+        self.publish_post(content, paths, communities, None).await
     }
 
     /// One of the `MAX_MEDIA_POSTS` places for posts with media, kept until
@@ -1060,12 +1063,14 @@ impl Core {
 
     /// Transcodes the files and publishes the post. The caller has checked
     /// the post with `check_post` and, if it has files, holds a media slot.
-    /// It's to be placed in `communities` as well.
+    /// It's to be placed in `communities` as well. The `upload` it came as,
+    /// if it did, is finished with it.
     pub(crate) async fn publish_post(
         self: &Arc<Self>,
         content: String,
         paths: &[PathBuf],
         communities: &[CommunityId],
+        upload: Option<&UploadKey>,
     ) -> Result<ObjectId> {
         let mut attachment = Vec::new();
         for path in paths {
@@ -1078,7 +1083,7 @@ impl Core {
             attachment,
             in_reply_to: None,
         });
-        let (id, seq) = self.store_post(&note, communities)?;
+        let (id, seq) = self.store_post(&note, communities, upload)?;
         self.tell_followers(seq);
         Ok(id)
     }
@@ -1743,6 +1748,7 @@ impl Core {
             }
             Payload::Vouch(_) => bail!("{id} is a vouch, not a post"),
             Payload::Like(_) | Payload::Undo(_) => bail!("{id} is a like, not a post"),
+            Payload::Serves(_) => bail!("{id} says whose an endpoint is, and isn't a post"),
             Payload::Community(_) => bail!("{id} is a community record, not a post"),
         }
     }

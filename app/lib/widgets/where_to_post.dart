@@ -77,7 +77,15 @@ Future<CommunityDestination?> pickThis(
     );
     return null;
   }
-  if (to == null || !context.mounted) return null;
+  if (to == null) {
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Your node is still checking this community.'),
+      ),
+    );
+    return null;
+  }
+  if (!context.mounted) return null;
   if (!canAdd(to.may)) {
     messenger.showSnackBar(SnackBar(content: Text('${mayPostWords(to.may)}.')));
     return null;

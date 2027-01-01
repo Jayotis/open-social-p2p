@@ -3,11 +3,18 @@
 //! it yet.
 //!
 //! **Whether somebody's profile may be passed on for what they reply** (ADR
-//! 0047, amended 2027-01-01) is read from what they signed. Their newest
-//! live reply here says yes, or it doesn't. So every node that holds it
-//! answers alike, and a node that has the profile for another reason, as
-//! their follower, never takes that as leave. A live post of theirs is a
-//! yes of its own, as before (`community_authors`).
+//! 0047, amended 2027-01-01) is read from what they signed. The newest
+//! reply of theirs this node knows of says yes, or it doesn't, and one that
+//! says yes still stands. So every node that holds them answers alike, and a
+//! node that has the profile for another reason, as their follower, never
+//! takes that as leave. A live post of theirs is a yes of its own, as before
+//! (`community_authors`).
+//!
+//! **A no stays a no.** Somebody who turned it off and then takes back the
+//! reply that said so hasn't said yes again: a reply taken back keeps its
+//! record, and what its author said of their profile with it. And where one
+//! that said no is let go for room while an older yes stays, its date is
+//! kept (`community_said_no`).
 //!
 //! **How many.** A node keeps the profiles of at most [`MAX_REPLIERS`]
 //! people for what they replied in one community: recognized members'
@@ -16,21 +23,31 @@
 //! thousand of them may each say yes; they push out no member's name, and
 //! no author's.
 //!
-//! **Read by another node** is one time a community: when one last read
-//! this node's list of replies to its end. Nothing of who it was.
+//! **Read by another node** is one place a community: how far any has read
+//! this node's list of replies. Nothing of who it was, or when.
 
 use anyhow::{Context, Result};
+use data_encoding::HEXLOWER;
 use iroh::PublicKey;
-use osp_proto::{ObjectId, community::CommunityId, rpc::ShowsProfile, standing::Level};
+use osp_proto::{
+    ObjectId, community::CommunityId, reply::SALT_BYTES, rpc::ShowsProfile, standing::Level,
+    work::day_of,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::Db;
+use super::{Db, community_lists::Under, now_ms};
 
 /// The migration for stage 6.6's writing.
 ///
 /// `community_subscriptions.show_profile`: the owner's answer, null until
 /// they give one. `community_replies.profile`: whether its author said yes.
 /// The index holds only those, for finding who did by seeks.
+///
+/// `community_talk_read`: the place in this node's list of a community's
+/// replies up to which some node was given it.
+///
+/// `community_said_no`: for somebody of whom a yes is held, the date of
+/// their newest reply that didn't say it and isn't held any more.
 pub(super) const WRITING_STEP: &str = "
     ALTER TABLE community_subscriptions ADD COLUMN show_profile INTEGER;
     ALTER TABLE community_replies ADD COLUMN profile INTEGER NOT NULL DEFAULT 0;
@@ -38,11 +55,36 @@ pub(super) const WRITING_STEP: &str = "
         WHERE profile;
     CREATE TABLE community_talk_read (
         community TEXT PRIMARY KEY,
-        at_ms     INTEGER NOT NULL
+        seq       INTEGER NOT NULL
     ) WITHOUT ROWID;
     CREATE TRIGGER community_talk_read_forget AFTER DELETE ON community_subscriptions
     BEGIN
         DELETE FROM community_talk_read WHERE community = OLD.community;
+    END;
+    CREATE TABLE community_said_no (
+        community    TEXT NOT NULL,
+        author       TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        PRIMARY KEY (community, author)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER community_said_no_gone AFTER DELETE ON community_replies
+        WHEN NOT OLD.profile
+         AND EXISTS (SELECT 1 FROM community_replies y
+                     WHERE y.community = OLD.community AND y.author = OLD.author AND y.profile)
+    BEGIN
+        INSERT INTO community_said_no (community, author, published_ms)
+        VALUES (OLD.community, OLD.author, OLD.published_ms)
+        ON CONFLICT (community, author) DO UPDATE SET published_ms = excluded.published_ms
+        WHERE excluded.published_ms > published_ms;
+    END;
+    CREATE TRIGGER community_said_no_over AFTER DELETE ON community_replies
+        WHEN OLD.profile
+         AND NOT EXISTS (SELECT 1 FROM community_replies y
+                         WHERE y.community = OLD.community AND y.author = OLD.author
+                           AND y.profile)
+    BEGIN
+        DELETE FROM community_said_no
+        WHERE community = OLD.community AND author = OLD.author;
     END;
 ";
 
@@ -50,20 +92,35 @@ pub(super) const WRITING_STEP: &str = "
 /// community (provisional).
 pub(crate) const MAX_REPLIERS: usize = 500;
 
-/// How often at most the time in `community_talk_read` is written.
-const TALK_READ_EVERY_MS: i64 = 30 * 1000;
+/// A reply is stored this soon after its date at the latest where it was
+/// signed: it's dated as it's written, or ahead if what it answers is.
+const SIGNED_HERE_WITHIN_MS: i64 = 30 * 1000;
 
-/// Whether the newest live reply by `?2` in `?1` says yes.
-const NEWEST_SAYS_YES: &str = "COALESCE((
-    SELECT n.profile FROM community_replies n
-    WHERE n.community = ?1 AND n.author = ?2 AND n.text IS NOT NULL
-    ORDER BY n.day DESC, n.published_ms DESC, n.id DESC LIMIT 1), 0)";
+/// The newest reply held of the author `{who}` in `?1`, taken back or not.
+/// Of two with one date the one that says no.
+const NEWEST: &str = "
+    SELECT m.id FROM community_replies m
+    WHERE m.community = ?1 AND m.author = {who}
+    ORDER BY m.day DESC, m.published_ms DESC, m.profile, m.id DESC LIMIT 1";
+
+/// Whether `n`, the newest reply held of its author, says yes, nothing newer
+/// that said no was let go, and one that says yes still stands.
+const SAYS_YES: &str = "n.profile
+    AND n.published_ms > COALESCE((SELECT g.published_ms FROM community_said_no g
+                                   WHERE g.community = n.community AND g.author = n.author), -1)
+    AND EXISTS (SELECT 1 FROM community_replies y
+                WHERE y.community = n.community AND y.author = n.author
+                  AND y.profile AND y.text IS NOT NULL)";
 
 /// Whether `actor`'s profile may be passed on in `community` for what they
 /// replied there.
 pub(super) fn agreed(conn: &Connection, community: &str, actor: &str) -> Result<bool> {
+    let newest = NEWEST.replace("{who}", "?2");
     Ok(conn
-        .prepare_cached(&format!("SELECT {NEWEST_SAYS_YES}"))?
+        .prepare_cached(&format!(
+            "SELECT COALESCE((SELECT {SAYS_YES} FROM community_replies n
+                              WHERE n.id = ({newest})), 0)"
+        ))?
         .query_row(params![community, actor], |r| r.get(0))?)
 }
 
@@ -71,8 +128,9 @@ pub(super) fn agreed(conn: &Connection, community: &str, actor: &str) -> Result<
 /// `community`, in the order they're asked about: at most `MAX_REPLIERS`.
 pub(super) fn repliers(conn: &Connection, community: &str) -> Result<Vec<String>> {
     // Who ever said yes here, each found by one seek, then how they stand
-    // by their newest live reply, which must say it still.
-    let mut stmt = conn.prepare_cached(
+    // by their newest reply, which must say it still.
+    let newest = NEWEST.replace("{who}", "said.author");
+    let mut stmt = conn.prepare_cached(&format!(
         "WITH RECURSIVE said(author) AS (
              SELECT MIN(author) FROM community_replies INDEXED BY community_replies_agreed
              WHERE community = ?1 AND profile
@@ -82,15 +140,12 @@ pub(super) fn repliers(conn: &Connection, community: &str) -> Result<Vec<String>
                      WHERE r.community = ?1 AND r.profile AND r.author > said.author)
              FROM said WHERE said.author IS NOT NULL)
          SELECT said.author FROM said
-         JOIN community_replies n ON n.id = (
-             SELECT m.id FROM community_replies m
-             WHERE m.community = ?1 AND m.author = said.author AND m.text IS NOT NULL
-             ORDER BY m.day DESC, m.published_ms DESC, m.id DESC LIMIT 1)
-         WHERE said.author IS NOT NULL AND n.profile
+         JOIN community_replies n ON n.id = ({newest})
+         WHERE said.author IS NOT NULL AND {SAYS_YES}
          ORDER BY CASE n.standing WHEN 'member' THEN 0 WHEN 'vouched' THEN 1 ELSE 2 END,
                   n.published_ms DESC, said.author
-         LIMIT ?2",
-    )?;
+         LIMIT ?2"
+    ))?;
     Ok(stmt
         .query_map(params![community, MAX_REPLIERS as i64], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -107,6 +162,16 @@ impl Db {
         if self.is_community_author(community, owner)? {
             return Ok(ShowsProfile::Posted);
         }
+        Ok(match self.profile_answer(community)? {
+            None => ShowsProfile::NotAsked,
+            Some(true) => ShowsProfile::Yes,
+            Some(false) => ShowsProfile::No,
+        })
+    }
+
+    /// What the owner answered when they were asked, which is what their
+    /// replies there say, whether or not they have a post there as well.
+    pub(crate) fn profile_answer(&self, community: &CommunityId) -> Result<Option<bool>> {
         let answer: Option<Option<bool>> = self
             .conn()
             .query_row(
@@ -115,11 +180,7 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(match answer.flatten() {
-            None => ShowsProfile::NotAsked,
-            Some(true) => ShowsProfile::Yes,
-            Some(false) => ShowsProfile::No,
-        })
+        Ok(answer.flatten())
     }
 
     /// The owner's answer, kept until they give another or leave.
@@ -133,8 +194,8 @@ impl Db {
     }
 
     /// Whether this node may pass `actor`'s profile on in `community`: they
-    /// have a live post there, or said yes in the newest live reply of
-    /// theirs it holds.
+    /// have a live post there, or the newest reply of theirs it knows of
+    /// says yes.
     pub(crate) fn profile_may_go(
         &self,
         community: &CommunityId,
@@ -177,31 +238,120 @@ impl Db {
         Ok(due)
     }
 
-    /// Some node read this node's list of `community`'s replies to its end
-    /// at `now`.
-    pub(crate) fn talk_read(&self, community: &CommunityId, now: i64) -> Result<()> {
+    /// The reply `me` signed in `community` under `under` with this `salt`
+    /// and `text`, today or yesterday: an app that lost the answer asks for
+    /// the same again.
+    pub(crate) fn said_with(
+        &self,
+        community: &CommunityId,
+        me: &PublicKey,
+        under: Under<'_>,
+        salt: &[u8; SALT_BYTES],
+        text: &str,
+    ) -> Result<Option<ObjectId>> {
+        let (a, b) = under.params();
+        let id: Option<String> = self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT r.id FROM community_replies r
+                 WHERE {} AND r.community = ?3 AND r.author = ?4 AND r.day >= ?5
+                   AND r.salt = ?6 AND r.text = ?7",
+                under.sql()
+            ))?
+            .query_row(
+                params![
+                    a,
+                    b,
+                    community.to_string(),
+                    me.to_string(),
+                    day_of(now_ms()) - 1,
+                    HEXLOWER.encode(salt),
+                    text
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        id.map(|id| id.parse().context("a stored reply"))
+            .transpose()
+    }
+
+    /// Whether `me` signed something in `community` with this `salt` today
+    /// or yesterday.
+    pub(crate) fn salt_used(
+        &self,
+        community: &CommunityId,
+        me: &PublicKey,
+        salt: &[u8; SALT_BYTES],
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM community_replies
+                                WHERE community = ?1 AND author = ?2 AND day >= ?3 AND salt = ?4)",
+            )?
+            .query_row(
+                params![
+                    community.to_string(),
+                    me.to_string(),
+                    day_of(now_ms()) - 1,
+                    HEXLOWER.encode(salt)
+                ],
+                |r| r.get(0),
+            )?)
+    }
+
+    /// The date of the newest reply `author` has in `community` here, taken
+    /// back or not.
+    pub(crate) fn newest_reply_ms(
+        &self,
+        community: &CommunityId,
+        author: &PublicKey,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT published_ms FROM community_replies
+                 WHERE community = ?1 AND author = ?2
+                 ORDER BY day DESC, published_ms DESC LIMIT 1",
+            )?
+            .query_row(params![community.to_string(), author.to_string()], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Some node was given this node's list of `community`'s replies up to
+    /// the record at `seq`.
+    pub(crate) fn talk_read(&self, community: &CommunityId, seq: u64) -> Result<()> {
         self.conn()
             .prepare_cached(
-                "INSERT INTO community_talk_read (community, at_ms)
+                "INSERT INTO community_talk_read (community, seq)
                  SELECT ?1, ?2
                  WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)
-                 ON CONFLICT (community) DO UPDATE SET at_ms = excluded.at_ms
-                 WHERE excluded.at_ms >= at_ms + ?3",
+                 ON CONFLICT (community) DO UPDATE SET seq = excluded.seq
+                 WHERE excluded.seq > seq",
             )?
-            .execute(params![community.to_string(), now, TALK_READ_EVERY_MS])?;
+            .execute(params![community.to_string(), seq as i64])?;
         Ok(())
     }
 
-    /// Whether the reply `id` came here after any other node last read this
-    /// node's list of `community`'s replies to its end.
+    /// Whether the reply `id`, the owner's, was written here and no other
+    /// node was given it yet. One of theirs that came from a peer, as after
+    /// subscribing again, is on that peer's node at least.
     pub(crate) fn nobody_read(&self, community: &CommunityId, id: &ObjectId) -> Result<bool> {
         Ok(self
             .conn()
             .prepare_cached(
-                "SELECT COALESCE((SELECT received_ms FROM community_records WHERE id = ?2), 0)
-                        > COALESCE((SELECT at_ms FROM community_talk_read WHERE community = ?1), 0)",
+                "SELECT COALESCE((
+                     SELECT r.received_ms <= r.published_ms + ?3
+                        AND r.seq > COALESCE((SELECT seq FROM community_talk_read
+                                              WHERE community = ?1), 0)
+                     FROM community_records r WHERE r.id = ?2), 0)",
             )?
-            .query_row(params![community.to_string(), id.to_string()], |r| r.get(0))?)
+            .query_row(
+                params![community.to_string(), id.to_string(), SIGNED_HERE_WITHIN_MS],
+                |r| r.get(0),
+            )?)
     }
 
     /// Whether `owner` may close and reopen threads of `community` at
@@ -295,9 +445,10 @@ mod tests {
     /// ADR 0047, amended 2027-01-01. Somebody who reacts or replies without
     /// having said yes isn't asked about, and their profile isn't passed on,
     /// though this node has it because its owner follows them. Their newest
-    /// reply decides, both ways, and a reply taken back decides nothing.
+    /// reply decides, both ways. One that said no goes on saying it once it's
+    /// taken back: that isn't a yes.
     #[test]
-    fn a_profile_goes_by_the_newest_live_reply_and_by_nothing_else() {
+    fn a_profile_goes_by_the_newest_reply_and_by_nothing_else() {
         let t = talk();
         let (_dir, db) = listening(&t);
         let (c, kim, own) = (t.w.c, t.w.kim.clone(), key(77).public());
@@ -317,14 +468,66 @@ mod tests {
         let no = replied(&db, &t, &kim, false, start + 2_000);
         assert!(!db.profile_may_go(&c, &kim.public()).unwrap());
         assert!(asked(start + 2_000).is_empty());
-        // That one is taken back, so the one before it is her newest again;
-        // and with that gone too, nothing here says yes.
-        for said in [&no, &yes] {
-            let now = start + 3_000;
-            take(&db, &take_back(&kim, &t, said, now), now).unwrap();
-            let left = said.0.id() == no.0.id();
-            assert_eq!(db.profile_may_go(&c, &kim.public()).unwrap(), left);
+        // That one is taken back. She hasn't said yes again.
+        take(&db, &take_back(&kim, &t, &no, start + 3_000), start + 3_000).unwrap();
+        assert!(!db.profile_may_go(&c, &kim.public()).unwrap());
+        assert!(asked(start + 3_000).is_empty());
+        // She turns it on again, and it's her newest that says so.
+        let again = replied(&db, &t, &kim, true, start + 4_000);
+        assert!(db.profile_may_go(&c, &kim.public()).unwrap());
+        assert_eq!(asked(start + 4_000), [kim.public()]);
+        // With nothing left standing that says yes, it's over.
+        for said in [&again, &yes] {
+            assert!(db.profile_may_go(&c, &kim.public()).unwrap());
+            take(
+                &db,
+                &take_back(&kim, &t, said, start + 5_000),
+                start + 5_000,
+            )
+            .unwrap();
         }
+        assert!(!db.profile_may_go(&c, &kim.public()).unwrap());
+    }
+
+    /// A node short of room lets go of the reply that said no, and an older
+    /// one that said yes stays. Her no is remembered, until she says yes
+    /// again, or nothing of hers that did is held.
+    #[test]
+    fn a_no_that_is_let_go_for_room_is_still_a_no() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let (c, kim) = (t.w.c, t.w.kim.clone());
+        let start = at(1) + HOUR;
+        let let_go = |said: &Said| {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            let id = said.0.id().to_string();
+            super::super::community_budget::remove_record(&tx, &c.to_string(), &id).unwrap();
+            tx.commit().unwrap();
+        };
+        let remembered = || -> i64 {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM community_said_no", [], |r| r.get(0))
+                .unwrap()
+        };
+        let yes = replied(&db, &t, &kim, true, start);
+        let no = replied(&db, &t, &kim, false, start + 1_000);
+        let_go(&no);
+        assert!(!db.profile_may_go(&c, &kim.public()).unwrap());
+        assert!(
+            db.repliers_to_ask(&c, &key(77).public(), start + 1_000, 16)
+                .unwrap()
+                .is_empty()
+        );
+        let again = replied(&db, &t, &kim, true, start + 2_000);
+        assert!(db.profile_may_go(&c, &kim.public()).unwrap());
+        // Somebody of whom no yes is held leaves nothing behind.
+        let jimmys = replied(&db, &t, &t.w.jimmy, false, start + 3_000);
+        let_go(&jimmys);
+        assert_eq!(remembered(), 1);
+        let_go(&again);
+        let_go(&yes);
+        assert_eq!(remembered(), 0);
     }
 
     /// The profile is dropped with its last reason: here, when Kim writes
@@ -393,17 +596,49 @@ mod tests {
         );
     }
 
-    /// A reply waits until another node has read the list it's on.
+    /// A reply waits until another node was given the list as far as it. One
+    /// of hers that came from a peer, as after she left and came back,
+    /// doesn't: it's on that node.
     #[test]
-    fn a_reply_waits_until_a_node_has_read_this_ones_list() {
+    fn a_reply_waits_until_a_node_was_given_it() {
         let t = talk();
         let (_dir, db) = listening(&t);
         let start = at(1) + HOUR;
+        let listed = || {
+            db.community_ids(&t.w.c, osp_proto::Scope::Discussion, 0, 100)
+                .unwrap()
+                .last()
+                .unwrap()
+                .seq
+        };
+        let waits = |said: &Said| db.nobody_read(&t.w.c, &said.0.id()).unwrap();
         let first = replied(&db, &t, &t.w.kim, false, start);
-        assert!(db.nobody_read(&t.w.c, &first.0.id()).unwrap());
-        db.talk_read(&t.w.c, start + 60_000).unwrap();
-        assert!(!db.nobody_read(&t.w.c, &first.0.id()).unwrap());
-        let second = replied(&db, &t, &t.w.kim, false, start + 120_000);
-        assert!(db.nobody_read(&t.w.c, &second.0.id()).unwrap());
+        assert!(waits(&first));
+        let given = listed();
+        // One written while a node reads isn't in what it was given.
+        let second = replied(&db, &t, &t.w.kim, false, start + 1_000);
+        db.talk_read(&t.w.c, given).unwrap();
+        assert!(!waits(&first));
+        assert!(waits(&second));
+        // A node that begins at the start again takes nothing back.
+        db.talk_read(&t.w.c, listed()).unwrap();
+        db.talk_read(&t.w.c, given).unwrap();
+        assert!(!waits(&second));
+
+        let old = {
+            let declared = declare(&t.w.kim, &t, at(0) + HOUR);
+            let said = say(
+                &t.w.kim,
+                &t,
+                None,
+                &declared,
+                Some(IssuerBasis::Founding),
+                "From before",
+                start,
+            );
+            hear_with(&db, &said, &declared, start + 2 * HOUR).unwrap();
+            said
+        };
+        assert!(!waits(&old));
     }
 }

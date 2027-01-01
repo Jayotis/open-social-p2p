@@ -343,14 +343,20 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 The composer's *Where*, the lines under her own posts, *Post in a community* in a post's menu, and *New post* on a community's page. On the node: `community_posting.rs` and `db/community_posting.rs`. In the app, under `widgets/`: `where_to_post.dart` and `post_places.dart`. The command line has it as `osp post --in`.
 
-**The communities are part of the post's request to the node,** which keeps them before the post is out. So none is lost if the node stops in between, and a video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+**The communities are part of the post's request to the node.** The post, its place in what followers get, the communities it waits for and what became of its upload are kept in one step, or none of them is. So a node that stops can't publish it twice, lose a community, or hold a post that nobody gets. A video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+
+**A community she has left isn't posted in later.** If she unsubscribes while a post is on its way, it's left out there, she's told, and nothing of it waits for her to come back.
 
 **Read where the requirements left room:**
 
 - **A post goes to at most 20 communities at once** (provisional).
 - **The list has every community she subscribes to.** One she can't post in is switched off and says why.
 - **She's told once what goes along:** where her profile goes already, because she posted there or said yes for her replies, nothing is asked.
-- **Three more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), and a node that's still checking what she may do there.
+- **Four more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), a node that's still checking what she may do there, and one that has no room for her own post.
+- **Deleting says what happens in each community:** it goes from the ones it's in, from a paused one once she resumes it, and isn't posted where it was still waiting.
+- **After a refusal she can change the post,** its communities as well, and post it again. One that lost contact stays as it was, since her node may have it.
+- **"Post discarded" is said when her node has answered.** If it didn't, she reads that it may have the post already. Her node takes nothing more of a post she discarded, whatever still arrives of it.
+- **"Your node is preparing your post" is said once her node has all of it,** and not when the phone has handed it to its own network.
 - **The line of a post on its way follows by itself.** One that's there and not confirmed yet changes when the list is read again.
 - **Right after posting she reads where it waits,** if it does.
 - **What the node refuses afterwards** is said in the node's own words.
@@ -370,6 +376,25 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 - **A node that answers isn't away.** What was kept never stands in for a refusal.
 - **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
 - **Not kept:** a community's own page, a page about one reply, and photos and videos.
+
+### Step 2: writing (2027-01-01)
+
+The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.
+
+**Words added to the question about her profile,** because without them it promised too much: "People who know you already, as those who follow you, see your name either way." They have her profile from her own node. For the same reason the line under her first reaction says "People who don't know you see 8a88e3dd74", and not "Others".
+
+**Read where the requirements left room:**
+
+- **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
+- **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
+- **A profile's picture shows where her node has it already.** It isn't fetched through a community.
+- **What she was writing is kept on the phone,** one draft for each page she wrote on, the 50 she left last. Her node isn't told.
+- **A reply whose answer got lost on the way isn't signed twice.** The phone picks its salt, and sends the same one until her node has answered, also after the app was stopped. A reaction she has somewhere already isn't signed a second time either.
+- **Her words stay in the field while they can't be sent:** when the thread closes, the day is used up or the community is paused as she writes. The reason stands above them.
+- **She can always take a reaction back,** in a closed thread too, as she can a reply.
+- **The founder's *Close* and *Reopen*** are offered to founders alone.
+
+**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
 
 ## Not in 6.6
 

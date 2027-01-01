@@ -117,14 +117,14 @@ pub(crate) enum Under<'a> {
 
 impl Under<'_> {
     /// As SQL over `r`, with its one or two parameters first.
-    fn sql(&self) -> &'static str {
+    pub(super) fn sql(&self) -> &'static str {
         match self {
             Under::Post(..) => "r.community = ?1 AND r.thread = ?2 AND r.parent IS NULL",
             Under::Reply(_) => "r.parent = ?1 AND ?2 IS NULL",
         }
     }
 
-    fn params(&self) -> (String, Option<String>) {
+    pub(super) fn params(&self) -> (String, Option<String>) {
         match self {
             Under::Post(c, t) => (c.to_string(), Some(t.to_string())),
             Under::Reply(id) => (id.to_string(), None),
@@ -518,6 +518,23 @@ impl Db {
                 .collect::<Result<_>>()?,
             others,
         })
+    }
+
+    /// The owner's reaction `emoji` to `under`, if they have it there.
+    pub(crate) fn own_reaction(&self, under: Under<'_>, emoji: &str) -> Result<Option<ObjectId>> {
+        let (a, b) = under.params();
+        let id: Option<String> = self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT r.id FROM community_replies r
+                 WHERE {} AND {} AND r.own AND TRIM(r.text, ' ' || char(10)) = TRIM(?3, ' ' || char(10))
+                 LIMIT 1",
+                under.sql(),
+                reaction()
+            ))?
+            .query_row(params![a, b, emoji], |r| r.get(0))
+            .optional()?;
+        id.map(|id| id.parse()).transpose()
     }
 
     /// The reply `id` of `thread` as it's shown, if this node holds it.

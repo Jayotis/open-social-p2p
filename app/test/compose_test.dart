@@ -37,11 +37,15 @@ class FakeApp implements OspApp {
     required List<String> files,
   }) => continuePost();
 
+  /// Whether the node answers when a post is discarded.
+  bool hears = true;
+
   @override
-  Future<void> discardPost() async {
+  Future<bool> discardPost() async {
     discards++;
     pending = null;
     if (discardError case final e?) throw e;
+    return hears;
   }
 
   /// What the node says of the unsent post.
@@ -245,6 +249,22 @@ void main() {
     expect(background.last.method, 'stop');
     expect(background.last.arguments, {'sent': false});
     expect(find.byType(ComposeScreen), findsNothing);
+  });
+
+  testWidgets('one the node never answered for is not said to be unpublished', (
+    tester,
+  ) async {
+    app.hears = false;
+    await openUnsent(tester);
+    app.sending.add(progress(PostStage.waiting));
+    await settle(tester);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(find.text(discardWords(heard: false)), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await settle(tester, files: true);
+    expect(find.text(discardedUnheardWords), findsOneWidget);
+    expect(find.text('Post discarded.'), findsNothing);
   });
 
   testWidgets('a post finishing while "Discard?" is open closes both', (

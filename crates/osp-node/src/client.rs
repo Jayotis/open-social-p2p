@@ -231,14 +231,31 @@ async fn serve_stream(
                 upload,
                 content,
                 uploads,
+                again,
+            } => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
+                let resp = reply(
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
+                        .await,
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::ResumePostIn {
                 communities,
+                upload,
+                content,
+                uploads,
+                again,
             } => {
                 let post = NewPost {
                     content,
                     communities,
                 };
                 let resp = reply(
-                    core.resume_upload(device, upload, post, &uploads, &mut send, &mut recv)
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
                         .await,
                 );
                 write_frame(&mut send, &resp).await?;
@@ -661,11 +678,17 @@ mod tests {
             uploads: uploads.clone(),
             upload: Some(upload),
         };
-        let resume = ClientRequest::ResumeUpload {
-            communities: Vec::new(),
+        // `PostIn` and `ResumeUpload` carry less than this one does.
+        let communities = vec![
+            osp_proto::CommunityId::from_bytes([0xff; 32]);
+            osp_proto::rpc::MAX_POST_COMMUNITIES
+        ];
+        let resume = ClientRequest::ResumePostIn {
+            communities,
             upload,
             content,
             uploads,
+            again: true,
         };
         for req in [post, resume] {
             let len = serde_json::to_vec(&req).unwrap().len();

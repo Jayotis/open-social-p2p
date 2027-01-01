@@ -184,6 +184,7 @@ async fn reply(
         parent,
         text: text.into(),
         named: false,
+        salt: None,
     };
     match call(node, req).await {
         ClientResponse::Replied { reply } => reply,
@@ -339,6 +340,8 @@ async fn a_post_and_its_thread_are_read_page_by_page_on_each_node() {
 /// from Jimmy's. Then she says no. Her own node gives it to nobody from
 /// that moment, whatever her last reply still says. With the next one
 /// Jimmy's stops passing it on as well, and doesn't show her name any more.
+/// Nor does it once she takes that one back. And when she leaves and comes
+/// back, and her old replies with her, her node has no yes of hers.
 ///
 /// Then she posts in Birds, where Jimmy subscribes too. So his node has her
 /// profile once more, and shows her name there. What she wrote in Gardeners
@@ -444,10 +447,25 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     // writes next.
     shows(false).await;
     assert!(!gives(&kims).await);
-    reply(&kim, community, tomatoes, None, "And dill").await;
+    let dill = reply(&kim, community, tomatoes, None, "And dill").await;
+    let waiting = async || {
+        let page = thread(&kim, community, tomatoes, None).await;
+        page.replies.iter().filter(|r| r.waiting).count()
+    };
+    assert_eq!(waiting().await, 1, "no node was given that one yet");
     pull(&[&jimmy]).await;
+    assert_eq!(waiting().await, 0);
     assert!(!gives(&jimmys).await);
     assert_eq!(names(&jimmy).await, [None, None, None]);
+    // Taking that one back is no yes.
+    let back = ClientRequest::CommunityReplyDelete {
+        community,
+        reply: dill,
+    };
+    call(&kim, back).await;
+    pull(&[&jimmy]).await;
+    assert!(!gives(&jimmys).await);
+    assert_eq!(names(&jimmy).await, [None, None]);
 
     // She posts in Birds, and his node has her profile again. It names her
     // there, and neither names her nor gives it on in Gardeners.
@@ -462,9 +480,96 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     let in_birds = &posts(&jimmy, Some(birds)).await[0];
     let item = in_birds.item.as_ref().expect("her post is shown there");
     assert_eq!(item.actor_name.as_deref(), Some("Kim"));
-    assert_eq!(names(&jimmy).await, [None, None, None]);
+    assert_eq!(names(&jimmy).await, [None, None]);
     assert!(!gives(&jimmys).await);
+
+    // She leaves Gardeners and comes back. Her reply that said yes comes
+    // back to her node, which hasn't asked her again.
+    call(&kim, ClientRequest::CommunityUnsubscribe { community }).await;
+    kim.subscribe_community(&community, Some(jimmys))
+        .await
+        .unwrap();
+    pull(&[&kim, &kim]).await;
+    let page = thread(&kim, community, tomatoes, None).await;
+    assert_eq!(page.replies.iter().filter(|r| r.own).count(), 2);
+    assert!(!gives(&kims).await);
     for node in [alice, kim, jimmy, bob] {
+        node.shutdown().await.unwrap();
+    }
+}
+
+/// The app lost the answer to a reply, and asks for the same one again: her
+/// node signs it once. Another text with the same salt is a reply of its
+/// own. A reaction she has there isn't signed twice either, until she has
+/// taken it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_reply_asked_for_again_is_signed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(667);
+    let alice = start(dir.path(), &net, "Alice").await;
+    let a = alice.identity();
+    let community = found(&alice, vec![a], vec![a]).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    let tomatoes = post_photo(&alice, dir.path(), "Tomatoes").await;
+    let place = ClientRequest::CommunityPlace {
+        community,
+        post: tomatoes,
+    };
+    call(&alice, place).await;
+    pull(&[&kim, &alice]).await;
+
+    let say = async |parent: Option<ObjectId>, text: &str, salt: Option<&str>| -> ObjectId {
+        let request = ClientRequest::CommunityReply {
+            community,
+            post: tomatoes,
+            parent,
+            text: text.into(),
+            named: true,
+            salt: salt.map(Into::into),
+        };
+        match alice.handle(request).await {
+            ClientResponse::Replied { reply } => reply,
+            other => panic!("{other:?}"),
+        }
+    };
+    let salt = Some("00112233445566778899aabbccddeeff");
+    let mine = say(None, "Mine too", salt).await;
+    assert_eq!(say(None, "Mine too", salt).await, mine);
+    let other = say(None, "Mine too, all of them", salt).await;
+    assert_ne!(other, mine);
+    // That one's salt is its own, so it can't be asked for with this one.
+    assert_ne!(say(None, "Mine too, all of them", salt).await, other);
+    // Under another reply it's another one.
+    assert_ne!(say(Some(mine), "Mine too", salt).await, mine);
+    assert_ne!(say(None, "Mine too", None).await, mine);
+
+    let tomato = say(None, "🍅", None).await;
+    assert_eq!(say(None, "🍅", salt).await, tomato);
+    assert_ne!(say(Some(mine), "🍅", None).await, tomato);
+    let back = ClientRequest::CommunityReplyDelete {
+        community,
+        reply: tomato,
+    };
+    call(&alice, back).await;
+    assert_ne!(say(None, "🍅", None).await, tomato);
+
+    // Something that isn't a salt is said so, and nothing is signed.
+    let bad = ClientRequest::CommunityReply {
+        community,
+        post: tomatoes,
+        parent: None,
+        text: "Mine too".into(),
+        named: true,
+        salt: Some("salt".into()),
+    };
+    assert!(matches!(
+        alice.handle(bad).await,
+        ClientResponse::Error { .. }
+    ));
+    for node in [alice, kim] {
         node.shutdown().await.unwrap();
     }
 }

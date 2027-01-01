@@ -3,9 +3,13 @@ import 'dart:io';
 
 import 'package:clock/clock.dart';
 
+/// Words she sent whose answer never came, to whom, and the salt they went
+/// with: sent again with it, they're the same reply (`communityReply`).
+typedef Tried = ({String text, String? to, String salt});
+
 /// What she was writing in a thread, and the reply she was answering.
 class ReplyDraft {
-  const ReplyDraft({required this.text, this.to, this.name});
+  const ReplyDraft({required this.text, this.to, this.name, this.tried});
 
   final String text;
 
@@ -13,6 +17,7 @@ class ReplyDraft {
   /// for what the page is about.
   final String? to;
   final String? name;
+  final Tried? tried;
 }
 
 /// What the phone keeps for her writing in communities (Doc 46, R3 and R9):
@@ -56,11 +61,26 @@ class CommunityNotes {
   ReplyDraft? draft(String community, String post, String? under) {
     final kept = _drafts[_key(community, post, under)];
     if (kept is! Map || kept['text'] is! String) return null;
+    final tried = kept['tried'];
     return ReplyDraft(
       text: kept['text'] as String,
       to: kept['to'] as String?,
       name: kept['name'] as String?,
+      tried: tried is! Map
+          ? null
+          : (
+              text: tried['text'] as String,
+              to: tried['to'] as String?,
+              salt: tried['salt'] as String,
+            ),
     );
+  }
+
+  /// [text] went, after she had left the page. What she has written since
+  /// stays.
+  void sent(String community, String post, String? under, String text) {
+    if (draft(community, post, under)?.text.trim() != text) return;
+    keep(community, post, under, const ReplyDraft(text: ''));
   }
 
   /// Keeps what she's writing. Without text it's gone.
@@ -75,6 +95,8 @@ class CommunityNotes {
       'text': draft.text,
       if (draft.to != null) 'to': draft.to,
       if (draft.name != null) 'name': draft.name,
+      if (draft.tried case final tried?)
+        'tried': {'text': tried.text, 'to': ?tried.to, 'salt': tried.salt},
       'at': clock.now().millisecondsSinceEpoch,
     };
     while (_drafts.length > most) {
