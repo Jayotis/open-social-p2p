@@ -146,6 +146,30 @@ void main() {
       );
     });
 
+    test('say that it lapsed, and that her node no longer has the date', () {
+      const lapsed = CommunityMembership(
+        standing: MembershipStanding.lapsed,
+        role: MemberRole.writer,
+      );
+      expect(
+        words(lapsed),
+        'Your membership lapsed, and your node no longer has the date. It '
+        'comes back on its own when your node has helped other members again. '
+        "You'll be a Writer again when it does.",
+      );
+      expect(
+        words(lapsed, paused: true),
+        startsWith(
+          'Your membership lapsed, and your node no longer has the date. It '
+          'can come back once you resume the community',
+        ),
+      );
+      expect(
+        membershipLine(lapsed, paused: false, now: testNow),
+        'Your membership lapsed',
+      );
+    });
+
     test('say when she is a member again after leaving, if she will be', () {
       CommunityMembership left({DateTime? again}) => CommunityMembership(
         standing: MembershipStanding.withdrawn,
