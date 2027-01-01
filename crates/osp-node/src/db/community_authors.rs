@@ -143,6 +143,17 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Somebody handed over something new of `actor`'s, whose profile this
+    /// node lacks: they're asked about in the next round, whatever wait an
+    /// ask in vain left.
+    pub(crate) fn author_due_again(&self, actor: &PublicKey) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM community_author_asks WHERE actor = ?1 AND stale = 0",
+            params![actor.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// `actor`'s node answered where their profile said: it isn't stale.
     pub(crate) fn author_reached(&self, actor: &PublicKey) -> Result<()> {
         self.conn().execute(

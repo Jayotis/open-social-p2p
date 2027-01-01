@@ -120,11 +120,15 @@ impl Core {
             return Ok(());
         }
         let key = (*community, record.actor);
-        let mut leads = self.profile_leads.lock();
-        if leads.len() < MAX_LEADS || leads.contains_key(&key) {
+        {
+            let mut leads = self.profile_leads.lock();
+            if leads.len() >= MAX_LEADS && !leads.contains_key(&key) {
+                return Ok(());
+            }
             leads.insert(key, from);
         }
-        Ok(())
+        // An ask in vain was of somebody else, or before this came.
+        self.db.author_due_again(&record.actor)
     }
 
     /// The answer to `profiles` from `asker`: the newest profile held of
