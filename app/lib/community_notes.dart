@@ -20,8 +20,9 @@ class ReplyDraft {
   final Tried? tried;
 }
 
-/// What the phone keeps for her writing in communities (Doc 46, R3 and R9):
-/// what she hadn't sent yet, and where she has been told how others see her.
+/// What the phone keeps for her writing in communities (Doc 46, R3, R6 and
+/// R9): what she hadn't sent yet, where she has been told how others see her,
+/// and of which ones she has read what a link to them shows.
 /// In a file of the app's own, and nowhere else: nothing of it goes to her
 /// node.
 ///
@@ -54,6 +55,9 @@ class CommunityNotes {
 
   List<dynamic> get _told =>
       _all.putIfAbsent('told', () => <dynamic>[]) as List<dynamic>;
+
+  List<dynamic> get _linked =>
+      _all.putIfAbsent('linked', () => <dynamic>[]) as List<dynamic>;
 
   static String _key(String community, String post, String? under) =>
       '$community/$post/${under ?? ''}';
@@ -111,6 +115,15 @@ class CommunityNotes {
   void told(String community) {
     if (wasTold(community)) return;
     _told.add(community);
+    _write();
+  }
+
+  /// Whether she has read what a link to it shows.
+  bool knowsLinks(String community) => _linked.contains(community);
+
+  void linked(String community) {
+    if (knowsLinks(community)) return;
+    _linked.add(community);
     _write();
   }
 

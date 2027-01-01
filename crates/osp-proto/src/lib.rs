@@ -37,7 +37,7 @@ mod wire_samples;
 use std::time::SystemTime;
 
 pub use binding::{BoundEndpoint, EndpointBinding, EndpointKind};
-pub use code::{CodeError, OspCode};
+pub use code::{CodeError, CommunityLink, OspCode};
 pub use community::{CommunityBody, CommunityId, CommunityRecord, Scope};
 pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, SecretKey};
 pub use object::{CertifiedKey, ObjectId, SignedObject};

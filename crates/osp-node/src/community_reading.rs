@@ -47,7 +47,7 @@ use iroh::EndpointId;
 use osp_proto::{
     ObjectId,
     community::{CommunityId, ThreadId, thread_id},
-    rpc::{DiscussionKept, ThreadReading},
+    rpc::{DiscussionKept, LinkedReply, ThreadReading},
 };
 use tracing::debug;
 
@@ -62,6 +62,8 @@ use crate::{
 
 /// Peers asked for one page.
 const OPEN_PEERS: usize = 3;
+/// Nodes a link names that are asked for its reply besides.
+const LINK_NODES: usize = 2;
 /// Pages of one peer's list read past records this node holds, for one
 /// page of records: as many as a pull reads of a scope.
 pub(crate) const OPEN_LIST_PAGES: usize = 10;
@@ -201,6 +203,130 @@ impl Core {
             .max(after.back.saturating_sub(read.back)) as usize;
         page.reading = self.thread_reading(community, &thread)?;
         Ok(page)
+    }
+
+    /// The owner opened a link to the thread `post` starts in `community`,
+    /// or to `reply` in it (Doc 46, R6). Whether the post is placed there as
+    /// far as this node knows, and how the reply was found.
+    pub(crate) async fn open_linked(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        reply: Option<&ObjectId>,
+        from: &[EndpointId],
+    ) -> Result<(bool, Option<LinkedReply>)> {
+        let thread = thread_id(community, post);
+        if self.db.thread_began(community, &thread)?.is_none() {
+            return Ok((false, None));
+        }
+        let found = match reply {
+            Some(reply) => Some(self.linked_reply(community, &thread, reply, from).await?),
+            None => None,
+        };
+        Ok((true, found))
+    }
+
+    /// If this node lacks `reply`, it asks the peers a look at the thread
+    /// would ask, in that order, for it and for what's above it, until one
+    /// gives it. Then the nodes the link names: whoever made it has the
+    /// reply, which may be too new for anybody else. Last, since asking them
+    /// tells them that somebody opened their link.
+    ///
+    /// It counts as a look at the thread: an older reply that comes takes
+    /// its room as one from an opened thread does.
+    async fn linked_reply(
+        &self,
+        community: &CommunityId,
+        thread: &ThreadId,
+        reply: &ObjectId,
+        from: &[EndpointId],
+    ) -> Result<LinkedReply> {
+        if self.db.reply_in(thread, reply)? {
+            return Ok(LinkedReply::Here);
+        }
+        let Some(run) = self.db.subscription_run(community)? else {
+            return Ok(LinkedReply::NotAsked);
+        };
+        self.db.thread_opened(community, thread, now_ms())?;
+        let read = self.db.thread_read(community, thread)?;
+        let ready = self.db.reachable_ready(community, now_ms())?;
+        let mut peers: Vec<EndpointId> = (look_order(&read, &ready).into_iter())
+            .map(|(peer, _)| peer)
+            .collect();
+        let own = (self.endpoints.as_ref())
+            .and_then(|own| own.media.as_ref())
+            .map(|media| media.endpoint.id());
+        let known = peers.len();
+        for node in from {
+            if peers.len() < known + LINK_NODES && !peers.contains(node) && Some(*node) != own {
+                peers.push(*node);
+            }
+        }
+        let (mut answered, mut sent) = (false, false);
+        let mut asked = Vec::new();
+        let asking = async {
+            for peer in peers {
+                asked.push(peer);
+                match self.reply_from(community, reply, peer, run).await {
+                    Ok(came) => {
+                        answered = true;
+                        // What one of them sent and this node didn't keep,
+                        // it doesn't keep from another either.
+                        if came {
+                            sent = true;
+                            break;
+                        }
+                    }
+                    Err(e) => debug!(peer = %peer.fmt_short(), "no linked reply from it: {e:#}"),
+                }
+            }
+        };
+        if tokio::time::timeout(OPEN_TIME, asking).await.is_err() {
+            debug!(%community, "asking for a linked reply took too long");
+        }
+        // Each of them knows by now that somebody wants this one.
+        if let Some(author) = self.db.community_author_of(reply)? {
+            (self.profile_leads).looked(community, author, &asked, now_ms());
+        }
+        // It may have come as a round's, or be another thread's: a link can
+        // say anything.
+        Ok(if self.db.reply_in(thread, reply)? {
+            LinkedReply::Here
+        } else if self.db.reply_waits_in(thread, reply)? {
+            LinkedReply::Checking
+        } else if sent && !self.db.community_has(reply)? {
+            LinkedReply::NotKept
+        } else if answered {
+            LinkedReply::Nowhere
+        } else {
+            LinkedReply::NotAsked
+        })
+    }
+
+    /// Whether `peer` sent `reply`, asked for through the viewing endpoint
+    /// for what the owner opened from it.
+    async fn reply_from(
+        &self,
+        community: &CommunityId,
+        reply: &ObjectId,
+        peer: EndpointId,
+        run: i64,
+    ) -> Result<bool> {
+        let (_lease, conn) = self
+            .connect_viewing_as(ViewingFor::Opened(peer), peer, ConnKind::Pull)
+            .await
+            .context("no connection to it")?;
+        let pull = Pull {
+            core: self,
+            conn: &conn,
+            community,
+            peer,
+            run,
+            looks: true,
+        };
+        let got = pull.one_reply(*reply, &mut Pulled::default()).await;
+        conn.close(0u32.into(), b"done");
+        got
     }
 
     /// One page of `thread` from `peer`'s list after `after`, through the

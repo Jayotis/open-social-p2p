@@ -306,6 +306,20 @@ impl Core {
                 self.forget_visit(&community)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityVisits => ClientResponse::CommunityVisits {
+                visits: self.visits()?,
+            },
+            ClientRequest::CommunityLinked {
+                community,
+                post,
+                reply,
+                from,
+            } => {
+                let (post, reply) = self
+                    .open_linked(&community, &post, reply.as_ref(), &from)
+                    .await?;
+                ClientResponse::CommunityLinked { post, reply }
+            }
             ClientRequest::CommunityThreadOpen { community, post } => {
                 let page = self.open_thread(&community, &post).await?;
                 ClientResponse::CommunityThreadOpened {

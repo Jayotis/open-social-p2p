@@ -526,6 +526,16 @@ fn requests() -> Vec<Sample> {
             "App CommunityVisitForget",
             &Q::CommunityVisitForget { community: c },
         ),
+        sent("App CommunityVisits", &Q::CommunityVisits),
+        sent(
+            "App CommunityLinked",
+            &Q::CommunityLinked {
+                community: c,
+                post: id(49),
+                reply: Some(id(53)),
+                from: vec![key(12).public()],
+            },
+        ),
         sent(
             "App CommunityReply, reasons by name",
             &Q::CommunityReply {
@@ -1401,6 +1411,7 @@ fn answers() -> Vec<Sample> {
                     published_ms: 1_767_225_600_000,
                     content: "Tomatoes are in".into(),
                     files: 0,
+                    not_shown: None,
                 }],
                 more: false,
                 full: false,
@@ -1417,6 +1428,7 @@ fn answers() -> Vec<Sample> {
                         published_ms: 1_767_225_600_000,
                         basis: crate::rpc::VisitedBasis::Founding,
                         text: Some("Lovely".into()),
+                        not_shown: None,
                     },
                     crate::rpc::VisitedReply {
                         reply: id(54),
@@ -1425,10 +1437,30 @@ fn answers() -> Vec<Sample> {
                         published_ms: 1_767_225_600_000,
                         basis: crate::rpc::VisitedBasis::Unchecked,
                         text: None,
+                        not_shown: Some(crate::rpc::NotShown::Deleted),
                     },
                 ],
                 more: true,
                 full: false,
+            },
+        ),
+        sent(
+            "App answer CommunityVisits",
+            &A::CommunityVisits {
+                visits: vec![crate::rpc::VisitInfo {
+                    community: c,
+                    name: Some("Gardeners".into()),
+                    from: endpoint(14),
+                    bytes: 20_480,
+                    until_ms: 1_767_312_000_000,
+                }],
+            },
+        ),
+        sent(
+            "App answer CommunityLinked",
+            &A::CommunityLinked {
+                post: true,
+                reply: Some(crate::rpc::LinkedReply::Here),
             },
         ),
         sent(

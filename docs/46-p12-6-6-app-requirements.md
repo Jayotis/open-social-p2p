@@ -378,6 +378,30 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 - **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
 - **Not kept:** a community's own page, a page about one reply, and photos and videos.
 
+### Step 4: links, and looking first (2027-01-01)
+
+*Share* on a community's page, on a thread and in each reply's menu; opening such a link; and the pages for looking without subscribing. The code is `OspCode::Community` in `osp-proto/src/code.rs`. On the node: `Core::open_linked` in `community_reading.rs`, and the list of what was looked at in `db/visits.rs`. In the app: `osp_codes.dart`, `looked_thread.dart` and `screens/community_look_screen.dart`. The command line has `osp community open --reply` and `osp community visits`.
+
+**The code** is `osp:community/<community>/<post>/<reply>?from=<node>`, as short as what it's about. What goes with it in the message is the community's name and the first lines, and nobody's name: a visitor doesn't get names either.
+
+**Read where the requirements left room:**
+
+- **A post that her node lacks** gets a line of its own: "Your node doesn't have that post in Gardeners. If it was posted just now, try again in a few minutes."
+- **Why a reply doesn't show is told apart:** nobody has it; nobody could be asked just now; her node has it and is still checking it; or it was found and not kept, for want of room. The line goes once the reply is there, and a button leads to it.
+- **Her node asks its own peers first, and then the node the link names.** That one surely has the reply, which may be new. It comes last because asking it tells its owner that somebody opened the link.
+- **An old reply from a link counts as one from a thread she opened.** So it takes the place of nothing newer.
+- **Names of people whose words are on her node only because she opened an older thread** aren't asked for. They show by the start of their ID, unless she knows them otherwise. The question for a profile names her node, and would tell its peers what she opened. ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so))
+- **Which node shows it to a visitor:** the one it was read from before, if the link names it, as another would begin it again. Then the others, in the link's order. While that's going on, the page says which node is asked.
+- **A post or reply further down** is read for by itself, ten times at most. After that it says that it isn't there, and she can read on.
+- **A linked reply is at the top for a visitor too,** with the post in one line and what it answers folded above it. *See the whole thread* shows the rest.
+- **A visit that has run out begins again by itself** when she reads on, from the same node.
+- **While a new subscription is still being checked** she can look at the community as before. There's nothing of it on her node yet.
+- **A paused community can't be shared.** Her node gives nothing of it then, and the link would lead nowhere.
+- **Reactions** are counted under what they're on, as for a subscriber, and can't be tapped.
+- ***Look first* is at the top of the sheet,** before everything that subscribing means. It takes the sheet's place, and *Subscribe* on the visitor's pages opens it again.
+- **Out of room:** the node has let go of the other communities by then, so the list mostly holds the one she's reading. Forgetting that one closes its pages, and only those.
+- **With the Front Page off** a link says where to turn it on, and shows nothing else.
+
 ### Step 2: writing (2027-01-01)
 
 The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.

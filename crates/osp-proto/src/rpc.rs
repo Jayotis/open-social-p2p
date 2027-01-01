@@ -399,6 +399,23 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// The owner opened a link to the thread `post` starts in the community,
+    /// or to `reply` in it (Doc 46, R6). If this node lacks the reply, it
+    /// asks a few peers for it and for what it answers, and then the nodes
+    /// the link names, `from`, all through viewing endpoints, and takes them
+    /// where there's room. Answered with `CommunityLinked`: what of the two
+    /// is here.
+    CommunityLinked {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<ObjectId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<EndpointId>,
+    },
+    /// The communities looked at without subscribing that the node still
+    /// holds something of. Answered with `CommunityVisits`.
+    CommunityVisits,
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -1170,6 +1187,20 @@ pub enum ClientResponse {
         /// As `CommunityVisited`'s.
         #[serde(default)]
         full: bool,
+    },
+    /// What a link names, and whether it's on the node.
+    CommunityLinked {
+        /// The post was placed in that community, as far as the node knows.
+        post: bool,
+        /// The reply in its thread, if the link names one and the post is
+        /// here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<LinkedReply>,
+    },
+    /// What the node holds of communities looked at without subscribing,
+    /// the one read most lately first.
+    CommunityVisits {
+        visits: Vec<VisitInfo>,
     },
     /// A page of an opened thread came (ADR 0049, 6.4).
     CommunityThreadOpened {
@@ -2954,6 +2985,44 @@ pub struct VisitedThread {
     pub content: String,
     /// How many files the post has. A visit fetches none.
     pub files: u32,
+    /// Blocked by the owner, or on the project's hide list: the text isn't
+    /// given then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
+}
+
+/// How a reply that a link names was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedReply {
+    /// It's on the node.
+    Here,
+    /// It came, and is still being checked: it shows once it is.
+    Checking,
+    /// It was found and not kept: the node has no room for it, or it didn't
+    /// pass the node's checks.
+    NotKept,
+    /// It isn't, and the nodes that answered don't give it in this thread.
+    Nowhere,
+    /// It isn't, and no node could be asked for it just now.
+    NotAsked,
+    /// Something a newer node tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A community looked at without subscribing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitInfo {
+    pub community: crate::community::CommunityId,
+    /// From its founding record, which the node checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The node it's read from, by its media endpoint.
+    pub from: EndpointId,
+    pub bytes: u64,
+    /// When what's held of it goes, in Unix milliseconds.
+    pub until_ms: i64,
 }
 
 /// A reply as a visitor's node read it.
@@ -2965,9 +3034,13 @@ pub struct VisitedReply {
     pub author: PublicKey,
     pub published_ms: i64,
     pub basis: VisitedBasis,
-    /// Absent once its author took it back.
+    /// Absent once its author took it back, or if it's `not_shown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Deleted by its author, blocked by the owner, or on the project's
+    /// hide list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_shown: Option<NotShown>,
 }
 
 /// What a reply a visitor's node read stands on, as far as that node
