@@ -46,7 +46,7 @@ A round comes every 3 minutes, so "within a round" means that.
 | --- | --- | --- |
 | 13 | Bob's phone, the older one: open the thread of 1,000 | "1000+ replies" in the list. It opens in about half a second |
 | 14 | Follow the chain of 300 with *Continue this thread*. Then go back | Its last reply, after 73 pages. All of them go back |
-| 15 | Read the whole thread from the node, page by page | All 1,001 replies, in 167 answers, each within 7 ms on the computer the nodes run on. **The most in one was 104**, [corrected since](#corrected-on-the-way) |
+| 15 | Read the whole thread from the node, page by page | All 1,001 replies, in 167 answers, each within 7 ms on the computer the nodes run on. **The most in one was 104.** With [the correction](#corrected-on-the-way), read again: 100 |
 | 16 | Kim answers Bob's reply, and Bob deletes it. Alice takes out one post and deletes another. Kim blocks somebody in the long thread | "Deleted by its author", "Original post taken out of Tool Shed by its author", "Original post deleted by its author" and "Someone you blocked". What people answered stays under each, and folds |
 | 17 | Bob's phone: *Close this thread*, then *Reopen* | On both phones: "Closed on 2027-01-01. New replies aren't taken." in place of the field, and then the field again |
 | 18 | On Kim's node: `osp community limit` of 1 MB for the long thread's community. *Look for more*. Then no limit, and *Look for more* again | "30 replies went from your node to make room." With little room 1 came back and 30 didn't. Then "Found 29 of the 30. 1 still isn't here.", and then "The missing one is back." Alice's node and Kim's hold the same 1,001 |
@@ -91,7 +91,7 @@ All 26 steps showed what they say. No screen ranks or scores anything, or counts
 ### Corrected on the way
 
 - **A post that waits for a sponsor offered no way to ask for one.** That happens when she picks a community before her node knows what she can do there. Found with step 1 here, and corrected before [the stage's last step](https://github.com/Jayotis/open-social-p2p/pull/672) was merged.
-- **An answer about a thread could hold up to 200 replies, and not 100:** those above the reply a page is about weren't counted in. Now they are, and take half of it at most. What's further up has a page of its own, with a button to it.
+- **An answer about a thread could hold up to 200 replies, and not 100:** those above the reply a page is about weren't counted in. Now they are, and take half of it at most. What's further up has a page of its own, with a button to it. Seen on a phone from the 250th reply of the chain: *Show the replies above* shows the nearest 49, and then leads to a page about the first of those, which has it again.
 
 ### What takes more taps than it should
 
