@@ -163,7 +163,7 @@ ADR 0047's order of room (2026-12-11) gains one place and changes nothing above 
 - Discussion can't push files below half of what's left after the records, so the files Kim opened keep at least a quarter of that protected, whatever is said in the community.
 - When discussion grows, their half shrinks with the room for media, and the least lately opened lose their protected places first, as ADR 0047 has it when records grow. Nothing is deleted at that moment: such a file becomes an ordinary copy and goes only when room is needed.
 
-**Newcomers' replies are sure of a tenth of discussion's half, and of no more** (provisional, accepted for testing). Past its tenth, a newcomer's reply is taken only into room nothing else is using. It never lets a copy or a member's reply go, and it's the first thing to go when anything else wants the room. Inside the tenth, a newcomer's new reply takes the place of the oldest tip of whichever newcomer holds the most there. That's the level cut the budget already uses between communities and between tags: one identity that floods loses its own replies first, and can't take another newcomer's place. *(Amended 2026-12-30: past the tenth, whatever wants the room, whoever holds the most gives first; and a newcomer's reply never takes the place of a newer one of its own author's: [below](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30).)*
+**Newcomers' replies are sure of a tenth of discussion's half, and of no more** (provisional, accepted for testing). Past its tenth, a newcomer's reply is taken only into room nothing else is using. It never lets a copy or a member's reply go, and it's the first thing to go when anything else wants the room. Inside the tenth, a newcomer's new reply takes the place of the oldest tip of whichever newcomer holds the most there. That's the level cut the budget already uses between communities and between tags: one identity that floods loses its own replies first, and can't take another newcomer's place. *(Amended 2026-12-30: past the tenth, whatever wants the room, whoever holds the most gives first; and a newcomer's reply never takes the place of a newer one of its own author's: [below](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30). Amended 2026-12-31: nor anybody's place, if one of its author's that's as new or newer went and there was no room for it since: [each newcomer has a horizon](#amendment-each-newcomer-has-a-horizon-2026-12-31).)*
 
 **Clarified by the maintainer (2026-12-28).** "Newcomers are guaranteed their tenth of discussion's half. Members may borrow unused space, and newcomers may reclaim that allocation. Beyond the tenth, newcomers must not displace members or files. Pending discussion records count against the appropriate newcomer allocation. The owner's own replies remain protected." What each sentence means for a node, and what was corrected to hold it, is under [Room, clarified](#room-clarified-and-what-a-flood-on-a-small-node-found-2026-12-28).
 
@@ -1810,7 +1810,7 @@ In a world of seven nodes with 1 MiB each, two of Mallory's nodes and three test
 Jo's node carries Gardeners. Ned and Nora are newcomers, Kim is a member, and Mallory floods under many identities.
 
 1. **Who gives.** Whenever newcomers' talk past their tenth gives way, whether to another newcomer's reply, a member's or any other record, whoever holds the most gives first: a record of theirs that still waits, or else their oldest tip. So when Kim's reply wants room, one of Mallory's ten goes before Ned's only one. Somebody with nothing that may go is passed. Between identities that hold the same, each node decides by a hash keyed with a secret of its own, so nobody can make keys that others' replies go before.
-2. **Who comes in.** A newcomer's reply comes in others' place only while they hold more than its author would with it, and never in the place of a newer one of its own author's: by date, then by ID. With the first rule, every exchange then leaves what the node holds better by one order, and what went can't come back while the others stand.
+2. **Who comes in.** A newcomer's reply comes in others' place only while they hold more than its author would with it, and never in the place of a newer one of its own author's: by date, then by ID. With the first rule, every exchange then leaves what the node holds better by one order, and what went can't come back while the others stand. *(Corrected 2026-12-31: that's so only where replies all have one size. Since then [each newcomer's horizon](#amendment-each-newcomer-has-a-horizon-2026-12-31) keeps out what went until there was room for it.)*
 3. **The store is asked before a fetch.** A list's entry gives a reply's author and date, and the node knows what it holds. So it asks its store whether it would take the smallest reply there is, by that author and with that date ([as built](#what-a-lists-reply-is-asked-about-as): the largest reaction instead). If not, the entry is passed by, for the price of a line. Nothing is written down about the reply. The next list's entry for it is asked about afresh, of what the node holds then.
 4. **What a reply needs above it comes with it, or none of it does** ([below](#what-a-reply-needs-above-it)).
 5. **Two checks beside it.** A reply its author took back, by a tombstone here, isn't fetched from a list. Where another reply needs it above itself it's still fetched, as a record without its text. And while nothing is free, an entry that gives no author or no date is passed by, in that one peer's list.
@@ -1915,6 +1915,93 @@ With real nodes (`community_newcomer_level.rs`):
 `community_discussion_waits.rs` holds the other end: a record that waits out its 20 minutes isn't refused, and what came with it is credited then, for the day it came.
 
 The harness has a mark for it, "no newcomer's reply that a node let go for room is stored on that node again while the room there is as it was", and counts the traffic apart from it.
+
+### Amendment: each newcomer has a horizon (2026-12-31)
+
+**Status:** for review. It isn't what was approved. The maintainer approved another order for this finding, on the developer's recommendation: a newcomer's reply would rank by how much newer talk of its own author's is here beside it. Building that showed that it would have let a flood push people out, and that some of what went would still have come back ([below](#why-not-by-newer-talk)). This is the developer's proposal in its place. It leaves the order as it is.
+
+#### What was found
+
+The formal round on build def4240 stopped on it: 19 of 73,168 newcomers' replies that went for room came back with no room for them since. All were Quin's, on two nodes. Each of those nodes did what rules 1 and 2 of the [amendment of 2026-12-30](#amendment-a-newcomers-reply-that-gave-way-isnt-fetched-again-while-the-room-is-as-it-was-2026-12-30) say. What was wrong is what that record concluded from them.
+
+On Nia's node Quin held the most of any newcomer, 21,292 bytes of words. Each of Mallory's identities held 9,470, in ten reactions. Members wrote, and Quin gave for it:
+
+| What happened | Quin has | Each of Mallory's |
+| --- | ---: | ---: |
+| Eight of his replies go for members' talk, the oldest first | 21,292 to 9,947 | 9,470 |
+| The eighth is a long one, 2,428 bytes | 7,519 | 9,470 |
+| A list offers the first of the eight again, 1,337 bytes, where 1,063 are free. With it he'd hold 8,856, less than Mallory's do. It comes, in the place of one of hers | 8,856 | 9,470, and the one who gave 8,523 |
+| The list offers the next, and it comes in the place of the one before. And so on, six times | 9,103 | 9,470 |
+
+He gave more than was needed, since what gives is a whole reply. By what each of them holds, a shorter one then has its place again. Where replies all have one size that can't happen, and the amendment of 2026-12-30 was measured with a flood in which they do.
+
+#### The rule
+
+**Once a newcomer's reply went for room, none of its author's that's as old or older comes in another's place before there was room for a reply of its size.** How old one is goes by the date that was signed, then by ID. The room is what was free at some moment since that author's last one went, or what newcomers had left of their tenth.
+
+Members' talk has had a horizon from the start: what went moves it forward, and nothing at or before it is asked for again ([6.0c](#60c-what-a-node-keeps)). Newcomers each have one of their own now.
+
+- **So none that went is taken back before there was room for it.** That holds whatever sizes the replies have, whatever anybody says meanwhile, and whoever holds how much.
+- **The order is as it was.** Who gives, who gives among equals, and who comes in while others hold more: rules 1 and 2 stand. Nothing that was here before is let go for another reason or in another order.
+- **What's free is for whichever comes,** as before.
+- **Once there was room for it, the order says whether it comes.** One of Quin's took 1,337 bytes, and went. Later a member takes a reply back, and 2,000 are free. Two of Mallory's are offered first and take that room. Quin's may then come in the place of one of hers, if she holds more than he does with it.
+- **What Quin says next comes as before.** It's newer than what went.
+- **The same before a fetch and when it's stored.** Both ask one function. A list's entry gives no size, so it's asked about [as 1,100 bytes](#what-a-lists-reply-is-asked-about-as), as it is for the order.
+
+Two kinds of reply aren't held against it: what another reply needs above itself, which is taken whatever its date ([above](#what-a-reply-needs-above-it)), and what the owner asks for by opening a thread (6.4).
+
+**Room for its size, and not for any reply.** As first built, a horizon held until there was room for the largest reply there is. Checking that draft showed what it does where room comes in smaller pieces. Mallory's next reactions take each piece as it comes, and what went of Quin's stays out for good. In `room_that_comes_in_pieces_gives_people_their_part_again` Quin begins with 7,519 bytes, and each of Mallory's four identities with 8,450. A member takes twelve long replies back, less than 5,000 bytes are free at any time, and Mallory's list is read first each time. At the end Quin has 16,523 bytes and each of hers 16,055 or 16,900. As first built he still had 7,519, and each of hers 18,590.
+
+#### What a node keeps for it
+
+- **For each newcomer of whom a reply went,** the date and the ID of the newest that did, and which of all that went there was the last of theirs.
+- **The most room there was since.** It's noted as each record of discussion comes, in steps of 16 bytes. A note goes once there's as much room later on, so a few say it for everyone, and there are never more than some 590.
+- **In memory,** in the same database as what newcomers hold ([ADR 0052](0052-rounds-dont-read-history.md#what-each-newcomer-holds-kept-as-it-changes-2026-12-31)), and undone with a transaction that is. There is no table on disk for it and no migration.
+- **Nothing, once there was room for any reply:** 10 KiB, which is what the largest takes with its author's declaration.
+- **Of 4,096 newcomers in a community at most,** some half a megabyte. Identities are free, so without a bound a flood could fill a node's memory with them. Past it those with the oldest dates are forgotten, and the newest of these dates then holds for everyone. It's never later than ten minutes ago, so a flood can't hold back what people have just said.
+- **After a start** nobody's own date is known. When a newcomer's reply last went for room is: a thread's row has had it on disk since the [amendment of 2026-12-29](#amendment-what-a-node-says-of-a-thread-it-holds-part-of-2026-12-29). That date holds for everyone then, in the same way.
+
+#### Why not by newer talk
+
+The order that was approved ranked a newcomer's reply by the bytes of its own author's newer talk that are here beside it. The one with the most would go first, and one would come in only before one that has more. In a model with a fixed set of replies, offered again and again, nothing came back. Two things were missing from that model.
+
+1. **Replies are answered.** Only a reply with none under it may go. At the end of a chain that's most often its author's newest, with no newer talk beside it, so it would go last, however much its author holds.
+2. **People go on writing.** When Nora says something new, her older replies all have more newer talk beside them than before. What went of Quin's may rank before one of hers then, and comes back with no room since. That's rarer than by today's order, and the mark is none.
+
+So the order was built in a copy of the store, and held against today's and the horizon there, on the same histories:
+
+| | Today's order | By newer talk | Today's order with the horizon |
+| --- | ---: | ---: | ---: |
+| Mallory's twenty identities write a chain of 200 reactions a day for three days, three people react beside it, and there's room for 140. What one person has here then | 4,788 bytes | 845 | 4,788 bytes |
+| And one of Mallory's | 4,673 bytes | 5,235 | 4,673 bytes |
+| 64 histories made at random: replies that came back in another's place with no room for them since | 79 | 8 | 0 |
+| In how many of them | 37 | 6 | 0 |
+
+845 bytes is one reaction. `a_flood_in_chains_leaves_people_their_part` holds that from now on, and fails with the order by newer talk.
+
+#### What it costs
+
+- **An older reply that comes late may not come.** If one of Quin's comes to a node for the first time after a newer one of his went there, it isn't taken in another's place, where it was before by what he holds. It comes once there was room for it.
+- **How often that would have been.** In the three worlds that the formal rounds stopped on, 175,583 newcomers' replies took another's place. Read from the nodes' logs, their horizons would have held back 31 of those. Each had gone from that node before. For 19 there had been no room since: the ones the round stopped on. For the other 12 there had been, but not since another of their author's went. None was one that the node hadn't had, and none was held back for a start, of which there were 48.
+- **A node's work** grows a little and doesn't grow with what's held ([ADR 0052](0052-rounds-dont-read-history.md#what-each-newcomer-holds-kept-as-it-changes-2026-12-31)): 3,137 to 3,210 steps of SQLite's engine for a reply that others go for, where it was 2,860 to 2,914, beside 1,000 replies or 100,000, and the same time to a few hundredths of a millisecond. An entry that's asked about before a fetch takes 173 steps where it took 140.
+
+#### Limits it leaves
+
+- **A list gives no size,** and the horizon meets that as [the order does](#limits-it-leaves-3). Words that went take more than the 1,100 bytes they're asked about as. Where there was room for 1,100 since and not for them, they're fetched and refused, once from each list that offers them. And a reaction that went isn't fetched where 1,000 bytes are free, though it would fit.
+- **After a start, what was said before one last went** and hasn't come yet waits for room, whoever's it is. One that was dated ahead of the clock as it went may come back once then: what's on disk is when it went, and not its date.
+- **Past 4,096 newcomers, what was dated in the last ten minutes** may come back if its author was forgotten.
+- **A reply dated ahead of the node's clock** counts by its signed date once it went. Its author's next ones come in another's place once the clock is past that date, which is ten minutes at most.
+- **A reply that goes while it waits for its evidence** moves no horizon. It was never stored.
+- **The question may say no where the store would have said yes,** in one case that isn't this change's. When a reply at the end of a chain goes, the one it's under may go too. If that's another person's, who holds the most and had nothing that might go until then, the question doesn't count it. So a newcomer's first reply may be refused that would have had a place: 1 of 36,902 that were offered in 120 histories. It was so before, and it's left as it is.
+- What [the amendment of 2026-12-30](#limits-it-leaves-3) leaves is as it was.
+
+#### Tests
+
+In the store, `community_level.rs`: `what_went_isnt_taken_back_for_its_author_gave_more_than_was_needed` has the sizes of Nia's node and fails on the code before this, where the first of Quin's comes back; and the flood in chains. `community_horizon.rs`: histories made at random, in which people write words of every length, answer, delete, lists offer what was said in any order, some of it waits, the room grows and shrinks and the node starts again; that what went may come once there was room for exactly its size; room that comes in pieces; the most room since any of 1,000 goings, held against all of it written down; what holds after a start, and where the clock was ahead before it; that a reply dated ahead isn't newer when it comes again; that the room which a waiting record found when it came lifts nothing later; that what's undone is undone here; that what an answer needs and what the owner looks for aren't held back; and the bound, with 5,000 identities.
+
+With real nodes, `community_newcomer_level.rs`: `someones_words_that_went_dont_come_back_for_one_too_many_went`. Six of Quin's go on Jo's node, and three more peers list them. Before, eight copies came and five were stored. Now none comes.
+
+The harness's mark is unchanged, and so is how it's judged. It asks two things of a newcomer's reply that went and comes in another's place. Whether there was room for its size since it went: that's what the horizon now holds, and it counts only the room since its author's last one went. And whether whoever gave held more in all than its author does with it: that's still what decides who gives and who comes in.
 
 ## Stated limits
 

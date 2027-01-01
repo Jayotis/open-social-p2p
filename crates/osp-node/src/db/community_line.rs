@@ -661,7 +661,7 @@ impl Db {
         let c = community.to_string();
         let (line, copies, stored, grew) = {
             let conn = self.conn();
-            community_level::add_up_ahead(&conn, community, &room)?;
+            community_level::add_up_ahead(&conn, community, &room, now)?;
             // Dropped before it's committed, it undoes all of it, and what
             // waited waits as before.
             let tx = conn.unchecked_transaction()?;

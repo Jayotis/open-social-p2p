@@ -416,6 +416,145 @@ async fn a_newcomers_reply_that_went_is_fetched_once_however_many_peers_list_it(
     assert_eq!(holds(jo, flood), here);
 }
 
+/// Quin has words of many lengths in Gardeners, on Gail's voucher alone,
+/// and Jo's node has all of them: the most of any newcomer. Three of
+/// Mallory's identities have ten reactions each. The node is full, Kim
+/// writes, and what Quin said first goes for it, one after the other, until
+/// he has less than any of hers. The last was a long one, so that's a good
+/// deal less.
+///
+/// Three more peers list all of it. Nothing that went comes back: Jo's node
+/// passes it by, or finds no place for it. By who holds how much the first
+/// of them was short enough to have one, and came back in that of one of
+/// Mallory's; and the next in the place of that one, and so on, from each
+/// list again. By a look of the owner's it still does. What somebody says
+/// next comes, and all of it does with room.
+#[tokio::test(flavor = "multi_thread")]
+async fn someones_words_that_went_dont_come_back_for_one_too_many_went() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = Garden::planted(dir.path(), 925).await;
+    let (community, jo, thread) = (garden.community, &garden.jo, garden.thread());
+    let (quin, began) = (SecretKey::generate(), now());
+    let [voucher, _] = garden.vouchers_for(&quin.public(), began);
+    write(&garden.alice, &voucher);
+    garden.alice.walk_community_vouchers(&community).unwrap();
+    let basis = Some(IssuerBasis::Vouchers {
+        vouchers: vec![voucher.id()],
+    });
+    let top = reply(&garden.kim, community, garden.tomatoes, None, "Ripe yet?").await;
+
+    let mut flood = Flood::default();
+    let quin = flood.person(quin, community, began);
+    let words = |flood: &mut Flood, bytes: u64, at: i64| {
+        let mut short = Flood::default();
+        short.says(&quin, community, thread, None, basis.clone(), "a", at);
+        let more = (bytes - Flood::bytes(&short.all[0])) as usize;
+        let text = "a".repeat(1 + more);
+        flood.says(&quin, community, thread, None, basis.clone(), &text, at)
+    };
+    // No newcomer says more than ten things a day.
+    let first: Vec<ObjectId> = [1_337, 1_733, 1_584, 1_776, 1_483, 2_428]
+        .into_iter()
+        .zip(1..)
+        .map(|(bytes, n)| words(&mut flood, bytes, began + n))
+        .collect();
+    for (bytes, n) in [1_900, 1_873, 1_873, 1_873].into_iter().zip(10..) {
+        words(&mut flood, bytes, began + n);
+    }
+    let hers: Vec<Stranger> = (0..3).map(|_| flood.stranger(community, began)).collect();
+    for n in 0..10 {
+        for by in &hers {
+            flood.reacts(by, community, thread, Some(top), now() + n);
+        }
+    }
+    let (_router, mallory) = garden.mallory(flood.clone()).await;
+    hears(&garden.alice, community, &[&garden.kim]).await;
+    garden
+        .alice
+        .pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    garden.has_room_for(200).await;
+    for node in [&garden.kim, &garden.jimmy, jo] {
+        // What he says waits for the round that walks his voucher.
+        hears(node, community, &[&garden.alice]).await;
+        node.pull_communities().await.unwrap();
+        assert_eq!(holds(node, &flood), 40);
+    }
+    let theirs = |who: &Stranger| by_whom(jo, &flood)[&who.key.public()].0;
+    assert_eq!((theirs(&quin), theirs(&hers[0])), (17_860, 9_470));
+    // Nothing is free from here on.
+    let is_full = async || {
+        let held = jo.community_record_bytes(&community).unwrap().0;
+        jo.set_community_quota(held).await.unwrap();
+    };
+    is_full().await;
+
+    let mut rows = 0;
+    while theirs(&quin) > theirs(&hers[0]) {
+        rows += 1;
+        assert!(rows < 30, "{} bytes of Quin's", theirs(&quin));
+        let text = format!("Row {rows} is done");
+        reply(&garden.kim, community, garden.tomatoes, None, &text).await;
+        hears(&garden.alice, community, &[&garden.kim]).await;
+        hears(jo, community, &[&garden.alice]).await;
+    }
+    assert!(first.iter().all(|id| !jo.community_stored(id).unwrap()));
+    assert_eq!((theirs(&quin), theirs(&hers[2])), (7_519, 9_470));
+    let went: HashSet<ObjectId> = first.into_iter().collect();
+    // What the long one left over isn't for any of them.
+    is_full().await;
+    came(jo, &flood);
+
+    for node in [&garden.kim, &garden.jimmy] {
+        hears(jo, community, &[node]).await;
+    }
+    jo.pull_community_from(&community, mallory.id())
+        .await
+        .unwrap();
+    let again = came(jo, &flood);
+    let of_his: Vec<&Came> = again
+        .iter()
+        .filter(|(id, _)| went.contains(id))
+        .map(|(_, came)| came)
+        .collect();
+    let stored: usize = of_his.iter().map(|came| came.stored).sum();
+    eprintln!(
+        "of six that went, three lists brought {} and {stored} were stored",
+        of_his.iter().map(|came| came.times).sum::<usize>(),
+    );
+    assert_eq!(stored, 0, "{of_his:?}");
+    assert_eq!((theirs(&quin), theirs(&hers[1])), (7_519, 9_470));
+
+    // Jo opens the thread and looks for more. What the owner asks for has
+    // the place that it gets by who holds how much.
+    while look(jo, community, garden.tomatoes).await.reading.more {}
+    let looked = came(jo, &flood);
+    let brought = looked.iter().filter(|(id, _)| went.contains(id));
+    let stored: usize = brought.map(|(_, came)| came.stored).sum();
+    assert!(stored > 0, "{looked:?}");
+    let here = holds(jo, &flood);
+
+    // What someone says next takes another's place as before.
+    let mut next = Flood::default();
+    let ned = next.stranger(community, began);
+    let newest = next.reacts(&ned, community, thread, Some(top), now());
+    let next = flood.clone().and(&next);
+    let (_others, faye) = garden.mallory(next.clone()).await;
+    jo.pull_community_from(&community, faye.id()).await.unwrap();
+    assert!(jo.community_stored(&newest).unwrap());
+    assert!(holds(jo, &flood) < here, "in another's");
+
+    garden.more_room(100).await;
+    for node in [&garden.alice, &garden.kim, &garden.jimmy] {
+        garden.meets(media(node).await).await;
+    }
+    for _ in 0..6 {
+        jo.pull_communities().await.unwrap();
+    }
+    assert_eq!(holds(jo, &next), 41, "with room all of it comes");
+}
+
 /// One identity reacts ten times a day for four weeks, and its peer
 /// lists all of it, from the start again at every pull. After the first
 /// reading a pull costs Jo's node the lines of the list and no fetch. It

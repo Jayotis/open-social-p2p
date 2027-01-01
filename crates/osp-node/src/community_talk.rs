@@ -292,6 +292,7 @@ impl Pull<'_> {
             &entry.id,
             &full.room,
             &self.core.signer.identity(),
+            now_ms(),
         )?;
         Ok(refused.then_some("past_level"))
     }
@@ -477,10 +478,12 @@ impl Pull<'_> {
         // what came since may have settled that it has no place.
         if in_hand
             && stands == StandsOn::Other
-            && let Some(full) = self.core.newcomers_full_in(self.community)?
-            && self.past_level(entry, &full)?.is_some()
+            && let Some(mut full) = self.core.newcomers_full_in(self.community)?
         {
-            return Ok(());
+            full.room.looked_for = self.looks;
+            if self.past_level(entry, &full)?.is_some() {
+                return Ok(());
+            }
         }
         let Some(path) = self.read_path(record, stands, pages, pulled, left).await? else {
             // A member's waits for the next pull's pages. A newcomer's is
@@ -842,9 +845,12 @@ impl Pull<'_> {
         let Some(gate) = self.core.gate_talk(self.community, size, false) else {
             return Ok(LineCame::Undecided);
         };
-        let Some(admission) = gate.admission() else {
+        let Some(mut admission) = gate.admission() else {
             return Ok(LineCame::Undecided);
         };
+        if let Some(room) = &mut admission.discussion {
+            room.looked_for = self.looks;
+        }
         let taken = self.core.db.receive_line(
             self.community,
             lowest,
@@ -961,6 +967,7 @@ impl Pull<'_> {
                 Some(self.peer),
                 crate::db::community_budget::Needed::No,
                 false,
+                self.looks,
             )
         });
         self.log_sent(&held.sent, &held.sent.obj, &received);

@@ -27,7 +27,10 @@
 //! - a newcomer's reply past the tenth takes the place of the oldest tip
 //!   of whichever newcomer holds the most there, which is its own author
 //!   if that's who floods, and lets nothing else go. Of its own author's
-//!   it takes the place of an older reply and never of a newer one.
+//!   it takes the place of an older reply and never of a newer one. And
+//!   it takes nobody's place if it went for room itself, or a newer one of
+//!   its author's did, and there was no room for it since
+//!   (`community_horizon`).
 //!
 //! **What waits is a newcomer's.** A reply left waiting for its author's
 //! declaration, the reply above it or a voucher takes room as a
@@ -88,6 +91,7 @@ use super::{
     community_budget::{
         Freed, Given, GivesRoom, TOMBSTONE_BYTES, release_copies_in, remove_record,
     },
+    community_horizon::{self, Comes},
     community_level::{self, Arriving, Level, SMALLEST_REPLY, may_be_a_members},
     community_reading, community_replies, community_standing,
 };
@@ -571,6 +575,11 @@ pub(crate) struct DiscussionRoom {
     /// room was made when it was left to wait, and none is made again.
     #[serde(default)]
     pub woken: bool,
+    /// The node's owner opened the thread it's of, and it came by a page of
+    /// that (6.4): it may take another's place though it went for room
+    /// before (`community_horizon`).
+    #[serde(default)]
+    pub looked_for: bool,
 }
 
 /// The least room that counts as room for newcomers' talk again, in
@@ -881,6 +890,20 @@ fn let_go_for(
             gave += tips.give(tx, &c, need - gave)?;
         }
     } else {
+        // What went isn't taken back in another's place before there was
+        // room for it.
+        if !room.looked_for
+            && let Some(dated) = dated
+        {
+            let comes = Comes {
+                author,
+                dated,
+                bytes: size - beside,
+            };
+            if community_horizon::is_behind(tx, &c, &comes, now)? {
+                return Ok(None);
+            }
+        }
         let arriving = Arriving {
             author,
             size,
@@ -1156,6 +1179,7 @@ pub(super) fn let_go_for_room(
     half: u64,
     now: i64,
 ) -> Result<Gone> {
+    community_horizon::goes(tx, community, id, now)?;
     let mut gone = let_go(tx, community, id, now)?;
     if !gone.taken_back {
         let before = community_reading::entries(tx, community)?;
@@ -2302,6 +2326,7 @@ pub(in crate::db) mod tests {
             media_room: 10_000,
             all: 8 * one,
             woken: false,
+            looked_for: false,
         };
 
         // Two more, under half: a copy goes for each, the least lately

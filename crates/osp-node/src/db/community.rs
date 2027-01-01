@@ -587,7 +587,7 @@ impl Db {
             && let Some(community) = &record.community
             && let Some(room) = admission.and_then(|a| a.discussion.as_ref())
         {
-            community_level::add_up_ahead(&conn, community, room)?;
+            community_level::add_up_ahead(&conn, community, room, now)?;
         }
         let tx = conn.unchecked_transaction()?;
         match self.check_and_store_in(&tx, obj, payload, beside, from, arrived, now, admission)? {
@@ -2360,6 +2360,7 @@ impl Waiting<'_> {
                 bytes,
                 entry: 0,
                 declared: Some(declared),
+                now: self.arrived,
             };
             !db.level_refuses(tx, &asked, room, a.owner.as_deref())?
         } else {

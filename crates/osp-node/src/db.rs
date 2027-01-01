@@ -36,6 +36,7 @@ pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
+pub(crate) mod community_horizon;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_level;
@@ -2641,6 +2642,7 @@ impl Db {
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
         community_level::keep(&conn)?;
+        community_horizon::keep(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),

@@ -252,6 +252,7 @@ impl RecordRooms {
             media_room: r.media,
             all: r.room,
             woken: false,
+            looked_for: false,
         })
     }
 

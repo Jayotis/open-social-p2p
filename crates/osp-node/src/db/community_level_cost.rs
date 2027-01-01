@@ -366,7 +366,7 @@ impl Filled {
             let dated = at(1) + n as i64 % 1_000;
             assert!(
                 self.db
-                    .discussion_would_refuse(&self.t.w.c, by, dated, &reply, room, &owner)
+                    .discussion_would_refuse(&self.t.w.c, by, dated, &reply, room, &owner, at(NOW))
                     .unwrap()
             );
         }
@@ -674,7 +674,10 @@ fn displaced(holds: Holds, come: usize, has: Has) -> Displaced {
                 published_ms: at(2),
                 part: Part::Newcomers,
             };
-            assert!(note_let_go(&tx, &c.to_string(), &went, full.half, at(NOW)).unwrap());
+            // Before any of the replies that come was said: what was said
+            // before a node started, and before the last that went there,
+            // takes nobody's place (`community_horizon`).
+            assert!(note_let_go(&tx, &c.to_string(), &went, full.half, at(7)).unwrap());
         }
         tx.commit().unwrap();
     }
@@ -886,6 +889,7 @@ fn what_a_strangers_entry_costs() {
                 &reply,
                 &full,
                 &owner,
+                at(NOW),
             );
             assert!(!refuses.unwrap());
         };

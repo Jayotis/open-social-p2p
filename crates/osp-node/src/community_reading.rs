@@ -223,6 +223,7 @@ impl Core {
             community,
             peer,
             run,
+            looks: true,
         };
         let mut pulled = Pulled::default();
         let got = pull.thread_page(thread, after, &mut pulled).await;
