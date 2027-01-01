@@ -21,7 +21,7 @@
 mod holds;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -319,19 +319,20 @@ async fn a_small_world() {
     assert!(n("credit_served_established") > 0);
 
     // Each mark's verdict. Credited work is met only when every credited
-    // day is verified and every table compared: a day that rests only on
-    // what neither the register nor the harness's files name (a post's
-    // thumbnail) is unverified, and the mark then inconclusive.
+    // day is verified and every table compared. Nothing here is unverified:
+    // the harness has every record and every file that a day may rest on.
+    assert_eq!(n("credited_days_unverified"), 0);
     let honest = verdicts(&judged);
     let mut expected: BTreeMap<String, Verdict> =
         VERDICTS.iter().map(|(k, v)| (k.to_string(), *v)).collect();
-    if n("credited_days_unverified") + n("credit_table_absent") + n("credit_disagreements") > 0 {
+    if n("credit_table_absent") + n("credit_disagreements") > 0 {
         expected.insert("credited_work_verified".into(), Verdict::Inconclusive);
     }
     assert_eq!(honest, expected);
+    let files = dir.join("changed");
+    every_file_is_listed_and_previews_are_for_credited_work(&world, &files);
 
     // Each mark notices what it's for.
-    let files = dir.join("changed");
     // What the honest world itself gave each mark to judge.
     let mut seen = missed_or_met(&judged);
     let mut wrong = Vec::new();
@@ -1147,6 +1148,60 @@ fn file_posts(dir: &Path) -> Vec<(Value, Vec<Value>)> {
 }
 
 /// The run's files without its nodes' homes.
+/// Every file that any node fetched is in the harness's own list, the
+/// pictures and the previews their authors' nodes made of them. A day of
+/// work may rest on any of them.
+///
+/// And the previews are for that alone. Without them each mark but the one
+/// on credited work says the same, and so does every other figure: how many
+/// files were placed, and on how many nodes they were in time.
+fn every_file_is_listed_and_previews_are_for_credited_work(world: &Path, files: &Path) {
+    let mut listed = [BTreeSet::new(), BTreeSet::new()];
+    for did in lines(&world.join("harness.jsonl")) {
+        for (of, listed) in ["blobs", "previews"].into_iter().zip(&mut listed) {
+            let named = did["wrote"][of].as_array().into_iter().flatten();
+            listed.extend(named.map(|blob| blob.as_str().unwrap().to_string()));
+        }
+    }
+    let [pictures, previews] = listed;
+    assert!(!pictures.is_empty());
+    assert_eq!(pictures.len(), previews.len(), "each picture has one");
+    assert!(pictures.is_disjoint(&previews));
+    let mut fetched = BTreeSet::new();
+    for node in std::fs::read_dir(world.join("nodes")).unwrap() {
+        for line in lines(&node.unwrap().path().join("events.jsonl")) {
+            let blob = line["event"]["FileDone"]["blob"].as_str();
+            fetched.extend(blob.map(str::to_string));
+        }
+    }
+    let of = |listed: &BTreeSet<String>| fetched.intersection(listed).count();
+    assert!(of(&pictures) > 0 && of(&previews) > 0, "{fetched:?}");
+    assert_eq!(of(&pictures) + of(&previews), fetched.len());
+
+    let judged = [true, false].map(|with_previews| {
+        let _ = std::fs::remove_dir_all(files);
+        copy_files(world, files);
+        if !with_previews {
+            change_lines(files, "harness.jsonl", |did| {
+                let wrote = did.iter_mut().filter_map(|did| did.get_mut("wrote"));
+                wrote.fold(false, |any, wrote| {
+                    any | wrote.as_object_mut().unwrap().remove("previews").is_some()
+                })
+            });
+        }
+        let judged = marks::judge(files, Options::default()).unwrap();
+        // `register_work`: of what the harness knows, how much is work.
+        let of_others = |key: &String| !key.starts_with("credit") && key != "register_work";
+        let mut marks = verdicts(&judged);
+        marks.retain(|key, _| of_others(key));
+        let mut counts = judged.counts;
+        counts.retain(|key, _| of_others(key));
+        (marks, counts)
+    });
+    assert_eq!(judged[0], judged[1]);
+    assert_eq!(judged[0].0["delivery_file"], Verdict::Met);
+}
+
 fn copy_files(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
