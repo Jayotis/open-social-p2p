@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_and_nodes`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -146,11 +146,13 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// She opened a link into a community her node carries: what of it is on
   /// the node. A reply the node lacks is asked for first, with what it
-  /// answers, which takes half a minute at most.
+  /// answers, of its peers and then of the link's `nodes`, which takes a
+  /// minute at most.
   Future<LinkedIn> communityLinked({
     required String id,
     required String post,
     String? reply,
+    required List<String> nodes,
   });
 
   /// Looks at a community without subscribing, as the node `from` shows it
@@ -1104,10 +1106,20 @@ class CommunityCode {
   final String id;
   final List<String> nodes;
 
-  const CommunityCode({required this.id, required this.nodes});
+  /// What a link names in it, if it's one.
+  final String? post;
+  final String? reply;
+
+  const CommunityCode({
+    required this.id,
+    required this.nodes,
+    this.post,
+    this.reply,
+  });
 
   @override
-  int get hashCode => id.hashCode ^ nodes.hashCode;
+  int get hashCode =>
+      id.hashCode ^ nodes.hashCode ^ post.hashCode ^ reply.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1115,7 +1127,9 @@ class CommunityCode {
       other is CommunityCode &&
           runtimeType == other.runtimeType &&
           id == other.id &&
-          nodes == other.nodes;
+          nodes == other.nodes &&
+          post == other.post &&
+          reply == other.reply;
 }
 
 /// Something the owner should know about a subscription, as the node names
@@ -2410,6 +2424,13 @@ enum LineKind {
 enum LinkedIn {
   /// All the link names.
   here,
+
+  /// The thread, and the reply came and is still being checked.
+  checking,
+
+  /// The thread, and the reply was found and not kept: there's no room for
+  /// it, or it didn't pass her node's checks.
+  notKept,
 
   /// The thread, and not the reply: the nodes that answered don't give it.
   noReply,

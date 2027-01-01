@@ -206,6 +206,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
     required String post,
     String? reply,
+    required List<String> nodes,
   });
 
   Future<LookedAt> crateApiOspOspAppCommunityLook({
@@ -1558,6 +1559,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String id,
     required String post,
     String? reply,
+    required List<String> nodes,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1570,6 +1572,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(id, serializer);
           sse_encode_String(post, serializer);
           sse_encode_opt_String(reply, serializer);
+          sse_encode_list_String(nodes, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1582,7 +1585,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiOspOspAppCommunityLinkedConstMeta,
-        argValues: [that, id, post, reply],
+        argValues: [that, id, post, reply, nodes],
         apiImpl: this,
       ),
     );
@@ -1591,7 +1594,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiOspOspAppCommunityLinkedConstMeta =>
       const TaskConstMeta(
         debugName: "OspApp_community_linked",
-        argNames: ["that", "id", "post", "reply"],
+        argNames: ["that", "id", "post", "reply", "nodes"],
       );
 
   @override
@@ -5542,11 +5545,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CommunityCode dco_decode_community_code(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return CommunityCode(
       id: dco_decode_String(arr[0]),
       nodes: dco_decode_list_String(arr[1]),
+      post: dco_decode_opt_String(arr[2]),
+      reply: dco_decode_opt_String(arr[3]),
     );
   }
 
@@ -7750,7 +7755,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
     var var_nodes = sse_decode_list_String(deserializer);
-    return CommunityCode(id: var_id, nodes: var_nodes);
+    var var_post = sse_decode_opt_String(deserializer);
+    var var_reply = sse_decode_opt_String(deserializer);
+    return CommunityCode(
+      id: var_id,
+      nodes: var_nodes,
+      post: var_post,
+      reply: var_reply,
+    );
   }
 
   @protected
@@ -10600,6 +10612,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
     sse_encode_list_String(self.nodes, serializer);
+    sse_encode_opt_String(self.post, serializer);
+    sse_encode_opt_String(self.reply, serializer);
   }
 
   @protected
@@ -12688,16 +12702,19 @@ class OspAppImpl extends RustOpaque implements OspApp {
 
   /// She opened a link into a community her node carries: what of it is on
   /// the node. A reply the node lacks is asked for first, with what it
-  /// answers, which takes half a minute at most.
+  /// answers, of its peers and then of the link's `nodes`, which takes a
+  /// minute at most.
   Future<LinkedIn> communityLinked({
     required String id,
     required String post,
     String? reply,
+    required List<String> nodes,
   }) => RustLib.instance.api.crateApiOspOspAppCommunityLinked(
     that: this,
     id: id,
     post: post,
     reply: reply,
+    nodes: nodes,
   );
 
   /// Looks at a community without subscribing, as the node `from` shows it

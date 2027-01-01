@@ -66,14 +66,16 @@ void main() {
     expect(lines(t), ['a', '6', '-6a']);
   });
 
-  test('a deleted reply is there for what stands under it', () {
+  test('a reply that is not shown is there for what stands under it', () {
     final t = thread([
       lookedAt('a', gone: CommunityNotShown.deleted),
       lookedAt('b', gone: CommunityNotShown.deleted),
       lookedAt('b1', under: 'b'),
       lookedAt('c', gone: CommunityNotShown.blocked),
+      lookedAt('d', gone: CommunityNotShown.blocked),
+      lookedAt('d1', under: 'd'),
     ]);
-    expect(lines(t), ['b', '-b1', 'c']);
+    expect(lines(t), ['b', '-b1', 'd', '-d1']);
     // A link can still find it.
     expect(t.find('a')!.notShown, CommunityNotShown.deleted);
   });

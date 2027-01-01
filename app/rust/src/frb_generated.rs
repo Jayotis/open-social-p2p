@@ -1454,6 +1454,7 @@ fn wire__crate__api__osp__OspApp_community_linked_impl(
             let api_id = <String>::sse_decode(&mut deserializer);
             let api_post = <String>::sse_decode(&mut deserializer);
             let api_reply = <Option<String>>::sse_decode(&mut deserializer);
+            let api_nodes = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1480,6 +1481,7 @@ fn wire__crate__api__osp__OspApp_community_linked_impl(
                             api_id,
                             api_post,
                             api_reply,
+                            api_nodes,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -7251,9 +7253,13 @@ impl SseDecode for crate::api::osp::CommunityCode {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_nodes = <Vec<String>>::sse_decode(deserializer);
+        let mut var_post = <Option<String>>::sse_decode(deserializer);
+        let mut var_reply = <Option<String>>::sse_decode(deserializer);
         return crate::api::osp::CommunityCode {
             id: var_id,
             nodes: var_nodes,
+            post: var_post,
+            reply: var_reply,
         };
     }
 }
@@ -8006,9 +8012,11 @@ impl SseDecode for crate::api::osp::LinkedIn {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::osp::LinkedIn::Here,
-            1 => crate::api::osp::LinkedIn::NoReply,
-            2 => crate::api::osp::LinkedIn::NotAsked,
-            3 => crate::api::osp::LinkedIn::NoPost,
+            1 => crate::api::osp::LinkedIn::Checking,
+            2 => crate::api::osp::LinkedIn::NotKept,
+            3 => crate::api::osp::LinkedIn::NoReply,
+            4 => crate::api::osp::LinkedIn::NotAsked,
+            5 => crate::api::osp::LinkedIn::NoPost,
             _ => unreachable!("Invalid variant for LinkedIn: {}", inner),
         };
     }
@@ -10426,6 +10434,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityCode {
         [
             self.id.into_into_dart().into_dart(),
             self.nodes.into_into_dart().into_dart(),
+            self.post.into_into_dart().into_dart(),
+            self.reply.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11372,9 +11382,11 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::LinkedIn {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Here => 0.into_dart(),
-            Self::NoReply => 1.into_dart(),
-            Self::NotAsked => 2.into_dart(),
-            Self::NoPost => 3.into_dart(),
+            Self::Checking => 1.into_dart(),
+            Self::NotKept => 2.into_dart(),
+            Self::NoReply => 3.into_dart(),
+            Self::NotAsked => 4.into_dart(),
+            Self::NoPost => 5.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -12653,6 +12665,8 @@ impl SseEncode for crate::api::osp::CommunityCode {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <Vec<String>>::sse_encode(self.nodes, serializer);
+        <Option<String>>::sse_encode(self.post, serializer);
+        <Option<String>>::sse_encode(self.reply, serializer);
     }
 }
 
@@ -13235,9 +13249,11 @@ impl SseEncode for crate::api::osp::LinkedIn {
         <i32>::sse_encode(
             match self {
                 crate::api::osp::LinkedIn::Here => 0,
-                crate::api::osp::LinkedIn::NoReply => 1,
-                crate::api::osp::LinkedIn::NotAsked => 2,
-                crate::api::osp::LinkedIn::NoPost => 3,
+                crate::api::osp::LinkedIn::Checking => 1,
+                crate::api::osp::LinkedIn::NotKept => 2,
+                crate::api::osp::LinkedIn::NoReply => 3,
+                crate::api::osp::LinkedIn::NotAsked => 4,
+                crate::api::osp::LinkedIn::NoPost => 5,
                 _ => {
                     unimplemented!("");
                 }

@@ -18,23 +18,22 @@ import 'subscribe_sheet.dart';
 /// Pages of a list read by themselves for what a link names.
 const _forLink = 10;
 
+/// What the routes of these pages are called, to leave them all at once.
+const lookingRoute = RouteSettings(name: 'looking');
+
 /// A community looked at without subscribing, as one node shows it (Doc 46,
-/// R7). With [post], that thread opens once it's found.
+/// R7). If its code is a link to a thread, that opens once it's found.
 class CommunityLookScreen extends StatefulWidget {
   const CommunityLookScreen({
     super.key,
     required this.node,
     required this.code,
-    this.post,
-    this.reply,
   });
 
   final HomeNode node;
 
-  /// The community, and the nodes that may show it.
+  /// The community, the nodes that may show it, and what a link names.
   final CommunityCode code;
-  final String? post;
-  final String? reply;
 
   @override
   State<CommunityLookScreen> createState() => _CommunityLookScreenState();
@@ -62,7 +61,7 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
 
   Future<void> _begin() async {
     await _read();
-    if (_seen != null && widget.post != null) await _openLinked();
+    if (_seen != null && widget.code.post != null) await _openLinked();
   }
 
   /// Reads it, or reads on.
@@ -75,7 +74,13 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
     try {
       final from = _from;
       final seen = from == null ? await _first() : await _look(from);
-      if (mounted) setState(() => _seen = seen);
+      if (mounted) {
+        setState(() {
+          _seen = seen;
+          // It may come with a page she asks for.
+          if (_linkedIn(seen) != null) _note = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
     } finally {
@@ -110,12 +115,15 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
     throw failed;
   }
 
+  LookedAtPost? _linkedIn(LookedAt seen) =>
+      seen.posts.where((p) => p.id == widget.code.post).firstOrNull;
+
   /// Opens the thread a link names, reading on until it's there.
   Future<void> _openLinked() async {
     for (var i = 0; mounted && i < _forLink; i++) {
       final seen = _seen!;
-      final post = seen.posts.where((p) => p.id == widget.post).firstOrNull;
-      if (post != null) return _open(post, reply: widget.reply);
+      final post = _linkedIn(seen);
+      if (post != null) return _open(post, reply: widget.code.reply);
       if (!seen.more || seen.full || _error != null) break;
       await _read();
     }
@@ -125,6 +133,7 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
   Future<void> _open(LookedAtPost post, {String? reply}) async {
     final subscribe = await Navigator.of(context).push(
       MaterialPageRoute<bool>(
+        settings: lookingRoute,
         builder: (_) => LookedThreadScreen(
           node: widget.node,
           community: _id,
@@ -159,7 +168,9 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
       ),
     );
     final sub = communities.find(_id);
-    if (sub == null || !mounted) return;
+    // Still being checked, it may come to nothing, and this page is what
+    // there is.
+    if (sub == null || sub.isNew || !mounted) return;
     await navigator.pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) =>
@@ -178,22 +189,26 @@ class _CommunityLookScreenState extends State<CommunityLookScreen> {
           : _SubscribeBar(words: null, onSubscribe: _subscribe),
       body: seen == null
           ? _notYet()
-          : ListView.builder(
-              padding: const EdgeInsets.all(Space.m),
-              itemCount: seen.posts.length + 2,
-              itemBuilder: (context, i) {
-                if (i == 0) return _top(seen);
-                if (i <= seen.posts.length) {
-                  final post = seen.posts[i - 1];
-                  return _PostTile(
-                    key: ValueKey(post.id),
-                    node: widget.node,
-                    post: post,
-                    onOpen: () => _open(post),
-                  );
-                }
-                return _end(seen);
-              },
+          : RefreshIndicator(
+              onRefresh: _read,
+              child: ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(Space.m),
+                itemCount: seen.posts.length + 2,
+                itemBuilder: (context, i) {
+                  if (i == 0) return _top(seen);
+                  if (i <= seen.posts.length) {
+                    final post = seen.posts[i - 1];
+                    return _PostTile(
+                      key: ValueKey(post.id),
+                      node: widget.node,
+                      post: post,
+                      onOpen: () => _open(post),
+                    );
+                  }
+                  return _end(seen);
+                },
+              ),
             ),
     );
   }
@@ -287,6 +302,9 @@ class _LookedThreadScreenState extends State<LookedThreadScreen> {
   /// The reply the page is about, if it's here. Null for the whole thread.
   String? _about;
 
+  /// On a page about one: all that it stands under is shown too.
+  bool _allAbove = false;
+
   /// The page was about the reply a link names, if she went on from there.
   bool _shown = false;
 
@@ -307,7 +325,7 @@ class _LookedThreadScreenState extends State<LookedThreadScreen> {
       await _read();
     }
     if (mounted && _about == null && _seen != null) {
-      setState(() => _note = noLinkedReplyWords(asked: true));
+      setState(() => _note = noLinkedReplyWords(LinkedIn.noReply));
     }
   }
 
@@ -318,12 +336,22 @@ class _LookedThreadScreenState extends State<LookedThreadScreen> {
       _error = null;
     });
     final app = widget.node.app;
+    Future<LookedInThread> ask() => app.communityLookIn(
+      id: widget.community,
+      post: widget.post.id,
+      from: widget.from,
+    );
     try {
-      final seen = await app.communityLookIn(
-        id: widget.community,
-        post: widget.post.id,
-        from: widget.from,
-      );
+      LookedInThread seen;
+      try {
+        seen = await ask();
+      } catch (_) {
+        // What was read of a community is kept for a day, and begins again
+        // when it's read from another node: then it's read from this one
+        // first, as she did.
+        await app.communityLook(id: widget.community, from: widget.from);
+        seen = await ask();
+      }
       if (!mounted) return;
       setState(() {
         _seen = seen;
@@ -348,53 +376,55 @@ class _LookedThreadScreenState extends State<LookedThreadScreen> {
   @override
   Widget build(BuildContext context) {
     final about = _about;
-    final rows = [
-      if (about != null) ...[
-        for (final r in _thread.above(about)) LookedRow(r, 0),
-        LookedRow(_thread.find(about)!, 0),
-        for (final r in _thread.rows(about)) LookedRow(r.reply, r.depth + 1),
-      ] else
-        ..._thread.rows(),
-    ];
+    final linked = about == null ? null : _thread.find(about);
+    final rows = _thread.rows(linked?.id);
+    final seen = _seen;
     return Scaffold(
       appBar: SkyBar(AppBar(title: Text(widget.name))),
       bottomNavigationBar: _SubscribeBar(
         words: 'Subscribe to reply.',
         onSubscribe: () => Navigator.pop(context, true),
       ),
-      body: ListView.builder(
-        padding: const EdgeInsets.all(Space.m),
-        itemCount: rows.length + 2,
-        itemBuilder: (context, i) {
-          if (i == 0) return _top(context, rows.isEmpty);
-          if (i <= rows.length) {
-            final r = rows[i - 1];
-            return _ReplyTile(
-              key: ValueKey(r.reply.id),
+      body: RefreshIndicator(
+        onRefresh: seen == null ? _begin : _read,
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(Space.m),
+          itemCount: rows.length + 2,
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return linked == null
+                  ? _whole(context, rows.isEmpty)
+                  : _aboutOne(context, linked);
+            }
+            if (i <= rows.length) return _tile(rows[i - 1]);
+            return _ReadOn(
               node: widget.node,
-              reply: r.reply,
-              depth: r.depth,
-              reactions: _thread.reactions(r.reply.id),
-              linked: r.reply.id == about,
+              here: widget.community,
+              more: seen?.more ?? false,
+              full: seen?.full ?? false,
+              label: 'More replies',
+              loading: _loading,
+              error: _error,
+              onMore: seen == null ? _begin : _read,
             );
-          }
-          final seen = _seen;
-          return _ReadOn(
-            node: widget.node,
-            here: widget.community,
-            more: seen?.more ?? false,
-            full: seen?.full ?? false,
-            label: 'More replies',
-            loading: _loading,
-            error: _error,
-            onMore: seen == null ? _begin : _read,
-          );
-        },
+          },
+        ),
       ),
     );
   }
 
-  Widget _top(BuildContext context, bool empty) => Column(
+  Widget _tile(LookedRow r, {bool linked = false}) => _ReplyTile(
+    key: ValueKey(r.reply.id),
+    node: widget.node,
+    reply: r.reply,
+    depth: r.depth,
+    reactions: _thread.reactions(r.reply.id),
+    linked: linked,
+  );
+
+  /// Over the whole thread: the post.
+  Widget _whole(BuildContext context, bool empty) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       LookingNote(name: widget.name),
@@ -406,18 +436,49 @@ class _LookedThreadScreenState extends State<LookedThreadScreen> {
           padding: const EdgeInsets.only(bottom: Space.m),
           child: Text(_note!),
         ),
-      if (_about != null)
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
-            onPressed: () => setState(() => _about = null),
-            child: const Text('See the whole thread'),
-          ),
-        ),
       if (empty && _seen != null && !_seen!.more)
         const Text('No replies on that node.'),
     ],
   );
+
+  /// Over what's under the reply a link names: that one, with the post and
+  /// what it stands under in a line each, as it opens for a subscriber.
+  Widget _aboutOne(BuildContext context, LookedAtReply reply) {
+    final above = _thread.above(reply.id);
+    final post = widget.post;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LookingNote(name: widget.name),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.forum_outlined),
+          title: Text(
+            replyNotShownWords(post.notShown) ??
+                (post.text.isEmpty ? shortId(post.authorIdentity) : post.text),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: const Text('See the whole thread'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => setState(() => _about = null),
+        ),
+        const Divider(height: Space.m),
+        if (above.isNotEmpty && !_allAbove)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: () => setState(() => _allAbove = true),
+              child: Text(aboveWords(above.length, more: false)),
+            ),
+          ),
+        if (_allAbove)
+          for (final r in above) _tile(LookedRow(r, 0)),
+        _tile(LookedRow(reply, 0), linked: true),
+        const Divider(height: Space.m),
+      ],
+    );
+  }
 }
 
 /// What looking is, over everything that was looked at, and what her node
@@ -617,7 +678,7 @@ class _ReplyTile extends StatelessWidget {
       padding: EdgeInsetsDirectional.only(start: in_ * _step, bottom: Space.m),
       child: Semantics(
         container: true,
-        label: 'Level ${depth + 1}',
+        label: linked ? 'The reply from the link' : 'Level ${depth + 1}',
         child: DecoratedBox(
           decoration: BoxDecoration(
             border: BorderDirectional(
@@ -813,7 +874,7 @@ class _NoRoomToLookState extends State<NoRoomToLook> {
     if (!mounted) return;
     if (look.id == widget.here) {
       // Nothing of what's on the screen is on her node any more.
-      navigator.popUntil((r) => r.isFirst);
+      navigator.popUntil((r) => r.settings.name != lookingRoute.name);
       return;
     }
     setState(() {

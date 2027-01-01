@@ -456,6 +456,10 @@ Future<(List<String>?, String?)> readContacts(
   } catch (_) {
     return (null, "That isn't a node's code.");
   }
+  // A link says which community it leads into.
+  if (read.id != id) {
+    return (null, 'That leads into another community.');
+  }
   if (read.nodes.isEmpty) {
     return (null, 'That code names no node.');
   }

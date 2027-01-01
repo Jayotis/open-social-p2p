@@ -379,12 +379,26 @@ const notKeptWords =
 String linkShowsWords(String community) =>
     'The link shows that your node carries $community.';
 
-/// On a thread opened from a link to a reply that isn't there. [asked]: nodes
-/// answered, and none gave it.
-String noLinkedReplyWords({required bool asked}) => asked
-    ? "That reply isn't here."
-    : "That reply isn't here, and your node couldn't ask another for it just "
-          'now.';
+/// On a thread opened from a link to a reply that doesn't show there. Null
+/// if it does, or there's no thread to open.
+String? noLinkedReplyWords(LinkedIn found) => switch (found) {
+  LinkedIn.here || LinkedIn.noPost => null,
+  LinkedIn.noReply => "That reply isn't here.",
+  LinkedIn.notAsked =>
+    "That reply isn't here, and your node couldn't ask another for it just "
+        'now.',
+  LinkedIn.checking =>
+    'Your node has that reply and is still checking it. It shows here in a '
+        'few minutes.',
+  LinkedIn.notKept =>
+    "That reply was found, and your node didn't keep it: there's no room for "
+        "it, or it didn't pass your node's checks.",
+};
+
+/// A community that's paused here: a link through her node leads nowhere.
+String noLinkWhilePausedWords(String community) =>
+    '$community is paused, and your node gives nothing of it to anybody now. '
+    'Resume it to share a link.';
 
 /// A link to a post that her node doesn't have in that community.
 String noLinkedPostWords(String community) =>

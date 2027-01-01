@@ -1398,6 +1398,7 @@ async fn main() -> Result<()> {
                 community,
                 post,
                 reply: Some(reply),
+                from: Vec::new(),
             },
             None => ClientRequest::CommunityThreadOpen { community, post },
         },
@@ -3229,6 +3230,11 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             match reply {
                 _ if !post => "Your node holds no placement of that post in the community.",
                 Some(LinkedReply::Here) => "That reply is on your node.",
+                Some(LinkedReply::Checking) =>
+                    "That reply came, and your node is still checking it.",
+                Some(LinkedReply::NotKept) =>
+                    "That reply was found and not kept: your node has no room for it, or it \
+                     didn't pass its checks.",
                 Some(LinkedReply::Nowhere) => "That reply isn't here: no node asked gave it.",
                 Some(LinkedReply::NotAsked | LinkedReply::Unknown) =>
                     "That reply isn't here, and no node could be asked for it just now.",

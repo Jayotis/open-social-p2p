@@ -442,14 +442,17 @@ pub enum ClientRequest {
     },
     /// The owner opened a link to the thread `post` starts in the community,
     /// or to `reply` in it (Doc 46, R6). If this node lacks the reply, it
-    /// asks a few peers for it and for what it answers, through viewing
-    /// endpoints, and takes them where there's room. Answered with
-    /// `CommunityLinked`: what of the two is here.
+    /// asks a few peers for it and for what it answers, and then the nodes
+    /// the link names, `from`, all through viewing endpoints, and takes them
+    /// where there's room. Answered with `CommunityLinked`: what of the two
+    /// is here.
     CommunityLinked {
         community: crate::community::CommunityId,
         post: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<ObjectId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<EndpointId>,
     },
     /// The communities looked at without subscribing that the node still
     /// holds something of. Answered with `CommunityVisits`.
@@ -3182,6 +3185,11 @@ pub struct VisitedThread {
 pub enum LinkedReply {
     /// It's on the node.
     Here,
+    /// It came, and is still being checked: it shows once it is.
+    Checking,
+    /// It was found and not kept: the node has no room for it, or it didn't
+    /// pass the node's checks.
+    NotKept,
     /// It isn't, and the nodes that answered don't give it in this thread.
     Nowhere,
     /// It isn't, and no node could be asked for it just now.

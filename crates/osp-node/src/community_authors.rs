@@ -28,6 +28,17 @@
 //! from in its turn, back to the author's own, so as a rule it has the
 //! profile. One picked at random seldom does while a profile is new, and
 //! after an ask in vain the next is an hour away.
+//!
+//! **What Kim opened isn't told by it** (ADR 0049, 6.4). A look at an older
+//! thread, or for a reply a link names, goes from an endpoint that nobody
+//! can tie to her node, and this question comes from the one her public ID
+//! signed. Put to the node that just gave somebody unknown an old reply of
+//! Jimmy's, "who is Jimmy?" would tell it who that was. So a look leaves no
+//! lead, and for a day none of the peers it asked is asked about the authors
+//! of what it brought. And nobody is asked about somebody whose only words
+//! here are older than the node keeps by itself: it has them because she
+//! opened that thread, and any of its peers can tell so. They're shown by
+//! their ID, unless she knows them otherwise.
 
 use std::collections::HashMap;
 
@@ -59,32 +70,95 @@ const MAX_PASSED_BYTES: usize = 16 * 1024;
 /// it somebody is asked about at random, as without one.
 const MAX_LEADS: usize = 4_096;
 
-/// Which peer handed over what somebody wrote that lets their profile go,
-/// for those whose profile this node lacks. Kept until they're asked about,
-/// and in memory: after a restart a peer is picked at random.
+/// How long the peers that a look asked aren't asked about the authors of
+/// what it brought (the module's notes).
+const LOOKED_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whom to ask about somebody, and whom not. In memory: after a restart a
+/// peer is picked at random.
 #[derive(Default)]
-pub(crate) struct ProfileLeads(std::sync::Mutex<HashMap<(CommunityId, PublicKey), EndpointId>>);
+pub(crate) struct ProfileLeads(std::sync::Mutex<Leads>);
+
+#[derive(Default)]
+struct Leads {
+    /// Which peer handed over what somebody wrote that lets their profile
+    /// go, for those whose profile this node lacks. Kept until they're asked
+    /// about.
+    by: HashMap<(CommunityId, PublicKey), EndpointId>,
+    /// The peers a look asked that brought something of somebody's, and when
+    /// that was.
+    looked: HashMap<(CommunityId, PublicKey), (Vec<EndpointId>, i64)>,
+}
+
+/// What [`ProfileLeads`] has of a few people: whom to ask about each, and
+/// whom not.
+#[derive(Default)]
+struct WhoKnows {
+    leads: HashMap<PublicKey, EndpointId>,
+    not: HashMap<PublicKey, Vec<EndpointId>>,
+}
+
+impl WhoKnows {
+    fn may(&self, who: &PublicKey, peer: &EndpointId) -> bool {
+        self.not.get(who).is_none_or(|not| !not.contains(peer))
+    }
+}
 
 impl ProfileLeads {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(CommunityId, PublicKey), EndpointId>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Leads> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Of `who`, those somebody handed over in `community`, and who did.
-    fn of(&self, community: &CommunityId, who: &[PublicKey]) -> HashMap<PublicKey, EndpointId> {
-        let leads = self.lock();
-        who.iter()
-            .filter_map(|a| Some((*a, *leads.get(&(*community, *a))?)))
-            .collect()
+    fn of(&self, community: &CommunityId, who: &[PublicKey], now: i64) -> WhoKnows {
+        let mut held = self.lock();
+        held.looked.retain(|_, (_, at)| *at + LOOKED_FOR_MS > now);
+        let mut found = WhoKnows::default();
+        for a in who {
+            let key = (*community, *a);
+            if let Some(lead) = held.by.get(&key) {
+                found.leads.insert(*a, *lead);
+            }
+            if let Some((not, _)) = held.looked.get(&key) {
+                found.not.insert(*a, not.clone());
+            }
+        }
+        found
     }
 
     fn forget(&self, community: &CommunityId, who: &[PublicKey]) {
-        let mut leads = self.lock();
+        let mut held = self.lock();
         for a in who {
-            leads.remove(&(*community, *a));
+            held.by.remove(&(*community, *a));
         }
+    }
+
+    /// A look asked `peers` and brought something of `who`'s.
+    pub(crate) fn looked(
+        &self,
+        community: &CommunityId,
+        who: PublicKey,
+        peers: &[EndpointId],
+        now: i64,
+    ) {
+        let mut held = self.lock();
+        let key = (*community, who);
+        if held.looked.len() >= MAX_LEADS && !held.looked.contains_key(&key) {
+            // The one that has been longest ago makes way.
+            let oldest = held.looked.iter().min_by_key(|(_, (_, at))| *at);
+            if let Some(oldest) = oldest.map(|(key, _)| *key) {
+                held.looked.remove(&oldest);
+            }
+        }
+        let (not, at) = held.looked.entry(key).or_default();
+        *at = now;
+        not.extend(
+            peers
+                .iter()
+                .filter(|p| !not.contains(p))
+                .collect::<Vec<_>>(),
+        );
     }
 }
 
@@ -104,17 +178,16 @@ fn lets_a_profile_go(record: &CommunityRecord) -> bool {
 /// the one that handed over the first of them, or the first of `ready` if
 /// that isn't known or can't be reached. Not the one that handed over most:
 /// identities are free, and a node that brings new ones every round would
-/// be asked every time, and nobody ever about an author.
-fn whom_to_ask(
-    ready: &[EndpointId],
-    who: &[PublicKey],
-    leads: &HashMap<PublicKey, EndpointId>,
-) -> Option<EndpointId> {
-    who.first()
-        .and_then(|first| leads.get(first))
-        .filter(|lead| ready.contains(lead))
-        .or(ready.first())
-        .copied()
+/// be asked every time, and nobody ever about an author. Somebody that no
+/// peer there may be asked about is passed over.
+fn whom_to_ask(ready: &[EndpointId], who: &[PublicKey], known: &WhoKnows) -> Option<EndpointId> {
+    who.iter().find_map(|a| {
+        let lead = known.leads.get(a).filter(|lead| ready.contains(lead));
+        lead.into_iter()
+            .chain(ready)
+            .find(|p| known.may(a, p))
+            .copied()
+    })
 }
 
 impl Core {
@@ -135,11 +208,13 @@ impl Core {
         }
         let key = (*community, record.actor);
         {
-            let mut leads = self.profile_leads.lock();
-            if leads.len() >= MAX_LEADS && !leads.contains_key(&key) {
+            let mut held = self.profile_leads.lock();
+            // It came by itself now, as to everybody.
+            held.looked.remove(&key);
+            if held.by.len() >= MAX_LEADS && !held.by.contains_key(&key) {
                 return Ok(());
             }
-            leads.insert(key, from);
+            held.by.insert(key, from);
         }
         // An ask in vain was of somebody else, or before this came.
         self.db.author_due_again(&record.actor)
@@ -243,16 +318,18 @@ impl Core {
         let mut ready = self.db.reachable_ready(community, now)?;
         ready.retain(|p| !self.busy.waiting(p, now));
         let ready = crate::community::shuffled(ready);
-        let leads = self.profile_leads.of(community, &authors);
-        let Some(peer) = whom_to_ask(&ready, &authors, &leads) else {
+        let known = self.profile_leads.of(community, &authors, now);
+        let Some(peer) = whom_to_ask(&ready, &authors, &known) else {
             return Ok(());
         };
         // Those another ready peer handed over are asked about there, in a
         // later round.
         authors.retain(|a| {
-            leads
-                .get(a)
-                .is_none_or(|lead| *lead == peer || !ready.contains(lead))
+            known.may(a, &peer)
+                && known
+                    .leads
+                    .get(a)
+                    .is_none_or(|lead| *lead == peer || !ready.contains(lead))
         });
         self.db.note_authors_asked(&authors, now)?;
         self.profile_leads.forget(community, &authors);
@@ -509,7 +586,10 @@ mod tests {
     fn whoever_handed_over_what_the_first_wrote_is_asked() {
         let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
         let [a, b, c, away] = [1, 2, 3, 4].map(key);
-        let gave = |of: &[(u8, PublicKey)]| of.iter().map(|(n, p)| (key(*n), *p)).collect();
+        let gave = |of: &[(u8, PublicKey)]| WhoKnows {
+            leads: of.iter().map(|(n, p)| (key(*n), *p)).collect(),
+            not: HashMap::new(),
+        };
         let who = [10, 11, 12].map(key);
         let ready = [a, b, c];
         let asked = |of: &[(u8, PublicKey)]| whom_to_ask(&ready, &who, &gave(of));
@@ -517,7 +597,43 @@ mod tests {
         assert_eq!(asked(&[(10, b), (11, c), (12, c)]), Some(b));
         assert_eq!(asked(&[(11, c), (12, c)]), Some(a));
         assert_eq!(asked(&[(10, away), (11, c)]), Some(a));
-        assert_eq!(whom_to_ask(&ready, &[], &gave(&[(10, b)])), Some(a));
+        assert_eq!(whom_to_ask(&ready, &[], &gave(&[(10, b)])), None);
         assert_eq!(whom_to_ask(&[], &who, &gave(&[(10, a)])), None);
+    }
+
+    /// Peers that a look asked aren't asked about somebody it brought words
+    /// of, for a day, or until they come by themselves. Others may be, and
+    /// with none of those the next of the people is asked about.
+    #[test]
+    fn whoever_a_look_asked_is_not_asked_who_wrote_what_it_brought() {
+        let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let [a, b, c] = [1, 2, 3].map(key);
+        let (jimmy, kim) = (key(10), key(11));
+        let who = [jimmy, kim];
+        let (gardeners, birds) = ([7; 32], [8; 32]).into();
+        let (gardeners, birds) = (
+            CommunityId::from_bytes(gardeners),
+            CommunityId::from_bytes(birds),
+        );
+        let leads = ProfileLeads::default();
+        let now = 1_000_000;
+        let asked = |ready: &[EndpointId], c: &CommunityId, at: i64| {
+            whom_to_ask(ready, &who, &leads.of(c, &who, at))
+        };
+        leads.looked(&gardeners, jimmy, &[a, b], now);
+        assert_eq!(asked(&[a, b, c], &gardeners, now), Some(c));
+        // With only those two there, it's about Kim that one is asked.
+        assert_eq!(asked(&[a, b], &gardeners, now), Some(a));
+        let known = leads.of(&gardeners, &who, now);
+        assert!(!known.may(&jimmy, &a) && known.may(&kim, &a));
+        assert_eq!(asked(&[a, b], &birds, now), Some(a));
+        assert!(leads.of(&birds, &who, now).may(&jimmy, &a));
+        // Another look asks another: all three are left out.
+        leads.looked(&gardeners, jimmy, &[c, a], now + 1);
+        assert_eq!(asked(&[a, b, c], &gardeners, now + 1), Some(a));
+        assert!(!leads.of(&gardeners, &who, now + 1).may(&jimmy, &b));
+        let over = now + 1 + LOOKED_FOR_MS;
+        assert!(!leads.of(&gardeners, &who, over - 1).may(&jimmy, &c));
+        assert!(leads.of(&gardeners, &who, over).may(&jimmy, &c));
     }
 }

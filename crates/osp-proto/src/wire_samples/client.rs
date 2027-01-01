@@ -533,6 +533,7 @@ fn requests() -> Vec<Sample> {
                 community: c,
                 post: id(49),
                 reply: Some(id(53)),
+                from: vec![key(12).public()],
             },
         ),
         sent(

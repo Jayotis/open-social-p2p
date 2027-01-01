@@ -631,18 +631,37 @@ impl Core {
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
             if let Some(from) = from {
-                self.author_heard(obj, from)?;
+                self.author_heard(obj, from, looked_for)?;
             }
+        } else if let (true, Some(from)) = (looked_for, from)
+            && let Ok(Payload::Community(record)) = obj.stored_payload()
+        {
+            // It may be stored later, by itself: `from` isn't asked about
+            // its author then either.
+            let community = record.community_of(obj.id());
+            (self.profile_leads).looked(&community, record.actor, &[from], now_ms());
         }
         Ok(received)
     }
 
     /// The record `obj` of an author's came from the peer `from` and is
     /// stored: she's back (part F), and `from` is whom to ask about her if
-    /// this node lacks her profile.
-    pub(crate) fn author_heard(&self, obj: &SignedObject, from: EndpointId) -> Result<()> {
+    /// this node lacks her profile. If it came because this node's owner
+    /// looked for it, `from` is whom not to ask (`community_authors`).
+    pub(crate) fn author_heard(
+        &self,
+        obj: &SignedObject,
+        from: EndpointId,
+        looks: bool,
+    ) -> Result<()> {
         if let Ok(Payload::Community(record)) = obj.stored_payload() {
-            self.note_profile_lead(&record.community_of(obj.id()), &record, from)?;
+            let community = record.community_of(obj.id());
+            match looks {
+                true => self
+                    .profile_leads
+                    .looked(&community, record.actor, &[from], now_ms()),
+                false => self.note_profile_lead(&community, &record, from)?,
+            }
             if let Some(back) = osp_proto::parse_rfc3339_ms(&record.published) {
                 self.author_back(&record.actor, back)?;
             }
@@ -3858,7 +3877,7 @@ impl Pull<'_> {
 
     /// The one reply `reply`, for an owner who opened a link to it (Doc 46,
     /// R6): itself and the path above it, checked and taken as what an
-    /// opened thread's page brings is. Whether it's here now.
+    /// opened thread's page brings is. Whether the peer sent it.
     pub(crate) async fn one_reply(&self, reply: ObjectId, pulled: &mut Pulled) -> Result<bool> {
         let record = HeldRecord::bare(0, reply, "reply");
         let mut left = Unsettled::default();
@@ -3872,6 +3891,19 @@ impl Pull<'_> {
                 &mut left,
             )
             .await;
+        // By now it's known whose it is and when it was written, as a list's
+        // entry would say.
+        let record = match left.hand.of(&reply) {
+            Some(obj) => HeldRecord {
+                author: Some(obj.signer()),
+                published_ms: match obj.stored_payload() {
+                    Ok(Payload::Community(r)) => osp_proto::parse_rfc3339_ms(&r.published),
+                    _ => None,
+                },
+                ..record
+            },
+            None => record,
+        };
         let completed = match fetched {
             Ok(()) => {
                 let asked = std::slice::from_ref(&record);
@@ -3884,7 +3916,7 @@ impl Pull<'_> {
             self.stopped(left);
             return Err(e);
         }
-        self.core.db.community_stored(&reply)
+        Ok(pulled.fetched > 0)
     }
 
     /// Fetches the signed deletes this peer listed of records this node

@@ -1745,10 +1745,12 @@ impl OspApp {
     /// once. Or a link to it, or to something in it (Doc 46, R6). Nothing is
     /// sent. It fails with what's wrong with the code.
     pub async fn community_code(&self, code: String) -> Result<CommunityCode> {
-        let (community, nodes) = community_and_nodes(&code)?;
+        let link = community_in(&code)?;
         Ok(CommunityCode {
-            id: community.to_string(),
-            nodes: nodes.iter().map(EndpointId::to_string).collect(),
+            id: link.community.to_string(),
+            nodes: link.from.iter().map(EndpointId::to_string).collect(),
+            post: link.post.map(|id| id.to_string()),
+            reply: link.reply.map(|id| id.to_string()),
         })
     }
 
@@ -1757,13 +1759,13 @@ impl OspApp {
     /// The answer is the subscription as it is once each has been asked, or
     /// after 20 seconds at most: the check goes on by itself for 10 minutes.
     pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
-        let (community, nodes) = community_and_nodes(&code)?;
+        let link = community_in(&code)?;
         // The first as a node of before reads it, the rest after it.
-        let mut nodes = nodes.into_iter();
+        let mut nodes = link.from.into_iter();
         let ClientResponse::Subscription(sub) = self
             .client
             .request(&ClientRequest::CommunitySubscribe {
-                community,
+                community: link.community,
                 contact: nodes.next(),
                 contacts: nodes.collect(),
             })
@@ -2645,12 +2647,14 @@ impl OspApp {
 
     /// She opened a link into a community her node carries: what of it is on
     /// the node. A reply the node lacks is asked for first, with what it
-    /// answers, which takes a minute at most.
+    /// answers, of its peers and then of the link's `nodes`, which takes a
+    /// minute at most.
     pub async fn community_linked(
         &self,
         id: String,
         post: String,
         reply: Option<String>,
+        nodes: Vec<String>,
     ) -> Result<LinkedIn> {
         let ClientResponse::CommunityLinked { post, reply } = self
             .client
@@ -2658,6 +2662,10 @@ impl OspApp {
                 community: id.parse()?,
                 post: post.parse()?,
                 reply: reply.map(|id| id.parse()).transpose()?,
+                from: nodes
+                    .iter()
+                    .map(|node| node.parse())
+                    .collect::<Result<_, _>>()?,
             })
             .await?
         else {
@@ -2667,6 +2675,8 @@ impl OspApp {
             (false, _) => LinkedIn::NoPost,
             (true, None | Some(rpc::LinkedReply::Here)) => LinkedIn::Here,
             (true, Some(rpc::LinkedReply::Nowhere)) => LinkedIn::NoReply,
+            (true, Some(rpc::LinkedReply::Checking)) => LinkedIn::Checking,
+            (true, Some(rpc::LinkedReply::NotKept)) => LinkedIn::NotKept,
             (true, Some(rpc::LinkedReply::NotAsked | rpc::LinkedReply::Unknown)) => {
                 LinkedIn::NotAsked
             }
@@ -3243,6 +3253,11 @@ pub struct SharedCommunity {
 pub enum LinkedIn {
     /// All the link names.
     Here,
+    /// The thread, and the reply came and is still being checked.
+    Checking,
+    /// The thread, and the reply was found and not kept: there's no room for
+    /// it, or it didn't pass her node's checks.
+    NotKept,
     /// The thread, and not the reply: the nodes that answered don't give it.
     NoReply,
     /// The thread, and not the reply, and no node could be asked just now.
@@ -3315,13 +3330,19 @@ pub struct CommunityLook {
     pub until_ms: i64,
 }
 
-/// A community and the nodes to reach it through, from its code (4.7's) or
-/// from a link.
-fn community_and_nodes(text: &str) -> Result<(CommunityId, Vec<EndpointId>)> {
-    match OspCode::find_in(text) {
-        Some(OspCode::Community(code)) => Ok((code.community, code.from)),
-        _ => parse_code(text).map_err(|e| anyhow::anyhow!(e)),
+/// A community and the nodes to reach it through, from a link or from its
+/// code (4.7's), which names nothing in it and may name no node.
+fn community_in(text: &str) -> Result<CommunityLink> {
+    if let Some(OspCode::Community(link)) = OspCode::find_in(text) {
+        return Ok(link);
     }
+    let (community, from) = parse_code(text).map_err(|e| anyhow::anyhow!(e))?;
+    Ok(CommunityLink {
+        community,
+        post: None,
+        reply: None,
+        from,
+    })
 }
 
 /// Reads an OSP code, such as one pasted where an invite code goes. A
@@ -3619,6 +3640,9 @@ pub enum CommunityConditionKind {
 pub struct CommunityCode {
     pub id: String,
     pub nodes: Vec<String>,
+    /// What a link names in it, if it's one.
+    pub post: Option<String>,
+    pub reply: Option<String>,
 }
 
 /// What a node asked for a community's founding record did so far (ADR

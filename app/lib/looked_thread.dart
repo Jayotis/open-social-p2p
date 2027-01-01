@@ -69,8 +69,9 @@ class LookedThread {
     return up.reversed.toList();
   }
 
-  /// What's under the post, or under the reply [about], from the top down. A
-  /// deleted one shows only for what's under it.
+  /// What's under the post, or under the reply [about], from the top down.
+  /// One whose words aren't shown is there only for what's under it, as it is
+  /// for the community's own people.
   List<LookedRow> rows([String? about]) {
     final out = <LookedRow>[];
     // By hand, and not by calling itself: a branch may be very deep.
@@ -81,10 +82,7 @@ class LookedThread {
       if (n >= there.length) continue;
       open.add((id, n + 1));
       final reply = _all[there[n]]!;
-      if (reply.notShown == CommunityNotShown.deleted &&
-          !_under.containsKey(reply.id)) {
-        continue;
-      }
+      if (reply.notShown != null && !_under.containsKey(reply.id)) continue;
       out.add(LookedRow(reply, open.length - 1));
       open.add((reply.id, 0));
     }
