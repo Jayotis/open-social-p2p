@@ -336,6 +336,11 @@ async fn only_an_open_request_places_a_post_by_itself() {
         "{there:?}"
     );
     assert_eq!(there.ask.unwrap().state, AskStanding::Sponsored);
+    let it_is_there = ask(tomatoes, "").await;
+    assert!(
+        matches!(it_is_there, ClientResponse::Error { .. }),
+        "{it_is_there:?}"
+    );
 
     // What comes after a request is over places nothing by itself.
     let places_nothing = async |post: ObjectId| {
@@ -418,6 +423,53 @@ async fn only_an_open_request_places_a_post_by_itself() {
         ),
         "{gone:?}"
     );
+
+    // The same if she says that it shouldn't go there.
+    let radish = post(&kim, "Radish").await;
+    assert_eq!(asked(radish).await, AskStanding::Asked);
+    call(
+        &kim,
+        ClientRequest::CommunityPlaceCancel {
+            community: gardeners,
+            post: radish,
+        },
+    )
+    .await;
+    assert_eq!(place(&kim, radish).await, None);
+    until("his node hears of that too", async || {
+        call(&kim, ClientRequest::Sync).await;
+        requests(&bob).await.is_empty()
+    })
+    .await;
+    places_nothing(radish).await;
+    let sponsored = ask(radish, "").await;
+    assert!(
+        matches!(&sponsored, ClientResponse::Error { message } if message.contains("already")),
+        "{sponsored:?}"
+    );
+
+    // While Gardeners is paused on his node, it says neither yes nor that he
+    // can't. Once it's resumed it has the request.
+    let pause = ClientRequest::CommunityPause {
+        community: gardeners,
+    };
+    call(&bob, pause).await;
+    let onions = post(&kim, "Onions").await;
+    assert_eq!(asked(onions).await, AskStanding::OnItsWay);
+    let resume = ClientRequest::CommunityResume {
+        community: gardeners,
+    };
+    call(&bob, resume).await;
+    until("his node has it", async || {
+        call(&kim, ClientRequest::Sync).await;
+        place(&kim, onions).await.unwrap().ask.unwrap().state == AskStanding::Asked
+    })
+    .await;
+    answer(onions, false).await;
+    until("the no to the onions", async || {
+        place(&kim, onions).await.unwrap().ask.unwrap().state == AskStanding::No
+    })
+    .await;
 
     // A no from a node that wasn't asked counts for nothing.
     let kale = post(&kim, "Kale").await;

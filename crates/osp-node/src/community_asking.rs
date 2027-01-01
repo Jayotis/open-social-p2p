@@ -29,7 +29,8 @@ use osp_proto::{
     community::CommunityId,
     placement::{self, Authority},
     rpc::{
-        AskInfo, AskStanding, GivenSponsorship, NamedPerson, NotGiven, SponsorRequest, SponsorToAsk,
+        AskInfo, AskStanding, GivenSponsorship, NamedPerson, NotGiven, NotPlacedYet,
+        SponsorRequest, SponsorToAsk, SubscriptionState,
     },
     social::{self, MAX_SPONSOR_NOTE_CHARS, SocialRequest, SocialResponse, SponsorAnswer},
     ticket::FollowTicket,
@@ -40,6 +41,7 @@ use crate::{
     community_lists::Names,
     db::{
         community_asking::{Ask, AskState, Asked, MAX_ASKED, MAX_ASKED_AN_HOUR, OPEN_FOR_MS, Took},
+        community_posting::NotPlaced,
         now_ms,
     },
     node::Core,
@@ -150,6 +152,13 @@ impl Core {
                 "{} can't sponsor a post there",
                 sponsor.fmt_short()
             );
+            // Nobody is asked for what's there, or only needs the owner's
+            // word.
+            match self.db.check_place(community, &me, post, now) {
+                Ok(_) => bail!("somebody sponsored that post there already: you can place it"),
+                Err(e) if NotPlaced::why(&e) == Some(NotPlacedYet::NeedsSponsor) => {}
+                Err(e) => return Err(e),
+            }
             let node = self
                 .sponsors_node(community, &sponsor)?
                 .with_context(|| format!("no node is known for {}", sponsor.fmt_short()))?;
@@ -509,7 +518,17 @@ impl Core {
             "signed by a key its identity revoked"
         );
         let now = now_ms();
-        if self.membership_ready(community).is_err()
+        let state = self.db.subscription(community)?.map(|s| s.state);
+        // Paused here, or not sure yet how its owner stands there: that's
+        // nobody else's to know, and may be over when it's asked again.
+        if matches!(
+            state,
+            Some(SubscriptionState::Active | SubscriptionState::Paused)
+        ) && self.membership_ready(community).is_err()
+        {
+            bail!(BUSY);
+        }
+        if state != Some(SubscriptionState::Active)
             || !self
                 .db
                 .can_sponsor(community, &self.signer.identity(), now)?

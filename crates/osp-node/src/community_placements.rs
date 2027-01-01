@@ -52,8 +52,8 @@ use tracing::{debug, info};
 use crate::{
     community::NO_ROOM_FOR_OWN,
     db::{
-        community::Received, community_placements::Placing, community_posting::NotPlaced,
-        community_threads, now_ms,
+        community::Received, community_asking::AskState, community_placements::Placing,
+        community_posting::NotPlaced, community_threads, now_ms,
     },
     node::Core,
 };
@@ -119,9 +119,13 @@ impl Core {
     /// signed yet. From when this succeeds the node never signs it. One
     /// the node has signed, or is signing as this comes, isn't taken back:
     /// the owner is told it's too late.
+    ///
+    /// A request for a sponsor that it waits for is taken back with it. The
+    /// person asked is told within a minute (`tell_asks`).
     pub(crate) fn cancel_placing(&self, community: &CommunityId, post: &ObjectId) -> Result<()> {
         let _turn = self.placing_turn();
-        if !self.db.forget_placing(community, post)? {
+        let asked = self.db.end_ask(community, post, AskState::Back, now_ms())?;
+        if !self.db.forget_placing(community, post)? && asked.is_none() {
             let owner = self.signer.identity();
             let signed = self
                 .db
