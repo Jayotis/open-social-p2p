@@ -720,29 +720,35 @@ impl World {
         for path in std::fs::read_dir(&self.scratch)?.flatten() {
             std::fs::remove_file(path.path()).ok();
         }
-        // What the node made of the picture: the bytes the community's
-        // nodes will be asked to hold.
-        let (file_bytes, blobs) = match call(&self.node(node), ClientRequest::Show { id }).await? {
-            ClientResponse::Item { item } => (
-                item.attachments
-                    .iter()
-                    .map(|a| {
-                        a.attachment.size + a.attachment.thumbnail.as_ref().map_or(0, |t| t.size)
-                    })
-                    .sum::<u64>() as usize,
-                item.attachments
-                    .iter()
-                    .map(|a| a.attachment.blob.to_string())
-                    .collect(),
-            ),
-            _ => (0, Vec::new()),
-        };
+        // What the node made of the picture, as the signed post names it:
+        // the bytes the community's nodes will be asked to hold.
+        let (mut file_bytes, mut blobs, mut previews) = (0, Vec::new(), Vec::new());
+        if let ClientResponse::Item { item } =
+            call(&self.node(node), ClientRequest::Show { id }).await?
+        {
+            // Whose they are goes by the post's author.
+            ensure!(
+                item.actor.to_string() == self.nodes[node].info.identity,
+                "{}'s post is signed by somebody else",
+                self.name(node)
+            );
+            for attached in &item.attachments {
+                let file = &attached.attachment;
+                file_bytes += file.size as usize;
+                blobs.push(file.blob.to_string());
+                if let Some(preview) = &file.thumbnail {
+                    file_bytes += preview.size as usize;
+                    previews.push(preview.blob.to_string());
+                }
+            }
+        }
         self.did(Did::Wrote {
             node: self.name(node),
             post: id.to_string(),
             text_bytes,
             file_bytes,
             blobs,
+            previews,
             at_ms: now(),
         })?;
         Ok(id)
