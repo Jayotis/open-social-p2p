@@ -481,6 +481,8 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       _to = null;
     });
     _keep();
+    // The keyboard would come back over what she's being shown.
+    _focus.unfocus();
     await _again(to, added: id);
     if (_rows.holds(id)) await _goTo(id);
   }
@@ -756,14 +758,27 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
           children: [
             if (_tellSeenAs)
               Padding(
-                padding: const EdgeInsets.only(left: Space.m),
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                padding: const EdgeInsets.fromLTRB(Space.m, Space.s, 0, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(seenAsWords(_me)),
-                    TextButton(
-                      onPressed: _online ? _showFromNote : null,
-                      child: const Text('Show who you are here'),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: Space.s),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(seenAsWords(_me)),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                              ),
+                              onPressed: _online ? _showFromNote : null,
+                              child: const Text('Show who you are here'),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     IconButton(
                       tooltip: 'Put this away',
