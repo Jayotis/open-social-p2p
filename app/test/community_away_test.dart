@@ -149,6 +149,31 @@ void main() {
     expect(find.text(notKeptWords), findsNothing);
   });
 
+  testWidgets('a node that answers is there again from that moment', (
+    tester,
+  ) async {
+    node.reachability = Reachability.online;
+    app.posts = (_, _, _) =>
+        CommunityPostsPage(posts: [posted('a', text: 'First')]);
+    await joined(tester);
+    nowIs(Reachability.offline);
+    await tester.pump();
+    final when = find.textContaining('This is what was here at');
+    expect(when, findsOneWidget);
+    // Its status is asked for by nobody else here.
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(when, findsNothing);
+    expect(node.reachability, Reachability.online);
+
+    nowIs(Reachability.offline);
+    app.replies = (_, _) => view([said('b', text: 'Mine are red')]);
+    await thread(tester);
+    expect(find.text('Mine are red'), findsOneWidget);
+    expect(when, findsNothing);
+    expect(node.reachability, Reachability.online);
+  });
+
   testWidgets('a phone still on its way to the node waits', (tester) async {
     app.silent = Completer();
     node.reachability = Reachability.connecting;

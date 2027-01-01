@@ -601,6 +601,13 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(warning?.answered());
   }
 
+  /// The node answered something else than its status. If it was thought to
+  /// be away, its status is asked for now: the next poll may be 20 seconds
+  /// off, and until then nothing that needs the node could be tapped.
+  Future<void> heard() async {
+    if (reachability != Reachability.online) await checkStatus();
+  }
+
   void _failed(Object e) {
     reachability = Reachability.offline;
     lastError = describeError(e);

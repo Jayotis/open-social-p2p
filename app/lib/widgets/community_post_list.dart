@@ -97,6 +97,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
     if (mounted) setState(() => _lookedHere = true);
     try {
       final page = await _read(null);
+      await widget.node.heard();
       if (!mounted || newest != _newest) return;
       setState(() {
         _blocked = blocked;
@@ -171,6 +172,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
     final CommunityPostsPage page;
     try {
       page = await _read(null);
+      await widget.node.heard();
     } catch (_) {
       // The next one tries again, and the screen keeps what it has.
       return;
