@@ -244,23 +244,52 @@ impl Db {
             .collect()
     }
 
-    /// Drops the profiles passed on, and the asks, of authors with no live
-    /// post here any more. Returns how many profiles went.
+    /// Drops the profiles passed on, and the asks, of people with no live
+    /// post here any more, and none of whose newest replies says yes (ADR
+    /// 0047, amended 2027-01-01: `community_writing`). Returns how many
+    /// profiles went.
     pub(crate) fn prune_community_authors(&self) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let gone = tx.execute(
-            "DELETE FROM community_authors WHERE NOT EXISTS (
-                 SELECT 1 FROM community_live l
-                 WHERE l.actor = community_authors.actor AND l.scope = ?1)",
-            params![CONTENT],
-        )?;
-        tx.execute(
-            "DELETE FROM community_author_asks WHERE NOT EXISTS (
-                 SELECT 1 FROM community_live l
-                 WHERE l.actor = community_author_asks.actor AND l.scope = ?1)",
-            params![CONTENT],
-        )?;
+        let mut gone = 0;
+        // Who replied matters only where somebody has no post.
+        let mut repliers: Option<std::collections::HashSet<String>> = None;
+        for table in ["community_authors", "community_author_asks"] {
+            let without: Vec<String> = tx
+                .prepare_cached(&format!(
+                    "SELECT t.actor FROM {table} t WHERE NOT EXISTS (
+                         SELECT 1 FROM community_live l
+                         WHERE l.actor = t.actor AND l.scope = ?1)"
+                ))?
+                .query_map(params![CONTENT], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if without.is_empty() {
+                continue;
+            }
+            let repliers = match &repliers {
+                Some(known) => known,
+                None => {
+                    let communities: Vec<String> = tx
+                        .prepare_cached("SELECT community FROM community_subscriptions")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let mut all = std::collections::HashSet::new();
+                    for c in communities {
+                        all.extend(super::community_writing::repliers(&tx, &c)?);
+                    }
+                    repliers.insert(all)
+                }
+            };
+            for actor in without.iter().filter(|a| !repliers.contains(*a)) {
+                let went = tx.execute(
+                    &format!("DELETE FROM {table} WHERE actor = ?1"),
+                    params![actor],
+                )?;
+                if table == "community_authors" {
+                    gone += went;
+                }
+            }
+        }
         tx.commit()?;
         Ok(gone)
     }

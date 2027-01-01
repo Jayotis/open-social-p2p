@@ -33,6 +33,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    community_replies::Unsigned,
     config::RelayChoice,
     db::{BlobClass, BlobHold, Choice, day_of, now_ms},
     directory, health, machine, media, network,
@@ -212,9 +213,21 @@ impl Core {
                 post,
                 parent,
                 text,
-            } => ClientResponse::Replied {
-                reply: self.community_reply(&community, post, parent, text)?,
+                named,
+            } => match self.community_reply(&community, post, parent, text) {
+                Ok(reply) => ClientResponse::Replied { reply },
+                Err(e) => match e.downcast_ref::<Unsigned>() {
+                    Some(no) if named => ClientResponse::NotReplied {
+                        why: no.why,
+                        again_ms: no.again_ms,
+                    },
+                    _ => return Err(e),
+                },
             },
+            ClientRequest::CommunityShowProfile { community, show } => {
+                self.db.set_shows_profile(&community, show)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityReplyDelete { community, reply } => {
                 self.community_reply_delete(&community, reply)?;
                 ClientResponse::Ok

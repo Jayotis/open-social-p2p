@@ -895,6 +895,12 @@ impl Core {
                 // posts to its end: an author's node signs a placement
                 // only where a witness could see it (ADR 0049, 6.1). The
                 // time is kept, and nothing of who asked.
+                if *scope == Scope::Discussion
+                    && !more
+                    && let Err(e) = self.db.talk_read(community, now_ms())
+                {
+                    debug!("noting a read of the list of replies: {e:#}");
+                }
                 if *scope == Scope::Content
                     && !more
                     && let Err(e) = self.db.list_served(community, now_ms())

@@ -82,6 +82,13 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<IssuerBasis>,
     pub text: TextHash,
+    /// Its author agreed, for this community and after being told what a
+    /// profile holds, that nodes here pass their profile on among
+    /// themselves (ADR 0047, amended 2027-01-01). Absent means no: a node
+    /// never fills it in by itself. Nothing else about a reply is read
+    /// from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile: bool,
 }
 
 /// A reply's text, as it travels beside the record and is kept with it
@@ -153,6 +160,7 @@ pub struct ReplyFacts {
     pub declaration: ObjectId,
     pub basis: Option<IssuerBasis>,
     pub text: TextHash,
+    pub profile: bool,
 }
 
 impl ReplyFacts {
@@ -170,6 +178,7 @@ impl ReplyFacts {
             declaration: r.declaration,
             basis: r.basis.clone(),
             text: r.text,
+            profile: r.profile,
         })
     }
 
@@ -370,6 +379,7 @@ mod tests {
                 declaration: id(100),
                 basis,
                 text: text.hash().unwrap(),
+                profile: false,
             }),
         };
         record.check_limits().unwrap();
@@ -587,6 +597,7 @@ mod tests {
                 declaration: id(100),
                 basis: Some(IssuerBasis::Vouchers { vouchers: ids }),
                 text: text.hash().unwrap(),
+                profile: false,
             }),
         };
         assert!(record(vec![]).check_limits().is_err());

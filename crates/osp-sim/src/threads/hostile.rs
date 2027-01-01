@@ -218,6 +218,7 @@ impl Flood {
             declaration: by.declaration,
             basis: None,
             text: text.hash().expect("a reaction's text has a hash"),
+            profile: false,
         });
         let reply = sign(&by.key, community, body, at);
         let id = reply.id();

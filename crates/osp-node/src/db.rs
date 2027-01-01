@@ -56,6 +56,7 @@ pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
 pub(crate) mod community_writer;
+pub(crate) mod community_writing;
 #[cfg(feature = "sim")]
 pub(crate) mod discussion_gone;
 pub(crate) mod evidence;
@@ -2106,6 +2107,9 @@ const MIGRATIONS: &[&str] = &[
     // What the app lists of communities' posts and threads (Doc 46): how
     // far the owner had seen a thread, and replies read in order of date.
     community_lists::LISTS_STEP,
+    // What goes with a reply written in the app (Doc 46): whether its
+    // author's profile does, and whether a node has read it.
+    community_writing::WRITING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR

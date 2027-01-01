@@ -13,13 +13,18 @@
 //! hundred a day, ten of them at most before she's a recognized member,
 //! and dated no earlier than the reply she answers.
 
+use std::fmt;
+
 use anyhow::{Context, Result, bail, ensure};
 use osp_proto::{
     ObjectId, Payload,
     community::{CommunityBody, CommunityDelete, CommunityId, CommunityRecord, thread_id},
-    reply::{Reply, ReplyFacts, ReplyText, SALT_BYTES, Standing},
+    reply::{
+        NEWCOMER_REPLIES_A_DAY, REPLIES_A_DAY, Reply, ReplyFacts, ReplyText, SALT_BYTES, Standing,
+    },
     rfc3339_from_ms,
-    rpc::ThreadReply,
+    rpc::{MayReply, NoReply, ShowsProfile, SubscriptionState, ThreadReply},
+    standing::DAY_MS,
 };
 use tracing::info;
 
@@ -39,6 +44,38 @@ const EMOJI_ONLY: &str = "your reply can be emoji for now: text opens once a mem
 const DAY_FULL: &str = "that's today's replies in this community: ten a day until you're \
      a recognized member, and a hundred a day in all";
 
+/// Why the owner's reply isn't signed: by name for the app, and in words
+/// for the command line.
+#[derive(Debug)]
+pub(crate) struct Unsigned {
+    pub why: NoReply,
+    pub again_ms: Option<i64>,
+    words: String,
+}
+
+impl Unsigned {
+    fn new(why: NoReply, words: impl Into<String>) -> Self {
+        Self {
+            why,
+            again_ms: None,
+            words: words.into(),
+        }
+    }
+}
+
+impl fmt::Display for Unsigned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for Unsigned {}
+
+/// When the UTC day of `ms` ends.
+fn day_ends(ms: i64) -> i64 {
+    (ms.div_euclid(DAY_MS) + 1) * DAY_MS
+}
+
 impl Core {
     /// The owner answers in the thread `post` starts in `community`: the
     /// post itself, or the reply `parent`. Everything a receiving node
@@ -55,19 +92,29 @@ impl Core {
             .db
             .subscription(community)?
             .and_then(|s| s.declaration)
-            .context("you aren't subscribed to this community")?;
+            .ok_or_else(|| {
+                Unsigned::new(
+                    NoReply::NotActive,
+                    "you aren't subscribed to this community",
+                )
+            })?;
         let thread = thread_id(community, &post);
         ensure!(
             self.db.thread_shown(community, &thread)?,
-            "this node doesn't show that post as a thread of the community"
+            Unsigned::new(
+                NoReply::NoPost,
+                "this node doesn't show that post as a thread of the community"
+            )
         );
         // Dated now, and no earlier than the reply it answers (6.2).
         let mut published_ms = now_ms();
         if let Some(parent) = &parent {
-            let above = self
-                .db
-                .held_reply(parent)?
-                .context("this node doesn't hold the reply you're answering")?;
+            let above = self.db.held_reply(parent)?.ok_or_else(|| {
+                Unsigned::new(
+                    NoReply::NoParent,
+                    "this node doesn't hold the reply you're answering",
+                )
+            })?;
             ensure!(
                 above.thread == thread.to_string(),
                 "the reply you're answering is in another thread"
@@ -77,7 +124,7 @@ impl Core {
         // A moderator closed it (6.3): every node would let the reply go.
         ensure!(
             !self.db.thread_closed_at(community, &thread, published_ms)?,
-            "that thread is closed"
+            Unsigned::new(NoReply::Closed, "that thread is closed")
         );
         // The day's two counts, by what this reply will stand on (6.0e):
         // becoming a member during the day starts neither over.
@@ -85,8 +132,12 @@ impl Core {
         ensure!(
             self.db
                 .reply_day_has_place(community, &me, published_ms, standing)?,
-            "{DAY_FULL}"
+            Unsigned {
+                again_ms: Some(day_ends(published_ms)),
+                ..Unsigned::new(NoReply::DayFull, DAY_FULL)
+            }
         );
+        let profile = self.db.shows_profile(community, &me)? == ShowsProfile::Yes;
         let mut salt = [0u8; SALT_BYTES];
         getrandom::fill(&mut salt)
             .map_err(|e| anyhow::anyhow!("no random bytes for a reply's salt: {e}"))?;
@@ -101,24 +152,55 @@ impl Core {
                 declaration,
                 basis,
                 text: beside.hash()?,
+                profile,
             }),
         };
         let obj = self.signer.sign(&Payload::Community(record.clone()))?;
         let facts = ReplyFacts::of(obj.id(), &record).context("unreachable: a reply")?;
         if let Err(e) = facts.carries(&beside, standing) {
             match standing {
-                Standing::Newcomer => bail!("{EMOJI_ONLY}"),
-                _ => return Err(e),
+                Standing::Newcomer => bail!(Unsigned::new(NoReply::EmojiOnly, EMOJI_ONLY)),
+                _ => bail!(Unsigned::new(NoReply::Length, format!("{e:#}"))),
             }
         }
         match self.receive_community_beside(&obj, Some(&Came::Text(beside)), None, None)? {
             Received::Stored { .. } | Received::Had => {}
-            Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
+            Received::NoRoom { .. } => bail!(Unsigned::new(NoReply::NoRoom, NO_ROOM_FOR_OWN)),
             Received::NotHeld { why } => bail!("the reply wasn't kept: {why}"),
             other => bail!("the reply wasn't stored: {other:?}"),
         }
         info!(%community, reply = %obj.id().fmt_short(), "replied");
         Ok(obj.id())
+    }
+
+    /// What the owner may write in `community` now, for the app to say
+    /// before they try. It's checked again when they do.
+    pub(crate) fn may_reply(&self, community: &CommunityId) -> Result<MayReply> {
+        let (me, now) = (self.signer.identity(), now_ms());
+        let active = self
+            .db
+            .subscription(community)?
+            .is_some_and(|s| s.state == SubscriptionState::Active);
+        let (_, standing) = self.db.reply_basis(community, &me, now)?;
+        let held = self.db.replies_that_day(community, &me, now)?;
+        let (a_day, left) = match standing.member() {
+            true => (REPLIES_A_DAY, REPLIES_A_DAY.saturating_sub(held.all)),
+            false => (
+                NEWCOMER_REPLIES_A_DAY,
+                NEWCOMER_REPLIES_A_DAY
+                    .saturating_sub(held.newcomers)
+                    .min(REPLIES_A_DAY.saturating_sub(held.all)),
+            ),
+        };
+        Ok(MayReply {
+            active,
+            text: standing != Standing::Newcomer,
+            left: left as u32,
+            a_day: a_day as u32,
+            day_ends_ms: day_ends(now),
+            close: active && self.db.may_close(community, &me, now)?,
+            profile: self.db.shows_profile(community, &me)?,
+        })
     }
 
     /// The owner takes back their reply `reply`: its text and salt go here

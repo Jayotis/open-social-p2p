@@ -251,7 +251,10 @@ impl Core {
 
         let mut replies = Vec::with_capacity(lines.len());
         for line in lines {
-            replies.push(self.community_reply_shown(line, looked, &mut names).await?);
+            replies.push(
+                self.community_reply_shown(community, line, looked, &mut names)
+                    .await?,
+            );
         }
         let mut stands_under = Vec::with_capacity(above.len());
         for (depth, row) in above.into_iter().enumerate() {
@@ -262,7 +265,10 @@ impl Core {
                 answers,
                 left: 0,
             };
-            stands_under.push(self.community_reply_shown(line, looked, &mut names).await?);
+            stands_under.push(
+                self.community_reply_shown(community, line, looked, &mut names)
+                    .await?,
+            );
         }
         Ok(CommunityThreadPage {
             reactions: match shown.not_shown {
@@ -276,6 +282,7 @@ impl Core {
             next,
             reading: self.thread_reading(community, &thread)?,
             upto: upto.max(0) as u64,
+            may: self.may_reply(community)?,
         })
     }
 
@@ -315,6 +322,7 @@ impl Core {
 
     async fn community_reply_shown(
         &self,
+        community: &CommunityId,
         line: Line,
         looked: Option<i64>,
         names: &mut Names,
@@ -326,6 +334,7 @@ impl Core {
             left,
         } = line;
         let own = row.author == self.signer.identity();
+        let waiting = own && row.not_shown.is_none() && self.db.nobody_read(community, &row.id)?;
         // Nothing says who wrote what somebody took back, or who it is that
         // the owner doesn't want to read.
         let (author_name, author_picture) = match row.not_shown {
@@ -347,6 +356,7 @@ impl Core {
             text: row.text,
             not_shown: row.not_shown,
             is_new: !own && looked.is_some_and(|seen| row.seq > seen),
+            waiting,
             depth,
             answers,
             answers_left: left,
@@ -421,6 +431,7 @@ impl Core {
                 .collect::<Result<_>>()?,
             rules,
             discussion: self.discussion_kept(community)?,
+            profile: self.db.shows_profile(community, &self.signer.identity())?,
         })
     }
 

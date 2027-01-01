@@ -573,6 +573,7 @@ mod tests {
             declaration: declared.id(),
             basis,
             text: text.hash().unwrap(),
+            profile: false,
         });
         let said = sign_at(by, Some(w.c), body, t);
         [declared.into(), Sent(said, Some(Came::Text(text)))]

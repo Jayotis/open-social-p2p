@@ -618,6 +618,7 @@ fn community_samples() -> Vec<Sample> {
                 declaration: id(33),
                 basis: None,
                 text: ReplyText::new([7; 16], "\u{1F44D}").hash().unwrap(),
+                profile: false,
             }),
         ),
         // A text reply under another, by an author one member's node
@@ -635,6 +636,21 @@ fn community_samples() -> Vec<Sample> {
                 text: ReplyText::new([7; 16], "It looks like blight.")
                     .hash()
                     .unwrap(),
+                profile: false,
+            }),
+        ),
+        // Stage 6.6 (ADR 0047, amended 2027-01-01): its author agreed that
+        // their profile goes with it here.
+        (
+            "Reply with its author's yes",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: None,
+                declaration: id(33),
+                basis: Some(IssuerBasis::Founding),
+                text: ReplyText::new([7; 16], "Mine too").hash().unwrap(),
+                profile: true,
             }),
         ),
         // Stage 6.3 (ADR 0049): a post taken out of a community, a

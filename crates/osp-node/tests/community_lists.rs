@@ -172,6 +172,7 @@ async fn reply(
         post,
         parent,
         text: text.into(),
+        named: false,
     };
     match call(node, req).await {
         ClientResponse::Replied { reply } => reply,

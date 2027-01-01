@@ -73,7 +73,14 @@ impl Core {
             let mut bytes = 0;
             let mut seen = Vec::new();
             for author in authors {
-                if seen.contains(author) || !self.db.is_community_author(community, author)? {
+                if seen.contains(author) || !self.db.profile_may_go(community, author)? {
+                    continue;
+                }
+                // The owner's own word ends it at once, whatever a reply of
+                // theirs still says.
+                if *author == own
+                    && self.db.shows_profile(community, &own)? == osp_proto::rpc::ShowsProfile::No
+                {
                     continue;
                 }
                 seen.push(*author);
@@ -111,9 +118,18 @@ impl Core {
             return Ok(());
         }
         let now = now_ms();
-        let authors =
-            self.db
-                .authors_to_ask(community, &self.signer.identity(), now, MAX_PROFILES)?;
+        let own = self.signer.identity();
+        let mut authors = self.db.authors_to_ask(community, &own, now, MAX_PROFILES)?;
+        // Authors first, whose nodes files are fetched from; then people who
+        // replied and said yes (ADR 0047, amended 2027-01-01).
+        for who in self
+            .db
+            .repliers_to_ask(community, &own, now, MAX_PROFILES - authors.len())?
+        {
+            if !authors.contains(&who) {
+                authors.push(who);
+            }
+        }
         if authors.is_empty() {
             return Ok(());
         }
@@ -191,8 +207,8 @@ impl Core {
         let actor = obj.signer();
         ensure!(asked.contains(&actor), "not asked for");
         ensure!(
-            self.db.is_community_author(community, &actor)?,
-            "not an author of a post here"
+            self.db.profile_may_go(community, &actor)?,
+            "neither an author of a post here nor somebody who said yes in a reply"
         );
         let Payload::Person(person) = self.verify_received(obj)? else {
             bail!("not a profile");

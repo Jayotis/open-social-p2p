@@ -16,7 +16,7 @@ use osp_client::{
     device_key_from_hex,
     osp_proto::{
         community::parse_code,
-        connected,
+        connected, emoji,
         lists::{project_key, Listed, SignedList},
         rpc::{
             self, ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest,
@@ -1860,6 +1860,7 @@ impl OspApp {
             }),
             reading: page.reading.into(),
             upto: i64::try_from(page.upto).unwrap_or(i64::MAX),
+            may: page.may.into(),
         })
     }
 
@@ -1908,6 +1909,94 @@ impl OspApp {
         })
     }
 
+    /// Writes a reply, or a reaction, in a community's thread: to the post,
+    /// or to the reply `parent`. Refused, the answer says why by name, and
+    /// nothing was signed.
+    pub async fn community_reply(
+        &self,
+        id: String,
+        post: String,
+        parent: Option<String>,
+        text: String,
+    ) -> Result<CommunityReplySent> {
+        let request = ClientRequest::CommunityReply {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+            parent: parent.as_deref().map(object_id).transpose()?,
+            text,
+            named: true,
+        };
+        Ok(match self.client.request(&request).await? {
+            ClientResponse::Replied { reply } => CommunityReplySent {
+                id: Some(reply.to_string()),
+                why_not: None,
+                again_ms: None,
+            },
+            ClientResponse::NotReplied { why, again_ms } => CommunityReplySent {
+                id: None,
+                why_not: Some(why.into()),
+                again_ms,
+            },
+            _ => bail!("unexpected reply to CommunityReply"),
+        })
+    }
+
+    /// Whether `text` may go as a reply before text is open to the owner:
+    /// emoji and spacing, by the table every node uses, and not too much of
+    /// it. Nobody is asked.
+    #[frb(sync)]
+    pub fn community_emoji_reply(&self, text: String) -> bool {
+        text.len() <= emoji::MAX_EMOJI_BYTES && emoji::emoji_only(&text)
+    }
+
+    /// Whether `text` is one emoji, which is drawn as a reaction.
+    #[frb(sync)]
+    pub fn community_one_emoji(&self, text: String) -> bool {
+        emoji::single_emoji(&text)
+    }
+
+    /// Takes back a reply or a reaction of the owner's.
+    pub async fn community_delete_reply(&self, id: String, reply: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityReplyDelete {
+            community: community_id(&id)?,
+            reply: object_id(&reply)?,
+        })
+        .await
+    }
+
+    /// The owner's answer to whether their profile goes to this community's
+    /// nodes with what they write there, given after they were told what it
+    /// holds.
+    pub async fn community_show_profile(&self, id: String, show: bool) -> Result<()> {
+        self.ok(ClientRequest::CommunityShowProfile {
+            community: community_id(&id)?,
+            show,
+        })
+        .await
+    }
+
+    /// Closes a thread to new replies, as a founder, or opens it again.
+    pub async fn community_close_thread(
+        &self,
+        id: String,
+        post: String,
+        closed: bool,
+    ) -> Result<()> {
+        let (community, post) = (community_id(&id)?, object_id(&post)?);
+        self.ok(match closed {
+            true => ClientRequest::CommunityThreadClose { community, post },
+            false => ClientRequest::CommunityThreadReopen { community, post },
+        })
+        .await
+    }
+
+    async fn ok(&self, request: ClientRequest) -> Result<()> {
+        match self.client.request(&request).await? {
+            ClientResponse::Ok => Ok(()),
+            _ => bail!("unexpected reply from the node"),
+        }
+    }
+
     /// What a community says of itself (Doc 46, R2).
     pub async fn community_about(&self, id: String) -> Result<CommunityAboutView> {
         let ClientResponse::CommunityAbout(about) = self
@@ -1934,6 +2023,7 @@ impl OspApp {
             rules: about.rules,
             replies_since_ms: discussion.since_ms,
             no_longer_fits: discussion.no_longer_fits,
+            profile: about.profile.into(),
         })
     }
 
@@ -2000,6 +2090,7 @@ impl OspApp {
                         false => r.not_shown.map(CommunityNotShown::from),
                     },
                     is_new: r.is_new,
+                    waiting: r.waiting,
                     depth: r.depth,
                     answers: r.answers,
                     answers_left: r.answers_left,
@@ -3347,6 +3438,8 @@ pub struct CommunityReplyItem {
     pub text: Option<String>,
     pub not_shown: Option<CommunityNotShown>,
     pub is_new: bool,
+    /// The owner's own, which no other node has read yet.
+    pub waiting: bool,
     /// How deep it is in the page: 0 answers what the page is about.
     pub depth: u32,
     /// Answers under it, and of those the ones not in this page.
@@ -3397,6 +3490,97 @@ pub struct CommunityThreadView {
     pub reading: CommunityThreadReading,
     /// For `community_thread_looked`.
     pub upto: i64,
+    pub may: CommunityMayReply,
+}
+
+/// What the owner may write in a thread now, as the node has it. The node
+/// checks again when they do.
+pub struct CommunityMayReply {
+    /// The subscription is active: a paused one sends nothing.
+    pub active: bool,
+    /// Text, or only emoji until a member's node has vouched for theirs.
+    pub text: bool,
+    /// Replies and reactions left today, and how many a day has.
+    pub left: u32,
+    pub a_day: u32,
+    pub day_ends_ms: i64,
+    /// They may close and reopen the thread.
+    pub close: bool,
+    pub profile: CommunityShowsProfile,
+}
+
+impl From<rpc::MayReply> for CommunityMayReply {
+    fn from(m: rpc::MayReply) -> Self {
+        Self {
+            active: m.active,
+            text: m.text,
+            left: m.left,
+            a_day: m.a_day,
+            day_ends_ms: m.day_ends_ms,
+            close: m.close,
+            profile: m.profile.into(),
+        }
+    }
+}
+
+/// Whether the owner's profile goes with what they write in a community.
+pub enum CommunityShowsProfile {
+    /// They weren't asked yet: it doesn't.
+    NotAsked,
+    Yes,
+    No,
+    /// They have a post there, which takes it along.
+    Posted,
+}
+
+impl From<rpc::ShowsProfile> for CommunityShowsProfile {
+    fn from(shows: rpc::ShowsProfile) -> Self {
+        match shows {
+            rpc::ShowsProfile::NotAsked => Self::NotAsked,
+            rpc::ShowsProfile::Yes => Self::Yes,
+            rpc::ShowsProfile::No => Self::No,
+            rpc::ShowsProfile::Posted => Self::Posted,
+        }
+    }
+}
+
+/// What became of a reply.
+pub struct CommunityReplySent {
+    /// The reply, signed and on the node.
+    pub id: Option<String>,
+    /// Or why it wasn't.
+    pub why_not: Option<CommunityNoReply>,
+    /// For a day that's used up, when the next begins.
+    pub again_ms: Option<i64>,
+}
+
+pub enum CommunityNoReply {
+    NotActive,
+    NoPost,
+    NoParent,
+    Closed,
+    DayFull,
+    EmojiOnly,
+    Length,
+    NoRoom,
+    /// Something a newer node tells of.
+    Unknown,
+}
+
+impl From<rpc::NoReply> for CommunityNoReply {
+    fn from(why: rpc::NoReply) -> Self {
+        match why {
+            rpc::NoReply::NotActive => Self::NotActive,
+            rpc::NoReply::NoPost => Self::NoPost,
+            rpc::NoReply::NoParent => Self::NoParent,
+            rpc::NoReply::Closed => Self::Closed,
+            rpc::NoReply::DayFull => Self::DayFull,
+            rpc::NoReply::EmojiOnly => Self::EmojiOnly,
+            rpc::NoReply::Length => Self::Length,
+            rpc::NoReply::NoRoom => Self::NoRoom,
+            rpc::NoReply::Unknown => Self::Unknown,
+        }
+    }
 }
 
 /// What a look for more brought.
@@ -3425,6 +3609,7 @@ pub struct CommunityAboutView {
     /// A founder's node that keeps the whole discussion for others, and
     /// can't any more.
     pub no_longer_fits: bool,
+    pub profile: CommunityShowsProfile,
 }
 
 fn reactions(r: rpc::Reactions) -> (Vec<CommunityReaction>, u32) {

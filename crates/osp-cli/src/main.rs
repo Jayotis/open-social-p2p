@@ -1223,6 +1223,7 @@ async fn main() -> Result<()> {
             post,
             parent: under,
             text,
+            named: false,
         },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unreply { community, reply }) => {

@@ -123,6 +123,7 @@ async fn a_visitor_is_shown_one_nodes_view_and_what_was_taken_back_stays_out() {
             declaration: ObjectId::from_bytes([8; 32]),
             basis: Some(IssuerBasis::Vouchers {
                 vouchers: vec![ObjectId::from_bytes([9; 32])],
+                profile: false,
             }),
             text: seeds.hash().unwrap(),
         }),

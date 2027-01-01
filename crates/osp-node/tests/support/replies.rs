@@ -231,6 +231,7 @@ pub fn say(
         post,
         parent: under,
         text: text.into(),
+        named: false,
     }
 }
 
