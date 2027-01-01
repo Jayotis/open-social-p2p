@@ -122,6 +122,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   bool _looking = false;
   String? _looked;
 
+  /// On a page about one reply: the others it stands under are shown too.
+  bool _allAbove = false;
+
   /// New replies get a key, for the button that goes to the next one.
   final _keys = <String, GlobalKey>{};
   String? _lastNew;
@@ -479,8 +482,11 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _PostHead(node: widget.node, item: p),
-        if (view.reactions.isNotEmpty)
+        if (widget.under == null)
+          _PostHead(node: widget.node, item: p)
+        else
+          _postLine(context, p),
+        if (widget.under == null && view.reactions.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Space.m),
             child: ReactionRow(
@@ -522,12 +528,25 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
           ),
         const Divider(height: Space.l),
         if (view.above.isNotEmpty) ...[
-          if (view.aboveMore)
+          if (view.above.length > 1 && !_allAbove)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => setState(() => _allAbove = true),
+                  child: Text(
+                    aboveWords(view.above.length - 1, more: view.aboveMore),
+                  ),
+                ),
+              ),
+            ),
+          if (view.aboveMore && _allAbove)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: Space.m),
               child: Text('…'),
             ),
-          for (final r in view.above)
+          for (final r in _allAbove ? view.above : [view.above.last])
             CommunityReplyTile(
               node: widget.node,
               item: r,
@@ -536,25 +555,6 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
               onFold: null,
               folded: false,
             ),
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.m,
-              vertical: Space.s,
-            ),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton(
-                onPressed: () => openCommunityThread(
-                  context,
-                  widget.node,
-                  community: widget.community,
-                  communityName: widget.communityName,
-                  post: widget.post,
-                ),
-                child: const Text('See the whole thread'),
-              ),
-            ),
-          ),
           const Divider(),
         ],
         if (_rows.isEmpty && !_loading)
@@ -567,6 +567,37 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
             ),
           ),
       ],
+    );
+  }
+
+  /// The post, on a page about one of its replies.
+  Widget _postLine(BuildContext context, CommunityPostItem p) {
+    final gone = postGoneWords(p);
+    final text = p.post?.text ?? '';
+    return ListTile(
+      leading: gone == null
+          ? PersonAvatar(
+              node: widget.node,
+              name: p.author,
+              identity: p.authorIdentity,
+              picture: p.post?.authorPicture,
+              radius: 18,
+            )
+          : const Icon(Icons.forum_outlined),
+      title: Text(
+        gone ?? (text.isEmpty ? p.author : text),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: const Text('See the whole thread'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => openCommunityThread(
+        context,
+        widget.node,
+        community: widget.community,
+        communityName: widget.communityName,
+        post: widget.post,
+      ),
     );
   }
 

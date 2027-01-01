@@ -98,6 +98,11 @@ String lookedWords(CommunityLookedFor l) {
   return 'Nothing more was found this time.';
 }
 
+/// To the replies above the one a page is about.
+String aboveWords(int n, {required bool more}) => more
+    ? 'Show the replies above'
+    : 'Show ${_counted(n, 'reply', 'replies')} above';
+
 /// "12 more replies", to what's under something.
 String moreWords(int n) =>
     n >= 1000 ? 'More replies' : _counted(n, 'more reply', 'more replies');

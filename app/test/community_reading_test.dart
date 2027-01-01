@@ -305,6 +305,17 @@ void main() {
       expect(find.text("Show what's new"), findsNothing);
     });
 
+    testWidgets('an empty list fills by itself', (tester) async {
+      var list = <CommunityPostItem>[];
+      app.posts = (_, _, _) => CommunityPostsPage(posts: list);
+      await joined(tester);
+      list = [posted('a', text: 'First')];
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('First'), findsOneWidget);
+      expect(find.text("Show what's new"), findsNothing);
+    });
+
     testWidgets('more posts come after the last, and none twice', (
       tester,
     ) async {
@@ -469,16 +480,30 @@ void main() {
             ])
           : view(
               [said('e', text: 'level five')],
-              above: [said('d', text: 'level four')],
+              above: [
+                said('a', text: 'level one'),
+                said('b', text: 'level two'),
+                said('c', text: 'level three'),
+                said('d', text: 'level four'),
+              ],
             );
       await thread(tester);
       expect(find.text('level five'), findsNothing);
       await tester.tap(find.text('Continue this thread'));
       await tester.pumpAndSettle();
       expect(app.threadsAsked.last, ('d', null));
+      // What it goes on from, and the way to all the rest.
       expect(find.text('level five'), findsOneWidget);
       expect(find.text('level four'), findsOneWidget);
-      expect(find.text('See the whole thread'), findsOneWidget);
+      expect(find.text('level three'), findsNothing);
+      await tester.tap(find.text('Show 3 replies above'));
+      await tester.pumpAndSettle();
+      expect(find.text('level one'), findsOneWidget);
+      expect(find.text('level three'), findsOneWidget);
+      expectPlainWords(tester);
+      await tester.tap(find.text('See the whole thread'));
+      await tester.pumpAndSettle();
+      expect(app.threadsAsked.last, (null, null));
     });
 
     testWidgets('new replies wait for her, and a button goes to the next', (
