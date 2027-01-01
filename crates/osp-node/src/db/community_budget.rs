@@ -1439,6 +1439,8 @@ fn remove_all_but(
     // And what was kept about reading its threads (6.4): the entries for
     // replies let go, the marks, and the peers remembered.
     super::community_reading::forget(tx, community)?;
+    // Whose talk went for room, and wouldn't come in another's place.
+    super::community_horizon::forget(tx, community)?;
     let waiting: Vec<String> = tx
         .prepare("DELETE FROM community_pending WHERE community = ?1 RETURNING id")?
         .query_map(params![community], |r| r.get(0))?

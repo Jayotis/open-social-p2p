@@ -82,17 +82,19 @@ pub(crate) const SMALLEST_DECLARATION: u64 = 505;
 /// disk: `salt`, the secret of this node that settles who gives among
 /// identities with equal bytes ([`Db::set_level_salt`]); `changes`, which
 /// moves on whenever what newcomers hold here does, what waits for its
-/// evidence, or who is recognized, in any community; and
-/// `newcomers_short`, how often each community was short of room for
-/// newcomers' talk ([`note_newcomers_short`]). What was worked out from the rows
-/// stands while `changes` does ([`KnownLevel`]).
+/// evidence, or who is recognized, in any community; `gone`, how many
+/// newcomers' replies went for room, in any community too
+/// ([`Db::newcomers_gone`]); and `newcomers_short`, how often each community
+/// was short of room for newcomers' talk ([`note_newcomers_short`]). What was
+/// worked out from the rows stands while `changes` does ([`KnownLevel`]).
 ///
 /// A member's reply that was taken back (it has no `salt`) moves it on
 /// too: a newcomer's reply above it isn't kept with the members' by it
 /// (6.0d), and may go once it has gone.
 const LEVEL: &str = "
-    CREATE TEMP TABLE newcomers_level (salt BLOB NOT NULL, changes INTEGER NOT NULL);
-    INSERT INTO newcomers_level (salt, changes) VALUES (zeroblob(32), 0);
+    CREATE TEMP TABLE newcomers_level
+        (salt BLOB NOT NULL, changes INTEGER NOT NULL, gone INTEGER NOT NULL);
+    INSERT INTO newcomers_level (salt, changes, gone) VALUES (zeroblob(32), 0, 0);
     CREATE TEMP TABLE newcomers_short (community TEXT PRIMARY KEY, times INTEGER NOT NULL)
         WITHOUT ROWID;
     CREATE TEMP TRIGGER newcomers_level_reply_in AFTER INSERT ON community_replies
@@ -389,7 +391,15 @@ pub(super) fn note_newcomers_short(conn: &Connection, community: &str) -> Result
     Ok(())
 }
 
-fn salt(conn: &Connection) -> Result<[u8; 32]> {
+/// How many newcomers' replies went for room here since the database was
+/// opened, in any community.
+pub(super) fn gone(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT gone FROM newcomers_level")?
+        .query_row([], |r| r.get(0))?)
+}
+
+pub(super) fn salt(conn: &Connection) -> Result<[u8; 32]> {
     Ok(conn
         .prepare_cached("SELECT salt FROM newcomers_level")?
         .query_row([], |r| r.get(0))?)
@@ -834,6 +844,7 @@ pub(super) fn heard(conn: &Connection, community: &str, author: &str) -> Result<
 pub(super) struct Asked<'a> {
     pub community: &'a CommunityId,
     pub author: &'a iroh::PublicKey,
+    /// The date that was signed, or that a list's entry says was.
     pub published_ms: i64,
     pub id: &'a ObjectId,
     /// What it takes, or what it's taken for if that isn't known.
@@ -943,6 +954,12 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// How many newcomers' replies went for room here since this node
+    /// started. More of them later on says that some went since.
+    pub(crate) fn newcomers_gone(&self) -> Result<i64> {
+        gone(&self.conn())
     }
 
     /// The secret set by [`Db::set_level_salt`].
@@ -1100,7 +1117,9 @@ impl Db {
         };
         let holds = held_by(conn, &c, &by)?;
         // One that went takes nobody's place, its own author's neither,
-        // before there was room for it.
+        // before there was room for it. By the date that was signed, and
+        // beside its author's others as said now if that's ahead: as the
+        // store has it.
         let id = asked.id.to_string();
         let dated = (asked.published_ms, id.as_str());
         let comes = Comes {
@@ -1122,7 +1141,8 @@ impl Db {
                 return Ok(false);
             }
         }
-        Ok(behind || !has_older_tip(conn, &c, &by, dated)?)
+        let as_it_comes = (asked.published_ms.min(asked.now), id.as_str());
+        Ok(behind || !has_older_tip(conn, &c, &by, as_it_comes)?)
     }
 }
 

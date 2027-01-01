@@ -580,6 +580,12 @@ pub(crate) struct DiscussionRoom {
     /// before (`community_horizon`).
     #[serde(default)]
     pub looked_for: bool,
+    /// How many newcomers' replies had gone for room on this node as this was
+    /// measured ([`Db::newcomers_gone`]): if more have by the time the store
+    /// looks at the record, this room was there before they went
+    /// (`community_horizon`). None: it's measured now.
+    #[serde(default)]
+    pub as_of: Option<i64>,
 }
 
 /// The least room that counts as room for newcomers' talk again, in
@@ -647,10 +653,11 @@ pub(super) struct Wants<'a> {
     pub size: u64,
     /// The node's owner wrote it.
     pub own: bool,
-    /// Of a newcomer's reply, its date and its ID: it takes the place of
-    /// no reply of its own author that is newer by the two (6.0d, amended
-    /// 2026-12-30). None for what isn't held against them: a delete, and
-    /// a reply that's needed above another.
+    /// Of a newcomer's reply, the date that was signed and its ID: it takes
+    /// the place of no reply of its own author that is newer by the two
+    /// (6.0d, amended 2026-12-30), and of nobody's if it's behind its author's
+    /// horizon. None for what isn't held against them: a delete, and a reply
+    /// that's needed above another.
     pub dated: Option<(i64, &'a str)>,
     /// The reply counts as opened, in this thread (6.4).
     pub older: Option<&'a str>,
@@ -907,7 +914,8 @@ fn let_go_for(
         let arriving = Arriving {
             author,
             size,
-            dated,
+            // Beside its author's others one dated ahead counts as said now.
+            dated: dated.map(|(at, id)| (at.min(now), id)),
         };
         past = Level::give(tx, &c, tips, Some(arriving), need)?;
         gave += past;
@@ -1179,8 +1187,11 @@ pub(super) fn let_go_for_room(
     half: u64,
     now: i64,
 ) -> Result<Gone> {
-    community_horizon::goes(tx, community, id, now)?;
     let mut gone = let_go(tx, community, id, now)?;
+    if gone.part == Part::Newcomers {
+        let dated = (gone.published_ms, id);
+        community_horizon::goes(tx, community, &gone.author, dated, now)?;
+    }
     if !gone.taken_back {
         let before = community_reading::entries(tx, community)?;
         community_reading::note_let_go(
@@ -1199,6 +1210,10 @@ pub(super) fn let_go_for_room(
         let after = community_reading::entries(tx, community)?;
         gone.bytes = (gone.bytes + before * community_reading::GONE_BYTES)
             .saturating_sub(after * community_reading::GONE_BYTES);
+    } else if gone.part == Part::Newcomers {
+        // No entry, but the time: after a start it's all that says when a
+        // newcomer's last went.
+        community_reading::note_went(tx, community, &gone.thread, gone.part, now)?;
     }
     Ok(gone)
 }
@@ -2327,6 +2342,7 @@ pub(in crate::db) mod tests {
             all: 8 * one,
             woken: false,
             looked_for: false,
+            as_of: None,
         };
 
         // Two more, under half: a copy goes for each, the least lately

@@ -2098,6 +2098,10 @@ const MIGRATIONS: &[&str] = &[
     // from the reopening's date, beside its cursor (ADR 0049, amended
     // 2026-12-29).
     community_reopened::REOPENED_STEP,
+    // Of newcomers' replies that went for room before their own date, which
+    // was ahead of this node's clock: what a start needs to know them by
+    // (ADR 0049, amended 2026-12-31).
+    community_horizon::TRACES_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9847,6 +9851,7 @@ pub(crate) mod tests {
                      DROP TABLE community_closings;
                      DROP TABLE community_threads_read;
                      DROP TABLE community_replies_gone;
+                     DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",

@@ -370,7 +370,7 @@ impl Taking<'_> {
         let older = community_reading::opened_in(self.tx, r)?;
         let wants = Wants {
             dated: (self.line_for == LineFor::Itself && lowest)
-                .then(|| (r.published_ms.min(self.now), id.as_str())),
+                .then_some((r.published_ms, id.as_str())),
             older: older.as_deref(),
             under: under.as_deref(),
             beside,
