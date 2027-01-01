@@ -545,7 +545,7 @@ async fn only_an_open_request_places_a_post_by_itself() {
     // isn't offered to her.
     let bob_himself = BlockTarget::Account { actor: b };
     let block = ClientRequest::Block {
-        target: bob_himself.clone(),
+        target: bob_himself,
     };
     call(&kim, block).await;
     assert_eq!(place(&kim, onions).await, None);

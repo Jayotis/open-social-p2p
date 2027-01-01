@@ -229,9 +229,10 @@ async fn a_post_stands_in_each_community_on_its_own() {
         ])
     };
     assert_eq!(places(&kim, tomatoes).await, waiting(NeedsSponsor));
+    // In Birds it waits for a sponsor, and she can ask somebody.
     assert_eq!(
         destinations(&kim, Some(tomatoes)).await,
-        may(There, Paused, There, There)
+        may(Sponsored, Paused, There, There)
     );
 
     // Alice and Jo read her list, her node places it, and they confirm it.
