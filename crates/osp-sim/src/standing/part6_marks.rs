@@ -216,7 +216,7 @@ fn beside_standing(
     community: &str,
     names: &[String],
 ) -> (Vec<Option<Standing>>, Vec<String>) {
-    let world = judge::World::new(&run.nodes, &run.harness, &run.events);
+    let world = judge::World::new(&run.nodes, &run.harness, &run.events).of_run(&run.meta);
     let judged = judge::judge(&world, &run.events);
     let rules = earned::Rules::new(&run.nodes, &run.harness, &run.events);
     let views = earned::Views::new(&run.events);
@@ -428,13 +428,18 @@ mod tests {
             server: Some(1),
             day,
             at_ms: day * DAY_MS,
+            line: 0,
             authors: vec![key(author)],
             what: format!("{receiver}-{day}-{author}"),
             file: false,
             asked: true,
             state,
             answer_refused: false,
+            counts: judge::Counts::AtOnce,
+            nobodys: false,
             woke: false,
+            work: true,
+            established: true,
         }
     }
 

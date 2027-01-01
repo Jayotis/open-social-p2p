@@ -12,11 +12,11 @@ use crate::{
         DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus, FeedItem, FetchedFile,
         FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo, IconChange,
         LeavingState, LikeInfo, MemberRole, MembershipStatus, NatKind, PeerCounts, PeerInfo,
-        PeerRecord, PersonInfo, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer,
-        ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes,
-        SideInfo, StatusInfo, StoppedBy, StorageInfo, SubscriptionCondition, SubscriptionState,
-        TorStatus, TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer,
-        WriterSuggestion,
+        PeerRecord, PersonInfo, PlacementInfo, PlacementWaiting, PostState, ProfileInfo,
+        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
+        SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes, SideInfo, StatusInfo, StoppedBy,
+        StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload,
+        UploadId, UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -324,6 +324,7 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         check: None,
         contacts: Vec::new(),
         short_of_nodes: None,
+        discussion: None,
         membership: None,
     }
 }
@@ -506,6 +507,74 @@ fn requests() -> Vec<Sample> {
                 community: c,
                 post: id(49),
                 author: kim,
+            },
+        ),
+        sent(
+            "App CommunityPlace",
+            &Q::CommunityPlace {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityPlaceCancel",
+            &Q::CommunityPlaceCancel {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityPlacements",
+            &Q::CommunityPlacements {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityWithdraw",
+            &Q::CommunityWithdraw {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityVisit",
+            &Q::CommunityVisit {
+                community: c,
+                from: endpoint(14),
+            },
+        ),
+        sent(
+            "App CommunityVisitThread",
+            &Q::CommunityVisitThread {
+                community: c,
+                post: id(49),
+                from: endpoint(14),
+            },
+        ),
+        sent(
+            "App CommunityVisitForget",
+            &Q::CommunityVisitForget { community: c },
+        ),
+        sent(
+            "App CommunityThreadOpen",
+            &Q::CommunityThreadOpen {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityThreadClose",
+            &Q::CommunityThreadClose {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityThreadReopen",
+            &Q::CommunityThreadReopen {
+                community: c,
+                post: id(49),
             },
         ),
         sent(
@@ -998,6 +1067,102 @@ fn answers() -> Vec<Sample> {
             }),
         ),
         sent(
+            "App answer Subscription, what it keeps of the discussion",
+            &A::Subscription(CommunitySubscription {
+                discussion: Some(crate::rpc::DiscussionKept {
+                    since_ms: Some(1_764_633_600_000),
+                    no_longer_fits: false,
+                }),
+                ..subscription(SubscriptionState::Active, None)
+            }),
+        ),
+        sent(
+            "App answer Subscription, the whole discussion no longer fits",
+            &A::Subscription(CommunitySubscription {
+                discussion: Some(crate::rpc::DiscussionKept {
+                    since_ms: Some(1_764_633_600_000),
+                    no_longer_fits: true,
+                }),
+                ..subscription(SubscriptionState::Active, None)
+            }),
+        ),
+        sent(
+            "App answer CommunityThread, earlier replies may not be here",
+            &A::CommunityThread {
+                replies: Vec::new(),
+                reading: crate::rpc::ThreadReading {
+                    since_ms: Some(1_764_633_600_000),
+                    missing: 12,
+                    earlier: true,
+                    found: 0,
+                    members_uncertain: false,
+                    newcomers_uncertain: true,
+                    opened_ms: None,
+                    more: false,
+                },
+            },
+        ),
+        sent(
+            "App answer CommunityVisited",
+            &A::CommunityVisited {
+                name: Some("Gardeners".into()),
+                threads: vec![crate::rpc::VisitedThread {
+                    post: id(49),
+                    placement: id(52),
+                    author: kim,
+                    published_ms: 1_767_225_600_000,
+                    content: "Tomatoes are in".into(),
+                    files: 0,
+                }],
+                more: false,
+                full: false,
+            },
+        ),
+        sent(
+            "App answer CommunityVisitedThread",
+            &A::CommunityVisitedThread {
+                replies: vec![
+                    crate::rpc::VisitedReply {
+                        reply: id(53),
+                        parent: None,
+                        author: kim,
+                        published_ms: 1_767_225_600_000,
+                        basis: crate::rpc::VisitedBasis::Founding,
+                        text: Some("Lovely".into()),
+                    },
+                    crate::rpc::VisitedReply {
+                        reply: id(54),
+                        parent: Some(id(53)),
+                        author: kim,
+                        published_ms: 1_767_225_600_000,
+                        basis: crate::rpc::VisitedBasis::Unchecked,
+                        text: None,
+                    },
+                ],
+                more: true,
+                full: false,
+            },
+        ),
+        sent(
+            "App answer CommunityThreadOpened",
+            &A::CommunityThreadOpened {
+                stored: 100,
+                not_kept: 0,
+                replies: 96,
+                recovered: 9,
+                reading: crate::rpc::ThreadReading {
+                    since_ms: Some(1_764_633_600_000),
+                    missing: 3,
+                    earlier: true,
+                    found: 96,
+                    members_uncertain: false,
+                    newcomers_uncertain: false,
+                    opened_ms: Some(1_767_225_600_000),
+                    more: true,
+                },
+            },
+        ),
+        sent(
             "App answer CommunityCheck",
             &A::CommunityCheck {
                 check: Some(check(Some(CheckEnd::TimedOut))),
@@ -1080,6 +1245,47 @@ fn answers() -> Vec<Sample> {
             "App answer Sponsored",
             &A::Sponsored {
                 sponsorship: id(51),
+            },
+        ),
+        sent("App answer Placed", &A::Placed { placement: id(52) }),
+        sent(
+            "App answer Placements",
+            &A::Placements {
+                placements: vec![PlacementInfo {
+                    placement: id(52),
+                    published_ms: 1_767_225_600_000,
+                    confirmed: false,
+                    shown: true,
+                    receipts: 1,
+                }],
+                waiting: None,
+                post: Some(PostState::Shown),
+                closed: false,
+            },
+        ),
+        sent(
+            "App answer PlacementWaits",
+            &A::PlacementWaits {
+                waiting: PlacementWaiting {
+                    requested_ms: 1_767_225_600_000,
+                    why: "no node has read your node's list of this community's posts in the \
+                          last 24 hours"
+                        .into(),
+                },
+            },
+        ),
+        sent(
+            "App answer Placements, one waiting",
+            &A::Placements {
+                placements: Vec::new(),
+                waiting: Some(PlacementWaiting {
+                    requested_ms: 1_767_225_600_000,
+                    why: "no node has read your node's list of this community's posts in the \
+                          last 24 hours"
+                        .into(),
+                }),
+                post: None,
+                closed: false,
             },
         ),
         sent("App answer Ok", &A::Ok),

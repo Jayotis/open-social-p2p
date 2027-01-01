@@ -240,9 +240,7 @@ async fn a_communitys_files_stop_with_its_subscription_and_go_with_their_records
     let taken_back = sign(
         &alice,
         Some(gardeners),
-        CommunityBody::Delete(CommunityDelete {
-            object: with_a.id(),
-        }),
+        CommunityBody::Delete(CommunityDelete::own(with_a.id())),
     );
     write(&alices_node, &taken_back);
     kim.pull_communities().await.unwrap();
@@ -328,9 +326,7 @@ async fn the_authors_node_keeps_her_files_until_she_deletes_them() {
     let forged = sign(
         &mallory,
         Some(gardeners),
-        CommunityBody::Delete(CommunityDelete {
-            object: with_a.id(),
-        }),
+        CommunityBody::Delete(CommunityDelete::own(with_a.id())),
     );
     let _ = alices_node.receive_community(&forged, None);
     alices_node.pull_communities().await.unwrap();
@@ -343,9 +339,7 @@ async fn the_authors_node_keeps_her_files_until_she_deletes_them() {
     let taken_back = sign(
         &alice,
         Some(gardeners),
-        CommunityBody::Delete(CommunityDelete {
-            object: with_a.id(),
-        }),
+        CommunityBody::Delete(CommunityDelete::own(with_a.id())),
     );
     write(&alices_node, &taken_back);
     alices_node.pull_communities().await.unwrap();
@@ -418,9 +412,7 @@ async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_ow
         &sign(
             &alice,
             Some(gardeners),
-            CommunityBody::Delete(CommunityDelete {
-                object: earlier.id(),
-            }),
+            CommunityBody::Delete(CommunityDelete::own(earlier.id())),
         ),
     );
     write(&alices_node, &note(&alice, gardeners, "Tomatoes", &[a]));

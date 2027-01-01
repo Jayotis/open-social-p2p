@@ -3230,6 +3230,7 @@ mod tests {
             }),
             contacts: vec![],
             short_of_nodes: None,
+            discussion: None,
             membership: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
@@ -3270,6 +3271,7 @@ mod tests {
                 check: None,
                 contacts: contacts.clone(),
                 short_of_nodes,
+                discussion: None,
                 membership: None,
             })
         };

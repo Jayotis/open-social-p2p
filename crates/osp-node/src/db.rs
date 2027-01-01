@@ -3,7 +3,7 @@
 //! Blob contents live in the iroh-blobs store (see `store.rs`); this database
 //! only records which blobs we have and why.
 
-use std::{path::Path, sync::Mutex, time::UNIX_EPOCH};
+use std::{collections::HashMap, path::Path, sync::Mutex, time::UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
@@ -27,23 +27,37 @@ pub(crate) mod carriers;
 pub(crate) mod community;
 pub(crate) mod community_announce;
 pub(crate) mod community_authors;
+pub(crate) mod community_behind;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
+pub(crate) mod community_discussion;
 pub(crate) mod community_distribution;
 pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
+pub(crate) mod community_horizon;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
+pub(crate) mod community_level;
+#[cfg(test)]
+mod community_level_cost;
+pub(crate) mod community_line;
 pub(crate) mod community_peers;
+pub(crate) mod community_placements;
+pub(crate) mod community_reading;
+pub(crate) mod community_reopened;
+pub(crate) mod community_replies;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
+pub(crate) mod community_threads;
 pub(crate) mod community_told;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
 pub(crate) mod community_writer;
+#[cfg(feature = "sim")]
+pub(crate) mod discussion_gone;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
@@ -60,9 +74,12 @@ mod reply_backup;
 mod sent_replies;
 #[cfg(feature = "sim")]
 pub(crate) mod statements;
+#[cfg(feature = "sim")]
+pub(crate) mod stored_records;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
+pub(crate) mod visits;
 mod vouches;
 pub(crate) use carriers::{DAY_MS, Probationer, SUGGESTION_DAYS};
 pub use hide::Applied as HideApplied;
@@ -2045,6 +2062,47 @@ const MIGRATIONS: &[&str] = &[
     // its thread, for `path` and `thread`, and the records that waited
     // out their 20 minutes from a peer, which that peer's list passes.
     community::DISCUSSION_SYNC_STEP,
+    // Placements and receipts (ADR 0049, 6.1).
+    community_placements::PLACEMENTS_STEP,
+    // Replies (ADR 0049, 6.2; changes 2 and 8): what a node keeps of
+    // each, the mark on a declaration held as a reply's evidence, and
+    // the triggers that keep each community's record bytes made again:
+    // such a declaration and a reply's delete aren't essential.
+    community_replies::REPLIES_STEP,
+    community_discussion::DISCUSSION_STEP,
+    // Stage 6.3 (ADR 0049; changes 2, 14 and 16): the mark on a deleted
+    // post's placements and on their deletes, a thread's closures and
+    // reopenings, and the triggers that keep each community's record
+    // bytes made again: a placement's delete stored with it isn't
+    // essential.
+    community_threads::THREADS_STEP,
+    // Stage 6.4 (ADR 0049): the threads the owner opened, the older
+    // replies that came for that, and their bytes.
+    community_reading::READING_STEP,
+    // A visitor's private cache (ADR 0049, 6.4): no part of the
+    // community store.
+    visits::VISITS_STEP,
+    // Discussion's room, clarified 2026-12-28 (ADR 0049): what waits
+    // counted with the newcomers', the owner's own replies' bytes, and
+    // what has to be free before a horizon goes back.
+    community_discussion::DISCUSSION_ROOM_STEP,
+    // A live record's files carry its date, with an index on it (ADR
+    // 0052): the views are dropped, so `Db::open` builds them again from
+    // the records.
+    community_distribution::NEW_FILES_STEP,
+    // What a node says of a thread it holds part of (ADR 0049, amended
+    // 2026-12-29): an entry for each reply let go for room, the reading
+    // rows made again with what a thread knows of its own missing parts,
+    // and the peers it was read from.
+    community_reading::MISSING_STEP,
+    // After a reopening each peer's list of discussion is read once more
+    // from the reopening's date, beside its cursor (ADR 0049, amended
+    // 2026-12-29).
+    community_reopened::REOPENED_STEP,
+    // Of newcomers' replies that went for room before their own date, which
+    // was ahead of this node's clock: what a start needs to know them by
+    // (ADR 0049, amended 2026-12-31).
+    community_horizon::TRACES_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2080,13 +2138,15 @@ CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
 CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
     WHERE scope = 'content';
 CREATE TABLE community_media (
-    record    TEXT NOT NULL,
-    community TEXT NOT NULL,
-    blob      TEXT NOT NULL,
-    size      INTEGER NOT NULL,
+    record       TEXT NOT NULL,
+    community    TEXT NOT NULL,
+    blob         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    published_ms INTEGER NOT NULL,
     PRIMARY KEY (record, blob)
 );
 CREATE INDEX community_media_by_community ON community_media(community, blob);
+CREATE INDEX community_media_by_age ON community_media(community, published_ms);
 ";
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -2496,9 +2556,17 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// What was last worked out of who holds the most of each
+    /// community's newcomers' talk. Locked after `conn`, never before it.
+    levels: Mutex<HashMap<osp_proto::community::CommunityId, community_level::KnownLevel>>,
+    /// The peers' answers of which a record is still to be checked.
+    answers: crate::community_answers::Answers,
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
+    /// `SimSettings::stored_records`.
+    #[cfg(feature = "sim")]
+    stored: std::sync::OnceLock<std::sync::Arc<stored_records::StoredRecords>>,
 }
 
 /// In a test build, every database is checked as it closes: the totals
@@ -2525,6 +2593,18 @@ impl Drop for Db {
             assert_eq!(
                 astray, 0,
                 "live rows differed from their records as the database closed"
+            );
+        }
+        if let Ok(astray) = community_level::holdings_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "what newcomers hold differed from their rows as the database closed"
+            );
+        }
+        if let Ok(astray) = community::files_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "files' rows differed from their records as the database closed"
             );
         }
     }
@@ -2566,12 +2646,18 @@ impl Db {
         let differing = community_budget::audit_record_totals(&conn)
             .with_context(|| format!("checking the record totals of {}", path.display()))?;
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
+        community_level::keep(&conn)?;
+        community_horizon::keep(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            levels: Default::default(),
+            answers: Default::default(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
+            #[cfg(feature = "sim")]
+            stored: Default::default(),
         })
     }
 
@@ -2605,6 +2691,11 @@ impl Db {
     /// The standing event log (`SimSettings::record_standing_events`).
     pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
         &self.events
+    }
+
+    /// The peers' answers of which a record is still to be checked.
+    pub(crate) fn answers(&self) -> &crate::community_answers::Answers {
+        &self.answers
     }
 
     /// Sets `SimSettings::fixture_posters`, once, as the node starts.
@@ -2815,6 +2906,13 @@ impl Db {
             )
             .optional()?;
         if already.is_some() {
+            // A tombstone under this ID may be someone else's, kept from
+            // an outbox this node syncs. Her own delete still takes her
+            // post out of the communities she placed it in (ADR 0049,
+            // 6.0g): placements are read by post and author.
+            if community_threads::post_deleted_ordinarily(&tx, &d.object, &d.actor, now_ms())? {
+                tx.commit()?;
+            }
             return Ok(None);
         }
         let held: Option<(String, String)> = tx
@@ -2838,9 +2936,15 @@ impl Db {
                 *actor == d.actor.to_string(),
                 "a delete of a post by someone else, refused"
             );
-        } else if !always {
+        } else if !always
+            && !community_threads::placed_anywhere(&tx, &target, &d.actor.to_string())?
+        {
             return Ok(None);
         }
+        // A placement of it in a community: the post is deleted there at
+        // once, and the delete is kept, so this node can carry it to that
+        // community (ADR 0049, 6.0g).
+        community_threads::post_deleted_ordinarily(&tx, &d.object, &d.actor, now_ms())?;
         tx.execute(
             "INSERT INTO tombstones (id, actor, delete_id, signed, received_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -7079,7 +7183,7 @@ pub(crate) mod tests {
             actor: alice.public(),
             published,
             community: Some(CommunityId::from_bytes([7; 32])),
-            body: osp_proto::CommunityBody::Delete(CommunityDelete { object: target }),
+            body: osp_proto::CommunityBody::Delete(CommunityDelete::own(target)),
         });
         for payload in [like, record] {
             let obj = SignedObject::sign(&alice, &payload).unwrap();
@@ -9556,11 +9660,11 @@ pub(crate) mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(SCHEMA).unwrap();
-            for sql in MIGRATIONS {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
-                .unwrap();
+            // With each migration's own step, as a node runs them: one
+            // of them makes the tag index, which two triggers name, and
+            // a later one renames a table, which SQLite refuses while a
+            // trigger names a table that isn't there.
+            run_migrations(&conn, MIGRATIONS, migration_step).unwrap();
             let actor = key.public().to_string();
             conn.execute(
                 "INSERT INTO objects (id, actor, kind, published_ms, received_ms, signed)
@@ -9740,6 +9844,17 @@ pub(crate) mod tests {
                      DROP TABLE community_anchors;
                      DROP TABLE community_kept_with;
                      DROP TABLE community_places; DROP TABLE community_passed;
+                     DROP TABLE community_content; DROP TABLE community_placements;
+                     DROP TABLE community_receipts; DROP TABLE community_lists_read;
+                     DROP TABLE community_placing; DROP TABLE community_list_served;
+                     DROP TABLE community_replies; DROP TABLE community_discussion;
+                     DROP TABLE community_reply_tombstones;
+                     DROP TABLE community_closings;
+                     DROP TABLE community_threads_read;
+                     DROP TABLE community_replies_gone;
+                     DROP TABLE community_traces_ahead;
+                     DROP TABLE visited_communities; DROP TABLE visited_records;
+                     DROP TABLE visited_lists;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

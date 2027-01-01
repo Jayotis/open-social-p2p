@@ -35,6 +35,10 @@ pub(crate) const MAX_STREAMS_PER_CONN: u32 = 32;
 /// Most relays and IP addresses accepted in one node address (see `check_addr`).
 const MAX_ADDRS: usize = 16;
 
+/// Keeps the secret that settles who gives among newcomers who hold as
+/// much as each other apart from the node key's every other use.
+const LEVEL_SALT_CONTEXT: &str = "open-social-p2p 2026-12-30 order among newcomers";
+
 use crate::{
     backup,
     carrier::CarrierSide,
@@ -250,6 +254,12 @@ pub struct SimSettings {
     /// Keep the standing event log, for the measured run of ADR 0048 §5.6
     /// (`Node::take_standing_events`).
     pub record_standing_events: bool,
+    /// Where every community record the node stores goes as well, each
+    /// once for all the nodes that share it: the harness's register of
+    /// records takes them from there (ADR 0049, stage 6.5). None, as
+    /// built: nowhere.
+    #[cfg(feature = "sim")]
+    pub stored_records: Option<Arc<crate::StoredRecords>>,
     /// Ask the endpoints of waiting work whose day it was. `osp-sim` turns
     /// it off to measure what the questions cost a round (ADR 0048 §5.6,
     /// part 5); off, no work is ever credited.
@@ -357,6 +367,8 @@ impl Default for SimSettings {
             record_community_decisions: false,
             record_passed: false,
             record_standing_events: false,
+            #[cfg(feature = "sim")]
+            stored_records: None,
             ask_workers: true,
             bind_media_endpoint: true,
             worker_answer: None,
@@ -570,6 +582,11 @@ pub(crate) struct Core {
     /// The checks of subscriptions' founding records, and their
     /// scheduler's state (ADR 0047, amended 2026-12-22, part 3).
     pub checks: crate::community_checks::Checks,
+    /// Held while the owner's placements are asked for, signed or taken
+    /// back (ADR 0049, 6.1), so that a request is signed or taken back and
+    /// never both: a round chooses the requests to sign and signs them in
+    /// one turn, and the owner's cancel waits for it.
+    pub(crate) placing: std::sync::Mutex<()>,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -613,6 +630,10 @@ pub(crate) struct Core {
     /// tests (ADR 0037).
     #[cfg(feature = "sim")]
     pub who_vouched_askers: Mutex<Vec<EndpointId>>,
+    /// What this node's pulls received and the simulator hasn't taken
+    /// yet (ADR 0049, stage 6.5).
+    #[cfg(feature = "sim")]
+    pub pull_received: Mutex<crate::community::PullReceived>,
     /// With `SimSettings::record_community_decisions`, the community
     /// decisions not yet taken by the simulator (ADR 0047 §4.6).
     pub community_decisions: Mutex<Vec<crate::community_copies::CommunityDecision>>,
@@ -792,7 +813,22 @@ impl Node {
         let signer = Signer::load(&home)?;
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
+        // The owner's own replies are marked as they're stored. One made
+        // by a build before the mark gets it here, once.
+        db.mark_own_replies(&signer.identity())?;
+        db.set_level_salt(&blake3::derive_key(
+            LEVEL_SALT_CONTEXT,
+            &node_key.to_bytes(),
+        ))?;
         db.standing_log().set(sim.record_standing_events);
+        #[cfg(feature = "sim")]
+        if sim.record_standing_events {
+            db.record_gone()?;
+        }
+        #[cfg(feature = "sim")]
+        if let Some(to) = &sim.stored_records {
+            db.note_stored_in(to.clone());
+        }
         db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
@@ -1031,6 +1067,7 @@ impl Node {
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
+            placing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
@@ -1046,6 +1083,8 @@ impl Node {
             meetings: Mutex::new(Vec::new()),
             #[cfg(feature = "sim")]
             who_vouched_askers: Mutex::new(Vec::new()),
+            #[cfg(feature = "sim")]
+            pull_received: Default::default(),
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
             day_worker_candidates: Default::default(),
@@ -1188,6 +1227,7 @@ impl Node {
             }
         });
         let opened = tokio::spawn(crate::opened::sweep_loop(core.clone()));
+        let visits = tokio::spawn(crate::community_visit::sweep_loop(core.clone()));
         let hide_list = tokio::spawn(crate::hide_list::fetch_loop(core.clone()));
         let tag_groups = tokio::spawn(crate::groups::pass_loop(core.clone()));
         let mut tasks = vec![
@@ -1203,6 +1243,7 @@ impl Node {
             vouches,
             side,
             opened,
+            visits,
             hide_list,
             communities,
             checks,

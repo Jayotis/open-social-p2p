@@ -85,9 +85,7 @@ fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
 }
 
 fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
-    let body = CommunityBody::Delete(CommunityDelete {
-        object: target.id(),
-    });
+    let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
     sign(by, Some(community), body)
 }
 

@@ -9,10 +9,11 @@
 //! Alice changes her mind she signs a **withdrawal**; she can't delete the
 //! sponsorship.
 //!
-//! Placements come with stage 6, which also decides how a placement and a
-//! withdrawal are ordered. A withdrawal never undoes a thread already
-//! legitimately placed; it only stops later placements. Until stage 6 the
-//! records are taken in, checked and served, and nothing places with them.
+//! A post is placed with a sponsorship by its author ([`crate::placement`],
+//! ADR 0049, 6.1), and how a placement and a withdrawal are ordered is
+//! decided there: by whether two members' nodes saw the placement first.
+//! A withdrawal never undoes a thread already legitimately placed; it only
+//! stops later placements.
 //!
 //! As in [`crate::standing`], everything here is a function of the records
 //! and a time. **A sponsorship counts** by the evidence it names, alone
@@ -27,9 +28,9 @@
 //!
 //! **Stated limit:** a basis shows Alice could sponsor at the date the
 //! sponsorship gives, not when she really signed. A dishonest former
-//! Writer can date one inside the time her basis covers. Stage 6 must
-//! settle this, with the order of placements and withdrawals, before
-//! placements are enabled.
+//! Writer can date one inside the time her basis covers. A placement
+//! under it gets no honest receipt: a witness signs only if, by its own
+//! records, she could still sponsor now ([`crate::placement`]).
 
 use anyhow::{Result, ensure};
 use iroh_base::PublicKey;

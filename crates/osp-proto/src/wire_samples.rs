@@ -22,9 +22,10 @@ use crate::{
     BlobHash, BoundEndpoint, CommunityBody, CommunityId, CommunityRecord, EndpointAddr, EndpointId,
     ObjectId, Payload, SecretKey, SignedObject,
     binding::{EndpointBinding, EndpointKind},
+    closing::{ThreadClosure, ThreadReopening},
     community::{
         Beside, CommunityDelete, CommunityRequest, CommunityResponse, HeldRecord,
-        IntroductionOutcome, Participation, Scope, Withdrawal,
+        IntroductionOutcome, Participation, Scope, ThreadId, Withdrawal,
     },
     governance::{
         Acceptance, Approval, Change, Entry, Proposal, Resignation, Revision, RevisionRef,
@@ -35,6 +36,8 @@ use crate::{
         MachineRequest, MachineResponse,
     },
     object::CertifiedKey,
+    placement::{Authority, Placement, PlacementWithdrawal, Receipt},
+    reply::{Reply, ReplyText},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
         SocialRequest, SocialResponse,
@@ -381,7 +384,7 @@ fn community_samples() -> Vec<Sample> {
         (
             "Delete",
             ALICE,
-            CommunityBody::Delete(CommunityDelete { object: id(33) }),
+            CommunityBody::Delete(CommunityDelete::own(id(33))),
         ),
         (
             "Participation",
@@ -561,6 +564,124 @@ fn community_samples() -> Vec<Sample> {
             ALICE,
             CommunityBody::SponsorshipWithdrawal(SponsorshipWithdrawal {
                 sponsorship: id(51),
+            }),
+        ),
+        // A Writer's placement of her own post (ADR 0049, 6.1), with the
+        // files the post uses.
+        (
+            "Placement writer",
+            ALICE,
+            CommunityBody::Placement(Placement {
+                post: id(52),
+                media: vec![crate::community::CommunityMedia {
+                    blob: blob(3),
+                    size: 1_024,
+                }],
+                authority: Authority::Writer {
+                    writer_basis: WriterBasis::Founding,
+                    member_basis: vouchers.clone(),
+                },
+                after: None,
+            }),
+        ),
+        // Kim's, by Alice's sponsorship, after one of hers that wasn't
+        // confirmed.
+        (
+            "Placement sponsored",
+            KIM,
+            CommunityBody::Placement(Placement {
+                post: id(49),
+                media: Vec::new(),
+                authority: Authority::Sponsorship {
+                    sponsorship: id(51),
+                    sponsor: key(ALICE).public(),
+                },
+                after: Some(id(53)),
+            }),
+        ),
+        (
+            "Receipt",
+            ALICE,
+            CommunityBody::Receipt(Receipt {
+                placement: id(54),
+                member_basis: IssuerBasis::Founding,
+            }),
+        ),
+        // A newcomer's emoji reply to a post (ADR 0049, 6.2): no parent
+        // and no basis.
+        (
+            "Reply emoji",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: None,
+                declaration: id(33),
+                basis: None,
+                text: ReplyText::new([7; 16], "\u{1F44D}").hash().unwrap(),
+            }),
+        ),
+        // A text reply under another, by an author one member's node
+        // vouched for.
+        (
+            "Reply text",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: Some(id(56)),
+                declaration: id(33),
+                basis: Some(IssuerBasis::Vouchers {
+                    vouchers: vec![id(40)],
+                }),
+                text: ReplyText::new([7; 16], "It looks like blight.")
+                    .hash()
+                    .unwrap(),
+            }),
+        ),
+        // Stage 6.3 (ADR 0049): a post taken out of a community, a
+        // thread closed and reopened, and a post's own signed delete
+        // carried by another node, under a key made for it.
+        (
+            "PlacementWithdrawal",
+            KIM,
+            CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement: id(57) }),
+        ),
+        (
+            "ThreadClosure",
+            ALICE,
+            CommunityBody::ThreadClosure(ThreadClosure {
+                thread: ThreadId::from_bytes([55; 32]),
+                after: None,
+            }),
+        ),
+        (
+            "ThreadClosure after a reopening",
+            ALICE,
+            CommunityBody::ThreadClosure(ThreadClosure {
+                thread: ThreadId::from_bytes([55; 32]),
+                after: Some(id(58)),
+            }),
+        ),
+        (
+            "ThreadReopening",
+            ALICE,
+            CommunityBody::ThreadReopening(ThreadReopening { closure: id(59) }),
+        ),
+        (
+            "Delete carried",
+            ALICE,
+            CommunityBody::Delete(CommunityDelete {
+                object: id(57),
+                proof: Some(Box::new(
+                    SignedObject::sign(
+                        &key(KIM),
+                        &Payload::Delete(Delete {
+                            actor: key(KIM).public(),
+                            object: id(49),
+                            published: at(5),
+                        }),
+                    )
+                    .unwrap(),
+                )),
             }),
         ),
     ];
@@ -1027,10 +1148,59 @@ fn message_samples() -> Vec<Sample> {
                         record(
                             ALICE,
                             Some(c),
-                            CommunityBody::Delete(CommunityDelete { object: id(33) }),
+                            CommunityBody::Delete(CommunityDelete::own(id(33))),
                         )
                         .unwrap(),
                     ),
+                    post: None,
+                    text: None,
+                    withdrawal: None,
+                }],
+            },
+        ),
+        // A placement comes with its post beside it (ADR 0049, 6.1). The
+        // record here stands in for the placement.
+        sent(
+            "Community answer Records beside post",
+            &Cr::Records {
+                records: vec![
+                    record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
+                ],
+                beside: vec![Beside {
+                    record: id(33),
+                    delete: None,
+                    text: None,
+                    post: Some(
+                        SignedObject::sign(
+                            &key(KIM),
+                            &Payload::Note(Note {
+                                actor: key(KIM).public(),
+                                content: "The first crocuses are out.".into(),
+                                published: at(0),
+                                attachment: Vec::new(),
+                                in_reply_to: None,
+                            }),
+                        )
+                        .unwrap(),
+                    ),
+                    withdrawal: None,
+                }],
+            },
+        ),
+        // A reply comes with its text and salt beside it (ADR 0049, 6.2).
+        // The record here stands in for the reply.
+        sent(
+            "Community answer Records beside text",
+            &Cr::Records {
+                records: vec![
+                    record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
+                ],
+                beside: vec![Beside {
+                    record: id(33),
+                    delete: None,
+                    post: None,
+                    text: Some(ReplyText::new([7; 16], "It looks like blight.")),
+                    withdrawal: None,
                 }],
             },
         ),

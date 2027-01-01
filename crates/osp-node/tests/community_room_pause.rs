@@ -188,9 +188,7 @@ async fn a_pause_for_room_ends_when_room_returns_and_the_owners_pause_never_does
         })
         .collect();
     for taken_back in &notes[..3] {
-        let body = CommunityBody::Delete(CommunityDelete {
-            object: taken_back.id(),
-        });
+        let body = CommunityBody::Delete(CommunityDelete::own(taken_back.id()));
         write(&alices_node, &sign(&alice, Some(gardeners), body));
     }
     let alices = content(&alices_node, &gardeners);

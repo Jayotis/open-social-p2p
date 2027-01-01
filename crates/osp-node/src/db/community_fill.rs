@@ -411,13 +411,14 @@ mod tests {
             crate::db::community::record_of_live_row(&db.conn(), &record);
             db.conn()
                 .execute(
-                    "INSERT INTO community_media (record, community, blob, size)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO community_media (record, community, blob, size, published_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         record,
                         c.to_string(),
                         blob(n).to_string(),
-                        i64::from(n) * 1000
+                        i64::from(n) * 1000,
+                        now - age * DAY
                     ],
                 )
                 .unwrap();
