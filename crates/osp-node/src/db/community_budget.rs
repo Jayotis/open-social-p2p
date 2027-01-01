@@ -46,7 +46,7 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Db, community_holds::NOT_OWN, refresh_class};
+use super::{Db, community_discussion::DISCUSSION, community_holds::NOT_OWN, refresh_class};
 
 /// Most former subscriptions whose remains are kept.
 pub(crate) const MAX_FORMER: usize = 100;
@@ -58,9 +58,18 @@ pub(crate) const TOMBSTONE_BYTES: u64 = 192;
 /// The room the node gave a record before checking it (ADR 0047 §4.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Admission {
-    /// Bytes of ordinary records to remove first, by community, in the
-    /// record's own transaction once it has passed every check.
+    /// Bytes of records to remove first, by community, in the record's
+    /// own transaction once it has passed every check: discussion is
+    /// asked before the ordinary records, which come before it in the
+    /// order of room (ADR 0049, 6.0d).
     pub removals: Vec<(CommunityId, u64)>,
+    /// Only discussion is asked for `removals`: an ordinary record takes
+    /// discussion's room and never another ordinary record's.
+    pub only_discussion: bool,
+    /// Discussion's half in each community of `removals`, which the
+    /// newcomers' sure tenth is reckoned from. One not given counts as
+    /// nothing: every newcomer's reply goes before a member's.
+    pub halves: Vec<(CommunityId, u64)>,
     /// Former subscriptions whose remains go first, the same way.
     pub former: Vec<CommunityId>,
     /// Bytes of copies to let go, the same way: records come before copies
@@ -78,8 +87,39 @@ pub(crate) struct Admission {
     pub owner: Option<String>,
     /// The record is the owner's own: her records aren't removed for it.
     pub own: bool,
+    /// Bytes of the record the budget didn't have when room was taken for
+    /// it, which what's removed for it makes up. The node's count of the
+    /// budget left settles by it; the store doesn't read it.
+    pub short: u64,
     /// No room at all: check it, store nothing, and say whether it passed.
     pub check_only: bool,
+    /// The record is discussion's, and this is its community's room
+    /// for it this round: the store makes the room by discussion's own
+    /// rules, once the record has passed its checks (ADR 0049, 6.0d).
+    pub discussion: Option<super::community_discussion::DiscussionRoom>,
+    /// What of discussion's that is here needs the record.
+    pub needed: Needed,
+    /// Whoever asks has it in hand while what it lacks is fetched: a reply
+    /// that could be stored but for that waits only in room nothing uses
+    /// (`Received::NoRoomToWait`).
+    pub in_hand: bool,
+}
+
+/// Whether a reply that is here needs a record of discussion, and how it
+/// then takes its room (ADR 0049, 6.0d, amended 2026-12-30).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Needed {
+    /// None does: a list offered it, say.
+    #[default]
+    No,
+    /// A reply waits here for it, or for one under it: it was fetched as
+    /// that one's context, and is stored by itself. It takes room in its
+    /// own part, and no newer reply of its author's is held against it.
+    Context,
+    /// It's of a line that's stored whole or not at all, and the room for
+    /// it was made (`community_line`). `members`: as a member's reply has
+    /// it, whoever's this is.
+    Line { members: bool },
 }
 
 /// A part of a community's records that gives room back when the budget
@@ -133,7 +173,9 @@ pub(crate) struct Given {
 /// A community's ordinary records, as a part the budget asks for room:
 /// deleted targets first, then the oldest, others' before the owner's
 /// (`owner`), and hers not at all when the room is for a record of her own
-/// (`keep_owner`). See `remove_ordinary_in`.
+/// (`keep_owner`). See `remove_ordinary_in`. Discussion's records aren't
+/// among them: it answers for itself (`community_discussion::Discussion`),
+/// and is asked first.
 pub(crate) struct OrdinaryRecords<'a> {
     pub owner: Option<&'a str>,
     pub keep_owner: bool,
@@ -146,7 +188,7 @@ impl GivesRoom for OrdinaryRecords<'_> {
     fn would_give(&self, tx: &Transaction, community: &str, _need: u64) -> Result<u64> {
         let ordinary = format!(
             "SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
-             WHERE r.community = ?1 AND NOT {ESSENTIAL}"
+             WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {DISCUSSION}"
         );
         let bytes: i64 = match self.owner.filter(|_| self.keep_owner) {
             Some(owner) => tx.query_row(
@@ -173,6 +215,8 @@ impl GivesRoom for OrdinaryRecords<'_> {
 pub(crate) struct Admitted {
     pub received: crate::community::Received,
     pub freed: Vec<(CommunityId, u64)>,
+    /// Of `freed`, what discussion gave to a record that isn't its own.
+    pub talk: Vec<(CommunityId, u64)>,
     /// The copies let go for it.
     pub copies: Vec<LetGo>,
 }
@@ -196,6 +240,8 @@ pub(crate) struct LetGo {
 #[derive(Debug, Default)]
 pub(crate) struct Freed {
     pub records: Vec<(CommunityId, u64)>,
+    /// Of `records`, what discussion gave to a record that isn't its own.
+    pub talk: Vec<(CommunityId, u64)>,
     pub copies: Vec<LetGo>,
 }
 
@@ -224,11 +270,27 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// because a held record is kept with it (`community_walk.handed_over`),
 /// isn't essential whatever names it or whatever its walk found.
 ///
-/// The triggers of `KEPT_WITH_STEP` say the same in SQL of their own.
+/// Two more aren't essential from stage 6.2 (change 2). A delete in the
+/// discussion scope is a delete of a reply: it's held with its record,
+/// counted as discussion and let go with it (6.0g). And a participation
+/// declaration is essential only when it's the owner's own: another
+/// subscriber's is here as the evidence of her replies
+/// (`community_records.evidence`) and goes with the last of them.
+///
+/// And one from stage 6.3: a delete of a placement that was stored with
+/// it (`community_records.with_target`) is held with the placement, an
+/// ordinary record, and goes with it. One that came before its placement,
+/// which only a founder's or a member's can, is essential as any early
+/// delete is, and stays so.
+///
+/// The triggers of `THREADS_STEP` say the same in SQL of their own, as
+/// those of `REPLIES_STEP` and `KEPT_WITH_STEP` did before it.
 const ESSENTIAL: &str = "(r.id = r.community
-    OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
-                  'membership_reactivation', 'writer_recognition', 'writer_acceptance',
-                  'writer_resignation', 'sponsorship_withdrawal')
+    OR r.kind IN ('withdrawal', 'membership_withdrawal', 'membership_reactivation',
+                  'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                  'sponsorship_withdrawal')
+    OR (r.kind = 'delete' AND r.scope IS NOT 'discussion' AND NOT r.with_target)
+    OR (r.kind = 'participation' AND NOT r.evidence)
     OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
          OR (r.kind = 'membership_voucher'
              AND EXISTS (SELECT 1 FROM community_walk w
@@ -739,7 +801,8 @@ pub(super) const KEPT_WITH_STEP: &str = "
 /// What a former subscription may keep at most: its founding record, the
 /// owner's own declarations and, from 5.3c, the owner's own membership
 /// withdrawals and reactivations (ADR 0047 §4.5 item 6).
-const REMAINS: &str = "(r.id = r.community OR r.kind IN ('participation', 'withdrawal')
+const REMAINS: &str = "(r.id = r.community
+    OR (r.kind IN ('participation', 'withdrawal') AND NOT r.evidence)
     OR r.id IN (SELECT id FROM membership_own))";
 
 /// Bytes of a community's records.
@@ -763,8 +826,11 @@ fn kept_record_bytes(conn: &Connection, community: &CommunityId) -> Result<Recor
         )
         .optional()?;
     let (all, essential) = kept.unwrap_or((0, 0));
+    // With what discussion holds beside its records: replies' texts and
+    // its tombstones (ADR 0049, 6.0d). None of it is essential.
+    let beside = super::community_discussion::held(conn, &community.to_string())?.beside_records();
     Ok(RecordBytes {
-        all: all.max(0) as u64,
+        all: all.max(0) as u64 + beside,
         essential: essential.max(0) as u64,
     })
 }
@@ -791,8 +857,10 @@ fn summed_record_bytes(conn: &Connection, community: &CommunityId) -> Result<Rec
         params![community.to_string(), TOMBSTONE_BYTES as i64],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let beside =
+        super::community_discussion::summed(conn, &community.to_string())?.beside_records();
     Ok(RecordBytes {
-        all: all.max(0) as u64,
+        all: all.max(0) as u64 + beside,
         essential: essential.max(0) as u64,
     })
 }
@@ -1294,8 +1362,13 @@ impl Db {
             "UPDATE community_subscriptions SET behind = 0 WHERE community = ?1",
             params![c],
         )?;
+        // Not discussion's lists: none of its records makes a community
+        // behind, and it lists again by its own rule, once the room that
+        // was short is free (`Db::discussion_room_given`). Started over
+        // here, every reply refused for room was fetched again from every
+        // peer.
         tx.execute(
-            "DELETE FROM community_cursors WHERE community = ?1",
+            "DELETE FROM community_cursors WHERE community = ?1 AND scope <> 'discussion'",
             params![c],
         )?;
         tx.commit()?;
@@ -1332,7 +1405,7 @@ fn remove_all_but(
                 "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
                  SELECT r.community, r.target, r.actor FROM community_records r
                  WHERE r.community = ?1 AND r.kind = 'delete' AND r.target IS NOT NULL
-                   AND NOT ({keep})"
+                   AND r.scope IS NOT 'discussion' AND NOT r.with_target AND NOT ({keep})"
             ),
             params![community],
         )?;
@@ -1355,6 +1428,19 @@ fn remove_all_but(
         remove_record(tx, community, id)?;
         freed += (*bytes).max(0) as u64;
     }
+    // Discussion's tombstones go with it: they're its own, bounded by its
+    // room, and a community with no records has none (ADR 0049, 6.0a:
+    // stage 6 adds nothing that outlasts a pause). After the records: a
+    // deleted post's placement leaves its tombstone as it goes (6.3).
+    tx.execute(
+        "DELETE FROM community_reply_tombstones WHERE community = ?1",
+        params![community],
+    )?;
+    // And what was kept about reading its threads (6.4): the entries for
+    // replies let go, the marks, and the peers remembered.
+    super::community_reading::forget(tx, community)?;
+    // Whose talk went for room, and wouldn't come in another's place.
+    super::community_horizon::forget(tx, community)?;
     let waiting: Vec<String> = tx
         .prepare("DELETE FROM community_pending WHERE community = ?1 RETURNING id")?
         .query_map(params![community], |r| r.get(0))?
@@ -1419,7 +1505,8 @@ fn remove_ordinary_in(
     };
     let sql = format!(
         "SELECT r.id, r.bytes FROM community_records r
-         WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {KEPT_WITH_ONE} {keep}
+         WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {KEPT_WITH_ONE}
+           AND NOT {DISCUSSION} {keep}
          ORDER BY r.actor = ?2,
                   EXISTS (SELECT 1 FROM community_records d
                           WHERE d.kind = 'delete' AND d.target = r.id
@@ -1456,12 +1543,15 @@ fn remove_ordinary_in(
 /// records come before copies). The files the owner opened within their
 /// share of `media_room`, the community's room less its records, go last;
 /// those past it go with the automatic copies (amended 2026-12-12). The
-/// owner's own files stay, as ever. Returns what went.
+/// owner's own files stay, as ever. With `spare_opened`, those opened
+/// files within their share stay too: discussion never takes their place
+/// (ADR 0049, 6.0d). Returns what went.
 pub(super) fn release_copies_in(
     tx: &Transaction,
     community: &CommunityId,
     need: u64,
     media_room: u64,
+    spare_opened: bool,
 ) -> Result<LetGo> {
     let mut gone = LetGo {
         community: *community,
@@ -1486,6 +1576,9 @@ pub(super) fn release_copies_in(
         .collect::<rusqlite::Result<_>>()?;
     // Stable: each group keeps the least lately used first.
     rows.sort_by_key(|(hash, _, _)| in_place.contains(hash));
+    if spare_opened {
+        rows.retain(|(hash, _, _)| !in_place.contains(hash));
+    }
     for (hash, size, used_ms) in rows {
         if gone.bytes >= need {
             break;
@@ -1507,6 +1600,8 @@ pub(super) fn release_copies_in(
 
 /// Removes one record and what the views derived from it.
 pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
+    #[cfg(feature = "sim")]
+    super::discussion_gone::receipt(tx, community, id)?;
     tx.execute("DELETE FROM community_records WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_live WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_media WHERE record = ?1", params![id])?;
@@ -1531,7 +1626,7 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
 
 /// This node's own cursors for `community` start again, so with room it
 /// fetches back what it removed.
-fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
+pub(super) fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM community_cursors WHERE community = ?1",
         params![community],

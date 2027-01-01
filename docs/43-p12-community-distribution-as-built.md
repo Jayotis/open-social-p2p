@@ -494,6 +494,8 @@ Nothing in ordinary distribution doubts a node's honesty for saying it doesn't h
 4. files the owner opened, up to half the room for media;
 5. copies fetched automatically.
 
+Stage 6.2 puts a community's discussion between 3 and 4. It shares what's left after the records with the files, split at half ([ADR 0049](decisions/0049-community-threads-and-replies.md#60d-room-discussion-and-files), 6.0d).
+
 **Files the owner opened take at most half the room for media,** in bytes. Past that, the ones opened least lately lose their place and become ordinary copies. Nothing is deleted then: they go only when room is needed. Opening one again gives it back its place.
 
 **Turnover.** When a wanted file doesn't fit:
@@ -516,7 +518,7 @@ Nothing in ordinary distribution doubts a node's honesty for saying it doesn't h
 
 Stage 5 ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md)) reads stage 4, and stage 4 grants nothing by itself.
 
-- When a pull brings a record Kim's node lacked and it passes its checks, or a fetch completes a file it lacked, her node notes the serving endpoint's work for that day. It then asks that endpoint `worker`, whose work it was. That's the only credit: asking, announcing, answering `have`, holding and notifying earn nothing.
+- When a pull brings a record Kim's node lacked and it passes its checks, or a fetch completes a file it lacked, her node notes the serving endpoint's work for that day. A record counts once everything that came in the same answer has been checked, and only if none of it was refused (2026-12-30). It counts only if a recognized member's standing is behind it, and from when that's established: for most as it's stored, and for a voucher or a record that names some, such as a receipt or a sponsorship, once those are walked (2026-12-31, [ADR 0048](decisions/0048-community-standing-and-sponsorship.md#which-records-are-work)). In any case it's work of the day it came on. Her node then asks that endpoint `worker`, whose work it was. That's the only credit: asking, announcing, answering `have`, holding and notifying earn nothing.
 - The partner record keeps who served Kim's node, by direction and day.
 - Bad data in a community's file ends that endpoint's work eligibility with Kim's node for 30 days.
 - Membership vouchers and the records standing is derived from are community records: they take room in the budget as records do.
@@ -531,7 +533,7 @@ The budget and standing called into each other, and this document asked for a re
 2. **What would you let go next?**
 3. **Let go of this many bytes.**
 
-Two parts answer today. **The community's ordinary records** give their deleted targets first, then the oldest, others' before the owner's, and hers not at all when the room is for a record of her own. **Standing** gives its expired vouchers, the oldest first. Stage 6's discussion will be the third.
+Two parts answer today. **The community's ordinary records** give their deleted targets first, then the oldest, others' before the owner's, and hers not at all when the room is for a record of her own. **Standing** gives its expired vouchers, the oldest first. Stage 6.2's discussion is the third: newcomers' replies past their tenth, then the oldest replies nothing answers, never the owner's own. It's asked before the ordinary records, wherever they're asked.
 
 **What the review looked at, and what became of each.**
 
@@ -540,7 +542,7 @@ Two parts answer today. **The community's ordinary records** give their deleted 
 | The round's fit let standing's oldest expired vouchers go when a community's essential records didn't fit its share | The budget called standing's own removal, and the rule "enough to fit, or nothing and the community is paused" sat inside standing | Changed. The budget asks standing what it would give, decides, and then asks it to let go. The rule is the budget's |
 | A checked record that needs room removes ordinary records in its own transaction | It reached the removal directly, beside the round's fit | Changed. It asks the same part the round's fit asks |
 | Standing removes vouchers by rules of its own: one its walk refused, one that lost its period to a lower ID, one that no voucher names 60 days after its date | These aren't for room. Nobody but standing can say when they apply | Kept as standing's own. The budget isn't asked and needn't be told: each community's byte totals are kept in the transaction of any change to its records, whoever makes it |
-| The room each community has for records in a round is worked out once a round and held in memory | Between rounds, a removal by standing leaves it counting more than is held | Kept. Until the next round it may pass over a record that would have fit, or let an ordinary record go for an essential one when it needn't have. It never lets a community go over |
+| The room each community has for records in a round is worked out once a round and held in memory | Between rounds, a removal by standing leaves it counting more than is held | Kept. Until the next round it may pass over a record that would have fit, or let an ordinary record go for an essential one when it needn't have. It was said here that it never lets a community go over. Stage 6.2 found that it could, by the bytes a record lacked when its room was taken, until the next round's fit: 4,632 bytes on a node with 200,000, in a test of a busy thread. Corrected there ([ADR 0049](decisions/0049-community-threads-and-replies.md#what-the-node-tests-corrected)) |
 | A voucher comes in as an ordinary record and becomes essential when its walk finds it valid | So essential bytes grow without passing the gate, and the reserve of a fifth doesn't bound them | Kept, as ADR 0048 has it. The share bounds them: past it, the round's fit asks standing, and pauses the community if that isn't enough |
 | The condition that says which records are essential reads standing's walk: its verdict and, since change 1, whether standing handed the voucher over | One condition in one place, and the kept totals follow it by triggers | Kept. A change to it needs a migration that makes the triggers again |
 | The owner is told when a node keeps only recent membership history | The budget's report reads a date on the subscription, which standing sets when it gives vouchers up and a pause for room clears | Kept |
@@ -789,6 +791,8 @@ An earlier sign fits it: in a small simulated community on 2026-12-17 ([#522](ht
 - **Who isn't affected.** Someone who replies, or places a post with a sponsorship, has pulled a record to do it, so their node has introduced itself.
 
 **To settle with 6.1:** whether a placement should wait until a peer has taken the node's introduction, so that its 24 hours don't begin before anyone can hear of it.
+
+**Settled with 6.1's draft on 2026-12-26** ([ADR 0049](decisions/0049-community-threads-and-replies.md#decided-when-a-placement-is-signed)). An accepted introduction isn't a sign that anyone pulls, so it's the wrong thing to wait for. Instead the author's node holds the placement, unsigned, until some node has read the community's list of posts from it in the last 24 hours, and signs it then. So a placement by someone not yet heard waits, where it would have failed after a day. Alone in a community, Alice's request waits too, for a peer's membership list as well as for a reader.
 
 ### Discovery isn't read from a node built before discussion (2026-12-25, to resolve before the discovery scope gains records)
 

@@ -205,6 +205,93 @@ impl Core {
             } => ClientResponse::Sponsored {
                 sponsorship: self.sponsor(&community, post, author)?,
             },
+            ClientRequest::CommunityPlace { community, post } => {
+                match self.place(&community, post)? {
+                    Some(placement) => ClientResponse::Placed { placement },
+                    None => ClientResponse::PlacementWaits {
+                        waiting: self
+                            .placement_waiting(&community, &post)?
+                            .context("the placement neither waits nor was signed")?,
+                    },
+                }
+            }
+            ClientRequest::CommunityPlaceCancel { community, post } => {
+                self.cancel_placing(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityReply {
+                community,
+                post,
+                parent,
+                text,
+            } => ClientResponse::Replied {
+                reply: self.community_reply(&community, post, parent, text)?,
+            },
+            ClientRequest::CommunityReplyDelete { community, reply } => {
+                self.community_reply_delete(&community, reply)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThread { community, post } => {
+                let (replies, reading) = self.community_thread(&community, &post)?;
+                ClientResponse::CommunityThread { replies, reading }
+            }
+            ClientRequest::CommunityVisit { community, from } => {
+                let visited = self.visit_community(&community, from).await?;
+                ClientResponse::CommunityVisited {
+                    name: visited.name,
+                    threads: visited.threads,
+                    more: visited.more,
+                    full: visited.full,
+                }
+            }
+            ClientRequest::CommunityVisitThread {
+                community,
+                post,
+                from,
+            } => {
+                let (replies, more, full) = self.visit_thread(&community, &post, from).await?;
+                ClientResponse::CommunityVisitedThread {
+                    replies,
+                    more,
+                    full,
+                }
+            }
+            ClientRequest::CommunityVisitForget { community } => {
+                self.forget_visit(&community)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadOpen { community, post } => {
+                let page = self.open_thread(&community, &post).await?;
+                ClientResponse::CommunityThreadOpened {
+                    stored: page.stored as u32,
+                    not_kept: page.not_kept as u32,
+                    replies: page.replies as u32,
+                    recovered: page.recovered as u32,
+                    reading: page.reading,
+                }
+            }
+            ClientRequest::CommunityPlacements { community, post } => {
+                let (placements, waiting) = self.placements(&community, &post)?;
+                let (state, closed) = self.post_state(&community, &post)?;
+                ClientResponse::Placements {
+                    placements,
+                    waiting,
+                    post: state,
+                    closed,
+                }
+            }
+            ClientRequest::CommunityWithdraw { community, post } => {
+                self.withdraw_placement(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadClose { community, post } => {
+                self.close_thread(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThreadReopen { community, post } => {
+                self.reopen_thread(&community, &post)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityWithdrawSponsorship {
                 community,
                 sponsorship,

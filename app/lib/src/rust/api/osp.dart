@@ -1123,7 +1123,8 @@ class CommunityList {
 class CommunityMembershipState {
   final CommunityStanding standing;
 
-  /// When it lapsed, or when she left, in Unix milliseconds.
+  /// When it lapsed, or when she left, in Unix milliseconds. None for a
+  /// lapse whose date her node no longer has.
   final PlatformInt64? sinceMs;
 
   /// When she's a member again after leaving, in Unix milliseconds. None

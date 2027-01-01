@@ -55,6 +55,30 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Built on 2026-12-19, accepted for the prototype on 2026-12-23 ([the acceptance](../44-p12-4-7-app-requirements.md#stage-47-accepted-for-the-prototype-2026-12-23)). Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
 
+## Amendment (2027-01-01): a profile goes with a reply only if its author said so
+
+**Decided by the maintainer on 2027-01-01,** in the review of [Doc 46](../46-p12-6-6-app-requirements.md): "explicit consent to distribute a profile, with disclosure of what the profile contains. Reacting alone must not silently authorize distribution." It extends the rule of 2026-12-10 ([reaching the author](#amendment-2026-12-10-ordinary-distribution-now-preservation-later), item 5), by which only people with a post in a community have their profile passed on there. That rule stays: posting is consent, and the app says what goes along before someone's first post in a community. Not built yet.
+
+**What a profile holds,** and what the app names before it asks: the name and picture, the text and links its owner put on it, the home nodes it names, and how those are reached (ADRs 0024 and 0032).
+
+**The yes is in what the person signs.** A reply or a reaction carries `profile: true` if its author agreed for that community ([ADR 0049, 6.2](0049-community-threads-and-replies.md#62-replies)). One without it means no. So every node reads the same answer from a record it holds. A node that has someone's profile for another reason, as their follower does, never takes that as leave to pass it on here.
+
+| What a node holds of someone in the community | May it pass their profile on there? |
+| --- | --- |
+| A live post | Yes, as before |
+| No live post, and their newest live reply says yes | Yes |
+| No live post, and their newest live reply doesn't | No |
+| Nothing live | No |
+
+- **The newest** is the one with the latest signed date, then the highest ID. Live is held, and not taken back by its author.
+- **Asking, answering and checking** are as in item 5: from the community's media endpoint with its binding, 16 people to a question, kept apart from followed people's profiles and out of every list and search. Authors of posts come first in a question, since files are reached through their profiles.
+- **A node keeps at most 500 repliers' profiles for a community** (provisional), those who wrote last. Free identities can each have a profile, and none of them may push out an author's.
+- **The profile goes when its last reason does.**
+
+**Taking it back.** The owner can change the answer at any time. Their node then gives the profile to nobody there on account of a reply, and what they write from then on doesn't carry the yes. Another node stops passing it on, and drops its copy, once it holds something they wrote since, or nothing of theirs that said yes.
+
+**Limits.** A node that gets neither keeps what it has, and no rule reaches a copy somebody made. Nodes that hold different replies of one person can answer differently for a while. In `profiles`, the question and its answer are as they were: an older node gives the profiles of people with posts, and nobody else's.
+
 ## Amendment (2026-12-26): the founding record a check brought counts as served
 
 **Authorized by the maintainer on 2026-12-26,** after the wait it ends was seen on real nodes. [Doc 43](../43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26) has the case, and what is left of it for stage 6.1.
@@ -2997,7 +3021,7 @@ Kim's node keeps three kinds of relationship with the nodes of a community, each
 **Partners.** ADR 0023's tables, with the community as the swarm: the swarm key is `community:` and the community ID, so it can never be mistaken for an author's key. Two kinds of work make a partner:
 
 - **Media:** a complete download of a community file, every chunk checked, either way, as now.
-- **Records:** a `get` answer whose records all passed the checking path and that Kim lacked. Records she already had, or that failed, count for nothing. Each record counts as its size in bytes.
+- **Records:** a `get` answer whose records all passed the checking path and that Kim lacked. Records she already had, or that failed, count for nothing. Each record counts as its size in bytes. A record counts only if a recognized member's standing is behind it. A voucher or a receipt is checked after it's stored, and counts with what came beside it once it's found valid ([ADR 0048](0048-community-standing-and-sponsorship.md#which-records-are-work), amended 2026-12-30 and 2026-12-31).
 
 The rest is ADR 0023's: at most 4 partners and 16 on record per community, each direction and its days kept apart, fading with ADR 0011's record. Stage 5 reads "served me, on which days" from this record for vouching; stage 4 only keeps it. A partner is a record of work and nothing more (aim 5).
 

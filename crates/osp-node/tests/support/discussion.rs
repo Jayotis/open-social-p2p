@@ -14,7 +14,8 @@
 //! says another author wrote each remark, or dates each remark earlier or
 //! later than it's signed. Records themselves it can't change: they're
 //! signed. Or it stands for a node built before stage 6, which can't read
-//! a request for discussion and ends the connection on one.
+//! a request for discussion and ends the connection on one, or for a node
+//! the connection to which is lost when it's asked for a path.
 
 #![allow(dead_code)]
 
@@ -163,9 +164,7 @@ pub fn remark_with(
 
 /// `by`'s delete of `target`, dated now, not written anywhere yet.
 pub fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
-    let body = CommunityBody::Delete(CommunityDelete {
-        object: target.id(),
-    });
+    let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
     sign(by, Some(community), body, now())
 }
 
@@ -228,6 +227,23 @@ pub enum Lie {
     /// discussion, a path or a thread, and ends the connection on one, as
     /// a node does with any request it can't read.
     OldBuild,
+    /// No lie: the connection to it is lost when it's asked for a path.
+    /// Its lists and what it's asked to fetch come as the node behind it
+    /// gives them.
+    LosesPaths,
+    /// No lie: everything comes as the node behind it gives it. A peer
+    /// the test can watch (`Liar::asked`).
+    Watches,
+    /// No lie: it lists a community's content this many records to a
+    /// page, as a node may, and says the list goes on.
+    Pages(usize),
+    /// Its list of any thread is empty, and it says the list ends there.
+    NoThreads,
+    /// It lists what the node behind it lists, and once it has been
+    /// asked for a thread it sends no record it's asked for. (Before
+    /// that it answers as the node behind it does, or no node would
+    /// take it for a peer of the community.)
+    Withholds,
 }
 
 /// A peer that lies in its lists, in front of a real node (module docs).
@@ -238,6 +254,47 @@ pub struct Liar {
     lie: Lie,
     /// The records it was asked for in `get`s.
     fetched: Arc<Mutex<Vec<ObjectId>>>,
+    /// The endpoint each request came from, and the request's kind.
+    asked: Arc<Mutex<Vec<(EndpointId, &'static str)>>>,
+    /// Replies it adds to every thread it lists, with the text it sends
+    /// beside each: ones the node behind it doesn't hold.
+    added: Arc<Mutex<Vec<(SignedObject, osp_proto::reply::ReplyText)>>>,
+    /// The pages of discussion it was asked for since the last look
+    /// (`Liar::pages`).
+    pages: Arc<Mutex<Vec<Page>>>,
+    /// The most records of discussion it lists to a page, if it lists
+    /// fewer than the node behind it does.
+    page: Arc<Mutex<Option<usize>>>,
+    /// The answer it holds back, until it has (`Liar::holds`).
+    held: Arc<Mutex<Option<Arc<Held>>>>,
+}
+
+/// An answer a peer holds back until the test lets it go.
+#[derive(Debug)]
+pub struct Held {
+    record: ObjectId,
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+impl Held {
+    /// Returns once the peer was asked for the record.
+    pub async fn asked(&self) {
+        self.asked.notified().await;
+    }
+
+    pub fn let_go(&self) {
+        self.go.notify_one();
+    }
+}
+
+/// A page of a peer's list of discussion: what it was asked with, and
+/// what it listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub after: u64,
+    pub since_ms: Option<i64>,
+    pub listed: Vec<ObjectId>,
 }
 
 impl ProtocolHandler for Liar {
@@ -246,6 +303,16 @@ impl ProtocolHandler for Liar {
             let Ok(mut req) = read_frame::<_, CommunityRequest>(&mut recv).await else {
                 break;
             };
+            let kind = match &req {
+                CommunityRequest::Ids { .. } => "ids",
+                CommunityRequest::Get { .. } => "get",
+                CommunityRequest::Path { .. } => "path",
+                CommunityRequest::Thread { .. } => "thread",
+                CommunityRequest::Introduce { .. } => "introduce",
+                CommunityRequest::Peers { .. } => "peers",
+                _ => "other",
+            };
+            self.asked.lock().unwrap().push((conn.remote_id(), kind));
             let discussion = matches!(
                 &req,
                 CommunityRequest::Ids {
@@ -261,6 +328,10 @@ impl ProtocolHandler for Liar {
             if matches!(self.lie, Lie::OldBuild) && unread {
                 break;
             }
+            if matches!(self.lie, Lie::LosesPaths) && matches!(&req, CommunityRequest::Path { .. })
+            {
+                break;
+            }
             if let (Lie::IgnoresSince, true, CommunityRequest::Ids { since_ms, .. }) =
                 (self.lie, discussion, &mut req)
             {
@@ -269,13 +340,105 @@ impl ProtocolHandler for Liar {
             let answer = match &req {
                 CommunityRequest::Get { ids, .. } => {
                     self.fetched.lock().unwrap().extend(ids.iter().copied());
-                    self.pass_on(&req).await
+                    let mut answer = self.pass_on(&req).await;
+                    let held = self
+                        .held
+                        .lock()
+                        .unwrap()
+                        .take_if(|held| ids.contains(&held.record));
+                    if let Some(held) = held {
+                        held.asked.notify_one();
+                        held.go.notified().await;
+                    }
+                    let listed = self
+                        .asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(_, k)| *k == "thread");
+                    if let (Lie::Withholds, true, CommunityResponse::Records { records, beside }) =
+                        (self.lie, listed, &mut answer)
+                    {
+                        records.clear();
+                        beside.clear();
+                    }
+                    if let CommunityResponse::Records { records, beside } = &mut answer {
+                        for (obj, text) in self.added.lock().unwrap().iter() {
+                            if ids.contains(&obj.id()) {
+                                records.push(obj.clone());
+                                beside.push(osp_proto::community::Beside {
+                                    record: obj.id(),
+                                    delete: None,
+                                    post: None,
+                                    text: Some(text.clone()),
+                                    withdrawal: None,
+                                });
+                            }
+                        }
+                    }
+                    answer
+                }
+                CommunityRequest::Thread { .. } if matches!(self.lie, Lie::NoThreads) => {
+                    let mut answer = self.pass_on(&req).await;
+                    if let CommunityResponse::Ids { records, more, .. } = &mut answer {
+                        records.clear();
+                        *more = false;
+                    }
+                    answer
+                }
+                CommunityRequest::Thread { .. } if !self.added.lock().unwrap().is_empty() => {
+                    let mut answer = self.pass_on(&req).await;
+                    if let CommunityResponse::Ids { records, .. } = &mut answer {
+                        let last = records.last().map_or(1_000_000, |r| r.seq);
+                        let added = self.added.lock().unwrap();
+                        for (seq, (obj, _)) in (last + 1..).zip(added.iter()) {
+                            records.push(osp_proto::community::HeldRecord {
+                                seq,
+                                id: obj.id(),
+                                kind: "reply".into(),
+                                author: Some(obj.signer()),
+                                published_ms: None,
+                                target: None,
+                            });
+                        }
+                    }
+                    answer
                 }
                 CommunityRequest::Ids { .. }
                 | CommunityRequest::Path { .. }
                 | CommunityRequest::Thread { .. } => {
                     let mut answer = self.pass_on(&req).await;
-                    if discussion && let CommunityResponse::Ids { records, .. } = &mut answer {
+                    if let (
+                        Lie::Pages(page),
+                        CommunityRequest::Ids {
+                            scope: Scope::Content,
+                            ..
+                        },
+                        CommunityResponse::Ids { records, more, .. },
+                    ) = (self.lie, &req, &mut answer)
+                        && records.len() > page
+                    {
+                        records.truncate(page);
+                        *more = true;
+                    }
+                    if discussion && let CommunityResponse::Ids { records, more, .. } = &mut answer
+                    {
+                        if let Some(page) = *self.page.lock().unwrap()
+                            && records.len() > page
+                        {
+                            records.truncate(page);
+                            *more = true;
+                        }
+                        if let CommunityRequest::Ids {
+                            after, since_ms, ..
+                        } = &req
+                        {
+                            self.pages.lock().unwrap().push(Page {
+                                after: *after,
+                                since_ms: *since_ms,
+                                listed: records.iter().map(|r| r.id).collect(),
+                            });
+                        }
                         for r in records.iter_mut() {
                             let delete = r.kind == "delete";
                             match self.lie {
@@ -284,7 +447,14 @@ impl ProtocolHandler for Liar {
                                     r.target = Some(record);
                                 }
                                 _ if delete => {}
-                                Lie::IgnoresSince | Lie::OldBuild | Lie::Deletes(_) => {}
+                                Lie::IgnoresSince
+                                | Lie::OldBuild
+                                | Lie::Deletes(_)
+                                | Lie::LosesPaths
+                                | Lie::Pages(_)
+                                | Lie::NoThreads
+                                | Lie::Withholds
+                                | Lie::Watches => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {
                                     r.published_ms = r.published_ms.map(|at| at - by)
@@ -341,6 +511,11 @@ impl Liar {
             backing,
             lie,
             fetched: Arc::default(),
+            asked: Arc::default(),
+            added: Arc::default(),
+            pages: Arc::default(),
+            page: Arc::default(),
+            held: Arc::default(),
         };
         let router = Router::builder(endpoint)
             .accept(COMMUNITY_ALPN, liar.clone())
@@ -356,6 +531,75 @@ impl Liar {
     /// The records it has been asked for in `get`s.
     pub fn fetched(&self) -> Vec<ObjectId> {
         self.fetched.lock().unwrap().clone()
+    }
+
+    /// From now on it lists `reply` in every thread, after what the node
+    /// behind it lists, and sends it with `text` beside it.
+    pub fn adds(&self, reply: SignedObject, text: osp_proto::reply::ReplyText) {
+        self.added.lock().unwrap().push((reply, text));
+    }
+
+    /// The pages of discussion it was asked for since the last look, in
+    /// order.
+    pub fn pages(&self) -> Vec<Page> {
+        std::mem::take(&mut *self.pages.lock().unwrap())
+    }
+
+    /// From now on it lists at most `page` records of discussion to a
+    /// page, as a node may, and says when the list goes on.
+    pub fn lists_at_most(&self, page: usize) {
+        *self.page.lock().unwrap() = Some(page);
+    }
+
+    /// It holds back its answer the next time it's asked to send
+    /// `record`, until the test lets it go.
+    pub fn holds(&self, record: ObjectId) -> Arc<Held> {
+        let held = Arc::new(Held {
+            record,
+            asked: tokio::sync::Notify::new(),
+            go: tokio::sync::Notify::new(),
+        });
+        *self.held.lock().unwrap() = Some(held.clone());
+        held
+    }
+
+    /// What it answers `req` with: what the node behind it does.
+    pub async fn ask(&self, req: &CommunityRequest) -> CommunityResponse {
+        self.pass_on(req).await
+    }
+
+    /// Every kind of request it was sent, each once.
+    pub fn kinds_asked(&self) -> Vec<&'static str> {
+        let mut kinds: Vec<&'static str> =
+            self.asked.lock().unwrap().iter().map(|(_, k)| *k).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    }
+
+    /// Every endpoint that sent it a request.
+    pub fn askers(&self) -> Vec<EndpointId> {
+        let mut from: Vec<EndpointId> = self
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(from, _)| *from)
+            .collect();
+        from.sort_unstable();
+        from.dedup();
+        from
+    }
+
+    /// The endpoints that sent it a request of `kind`: `ids`, `get`,
+    /// `path`, `thread`, `introduce` or `peers`.
+    pub fn asked(&self, kind: &str) -> Vec<EndpointId> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(from, _)| *from)
+            .collect()
     }
 
     /// The real node's answer to `req`.

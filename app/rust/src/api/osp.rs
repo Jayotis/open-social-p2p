@@ -3093,7 +3093,8 @@ pub enum CommunityLeavingState {
 /// is.
 pub struct CommunityMembershipState {
     pub standing: CommunityStanding,
-    /// When it lapsed, or when she left, in Unix milliseconds.
+    /// When it lapsed, or when she left, in Unix milliseconds. None for a
+    /// lapse whose date her node no longer has.
     pub since_ms: Option<i64>,
     /// When she's a member again after leaving, in Unix milliseconds. None
     /// if she won't be one then, by what her node holds now.
@@ -3270,7 +3271,7 @@ impl From<osp_client::osp_proto::rpc::CommunityMembership> for CommunityMembersh
         use osp_client::osp_proto::rpc::{MemberRole, MembershipStatus as S};
         let (standing, since_ms, again_ms) = match m.status {
             S::Member => (CommunityStanding::Member, None, None),
-            S::Lapsed { at_ms } => (CommunityStanding::Lapsed, Some(at_ms), None),
+            S::Lapsed { at_ms } => (CommunityStanding::Lapsed, at_ms, None),
             S::Withdrawn { since_ms, again_ms } => {
                 (CommunityStanding::Withdrawn, Some(since_ms), again_ms)
             }
@@ -3585,6 +3586,7 @@ mod tests {
             }),
             contacts: vec![],
             short_of_nodes: None,
+            discussion: None,
             membership: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
@@ -3625,6 +3627,7 @@ mod tests {
                 check: None,
                 contacts: contacts.clone(),
                 short_of_nodes,
+                discussion: None,
                 membership: None,
             })
         };
@@ -3692,14 +3695,17 @@ mod tests {
         assert_eq!(offer.moderator_name.as_deref(), Some("Bob"));
         assert_eq!(offer.open_until_ms, 9);
 
-        let lapsed = said(
-            MembershipStatus::Lapsed { at_ms: 7 },
-            Some(MemberRole::Writer),
-            vec![],
-        );
-        assert!(lapsed.standing == CommunityStanding::Lapsed);
-        assert!(lapsed.role == Some(CommunityRole::Writer));
-        assert_eq!((lapsed.since_ms, lapsed.again_ms), (Some(7), None));
+        // With its date, or none once her node no longer has it.
+        for at_ms in [Some(7), None] {
+            let lapsed = said(
+                MembershipStatus::Lapsed { at_ms },
+                Some(MemberRole::Writer),
+                vec![],
+            );
+            assert!(lapsed.standing == CommunityStanding::Lapsed);
+            assert!(lapsed.role == Some(CommunityRole::Writer));
+            assert_eq!((lapsed.since_ms, lapsed.again_ms), (at_ms, None));
+        }
         let left = said(
             MembershipStatus::Withdrawn {
                 since_ms: 7,

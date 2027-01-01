@@ -198,12 +198,12 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 ## Stage 6 — threads and nested replies (Docs 25, 36; ADR 0049)
 
-- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33). **To resolve first** (the maintainer, 2026-12-25), corrected on 2026-12-26: [a first post could wait a day](43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26) in a community where nothing was published yet, and a receipt has to come within 24 hours. What is left of it, more than 8 subscribers through one node in a day, is described there.
-- **6.2 Replies.** A community reply record names community, thread, parent, author and text, within its limits. Parent and child links are indexed; replies waiting for a missing parent are bounded; cycles and links across threads are refused; deleted parents leave placeholders.
-- **6.3 Deletion and state.** A root delete applies across all placements, and a reply's author can delete their own reply. Authors can withdraw and reinstate a placement. Threads can be closed and reopened, by inherited moderator authority for now; stage 10 adds the full rules.
-- **6.4 Sync and reading.** Discussion priorities, recent threads first when joining, older history on demand. Visitors read through the private viewing endpoint, without showing their identity.
-- **6.5 Measured run.** Thousands of replies, deep and wide hostile trees, the author and all moderators offline, deletes that arrive late. Report: `docs/testing/p12-threads.md`.
-- **6.6 App.** Joined and New views; the community page (Discussions, About, Rules). The composer gains community destinations with an outcome for each. Sponsorship requests and their review. Nested threads that collapse and expand, and links that land on the right reply.
+- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33). **To resolve first** (the maintainer, 2026-12-25), corrected on 2026-12-26: [a first post could wait a day](43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26) in a community where nothing was published yet, and a receipt has to come within 24 hours. What is left of it, more than 8 subscribers through one node in a day, is described there. **Built** (2026-12-26, #633), reviewed twice and accepted for the prototype the same day: [what it does, where it departs from the record, when a placement is signed, and what the review corrected](decisions/0049-community-threads-and-replies.md#61-placements-and-receipts-2026-12-26). Placements stay out of the app until 6.3 builds their deletion.
+- **6.2 Replies.** A community reply record names community, thread, parent, author and text, within its limits. Parent and child links are indexed; replies waiting for a missing parent are bounded; cycles and links across threads are refused; deleted parents leave placeholders. **Built** (2026-12-27, #634), reviewed, and accepted for the prototype the same day: [what it does, the two decisions the review accepted, what its tests and the review corrected, and what it leaves](decisions/0049-community-threads-and-replies.md#62-replies-2026-12-27). Replies stay out of the app until 6.3 and 6.6.
+- **6.3 Deletion and state.** A root delete applies across all placements, and a reply's author can delete their own reply. Authors can withdraw and reinstate a placement. Threads can be closed and reopened, by inherited moderator authority for now; stage 10 adds the full rules. **Built** (2026-12-27, #635), reviewed, and accepted for the prototype the same day: [what it does, how nodes agree whatever order the records come in, what a late node keeps of a deletion it has checked, the four decisions the maintainer accepted, what the review corrected, and what it leaves](decisions/0049-community-threads-and-replies.md#63-deletion-withdrawal-and-closing-2026-12-27).
+- **6.4 Sync and reading.** Discussion priorities, recent threads first when joining, older history on demand. Visitors read through the private viewing endpoint, without showing their identity. **Built** (2026-12-27, #636), reviewed, accepted for the prototype and closed the same day, with every implementation choice in its corrections accepted: [what it does, what a visitor's node checks and doesn't (decided: no second store for checking membership), the two findings the review corrected, where it departs from the record, and what it leaves](decisions/0049-community-threads-and-replies.md#64-reading-2026-12-27).
+- **6.5 Measured run.** Thousands of replies, deep and wide hostile trees, the author and all moderators offline, deletes that arrive late. Report: `docs/testing/p12-threads.md`. **Its validation plan was accepted with amendments** (the maintainer, 2026-12-27): [what the tests already show for each of ADR 0049's eight aims, what they don't, and the smallest campaign of tests and worlds that would](testing/p12-threads.md). Authorized: its five tests and its harness, the harness as a draft PR for external review. Not yet: any exploratory or formal run.
+- **6.6 App.** The Joined view (New waits for stage 9); the community page (Discussions, About, Rules). The composer gains community destinations with an outcome for each. Sponsorship requests and their review. Nested threads that collapse and expand, and links that land on the right reply. A visitor is told, where he reads, what his node checked and what it didn't ([carried from 6.4](decisions/0049-community-threads-and-replies.md#66-the-app)). Its requirements: [Doc 46](46-p12-6-6-app-requirements.md), accepted on 2027-01-01. **Authorized** the same day (the maintainer), beside 6.5's formal round: reading, replying and posting first, then links and requests for a sponsor.
 
 **Exit:** Doc 25's table.
 
@@ -212,6 +212,26 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 **Carried forward from stage 6's foundations** (the maintainer, 2026-12-25): [discovery isn't read from a node built before discussion](43-p12-community-distribution-as-built.md#discovery-isnt-read-from-a-node-built-before-discussion-2026-12-25-to-resolve-before-the-discovery-scope-gains-records). It harms nothing while the discovery scope is empty, and must be resolved before any stage puts a kind of record there. And for 6.2's tombstones: [a delete a node passed by, whose record it later takes from a peer that hasn't heard of the delete](decisions/0049-community-threads-and-replies.md#for-change-10-a-delete-passed-by-and-its-record-from-another-peer). A list's unsigned entry alone must never keep legitimate content out.
 
 **[ADR 0049](decisions/0049-community-threads-and-replies.md), accepted 2026-12-16,** is that spec. It puts foundations (6.0a to 6.0i) ahead of 6.1, amends decision 35 (a new subscriber replies with emoji at once, and with text once one member's node has vouched for theirs), and hands one thing on to stage 12.2.
+
+## Consolidation after stage 6 (decided 2026-12-27)
+
+**Decided by the maintainer, 2026-12-27:** another consolidation round comes after 6.6 and before stage 7. It covers four things, the fourth added on 2026-12-30:
+
+- **Production code cleanup.**
+- **Test binary consolidation.**
+- **CI performance.** The target is normal CI under 15 minutes, with 10 minutes as a stretch goal.
+- **AI maintainability.** The project's code is written and kept up by AI agents, each starting with no memory of the last one's work. How easily such an agent finds what a change touches, makes it safely and sees that it holds is an aim of its own, beside the other three.
+
+**Behavioural coverage is preserved.** Tests are moved and merged, and what they share is built once. No test is dropped or cut down to save time.
+
+**Where it starts from,** read on 2026-12-27 (main at fc7cc56):
+
+- **Normal CI,** the checks every pull request runs, takes about 25 minutes. The longest are the Rust tests, in 4 parts of 16 to 21 minutes each, and the standing worlds, in 3 parts of 15 to 25 minutes. Lint and the release build's check take under 2 minutes each.
+- **The workspace builds 171 test programs,** 133 of them in `osp-node` and 21 in `osp-sim`. Each of `osp-node`'s integration tests is a program of its own, linked against the whole node.
+
+**Recorded for the round (the maintainer, 2026-12-29):** a commit that changes only documentation, pushed to a pull request that also carries code, repeats the full CI workload. CI decides what to run from the whole pull request against main, not from the last push. A one-paragraph correction to the exploratory report (#647) ran every Rust test part and every standing world again, about 40 minutes of runners. A pull request of documentation alone skips them. Until the round takes it up, such a correction waits for the next push its pull request needs anyway. **Also recorded (2026-12-29):** the hostile small world now runs its world once more with little room, two test days, which adds about a minute and a half to that test program ([the plan's reduced-room check](testing/p12-threads.md#world-c-with-less-room)).
+
+**Not decided here:** what is cleaned up, how the tests are grouped, how CI is split, and what AI maintainability comes to in practice and how it's measured. Those go into a plan, which several agents work out together (Claude Code's Ultracode; the maintainer, 2026-12-30). The maintainer reviews it before any of it is built, as [the consolidation after stage 4.6](43-p12-community-distribution-as-built.md#consolidation-decisions) did. Nothing of the round is started, and it doesn't change stage 6.5 or 6.6.
 
 ## Stage 7 — governance history and certification (Docs 32, 33; ADR 0050)
 
@@ -253,7 +273,7 @@ The maintainer's design, corrected 2026-11-30 (Doc 26, "Correction"): anonymous 
 - **9.3 Founding electorate.** Qualification from evidence that predates the community: OSP vouches, first-hand partner work, and at least three days of tag participation in 30. The electorate snapshot is agreed, and the founding electorate is also the first certification roster.
 - **9.4 Founding election and activation.** Founder candidates, told the same as in 7.4 before they accept, an odd roster, approval of the agreement, then activation as one atomic step. That creates the initial membership, rosters and rules template v1, whose text is kept in the repository and committed by hash.
 - **9.5 Integrated run, no test-only communities.** Discovery → proposal → founding → subscription → standing → thread → election. Report: `docs/testing/p12-founding.md`. From here on, integrated tests use real founding only.
-- **9.6 App.** Emerging group → volunteer → consent → founding ballot → established.
+- **9.6 App.** Emerging group → volunteer → consent → founding ballot → established. The Front Page's New view comes here, from stage 6.6.
 
 **Exit:** Doc 22's table, and a community founded with real mechanisms on simulated nodes and lab nodes A, B and C.
 
@@ -303,7 +323,7 @@ Needs trial 1a's go (given 2026-11-30, through OSP's own wrapper).
 ## Stage 12 — lifecycle, core part (Docs 29, 40; ADR 0055)
 
 - **12.1 Lifecycle indicators.** Active, quiet, limited governance and possibly dormant, as local observations with honest freshness.
-- **12.2 History retention.** Essential history is kept first, inside the budget. A member who leaves can choose to keep it. Handed on from [ADR 0049](decisions/0049-community-threads-and-replies.md#stated-limits): before any public release, a node that let a delete's tombstone go for room must not take the deleted text back from a peer that's out of date.
+- **12.2 History retention.** Essential history is kept first, inside the budget. A member who leaves can choose to keep it. Handed on from [ADR 0049](decisions/0049-community-threads-and-replies.md#stated-limits): before any public release, a node that let a delete's tombstone go for room must not take the deleted text back from a peer that's out of date. That holds for a deleted post as for a reply's text, and for a node that was paused for room, which forgets every tombstone (stage 6.3; the maintainer, 2026-12-27).
 - **12.3 Forks and specialization.** Both are ordinary founding: tests, plus an optional lineage field. Related communities are found locally.
 - **12.4 Limited governance, judged action by action.**
 

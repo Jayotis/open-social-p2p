@@ -37,7 +37,11 @@
 //! verdict stays, and it goes once nothing is kept with it. No kind writes
 //! such a link before stage 6.1.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, bail};
 use iroh::PublicKey;
@@ -53,6 +57,7 @@ use super::{
     Db,
     community_budget::{Given, GivesRoom, remove_record},
 };
+use crate::standing_events::StandingEvent;
 
 /// The voucher kind's name, as stored.
 pub(crate) const VOUCHER: &str = "membership_voucher";
@@ -229,8 +234,18 @@ fn kept_with(tx: &Transaction, id: &str) -> Result<bool> {
 
 /// Standing lets the voucher `id` go while a held record is kept with it:
 /// it stays, not essential, until that record goes.
+///
+/// It keeps nothing behind it from then (ADR 0049, 6.0a: "what stage 6
+/// doesn't keep: the chain behind a voucher"). The vouchers its basis
+/// names were kept for it, as they are for any held voucher; had it gone
+/// they'd have lost that, and they lose it now, so they go when standing's
+/// own rules let them. Its verdict stays, which is all a reply reads of
+/// it. Without this every voucher behind one a held reply names stayed
+/// essential for as long as the reply did, back to founding.
 fn hand_over(tx: &Transaction, id: &str) -> Result<()> {
     tx.prepare_cached("UPDATE community_walk SET handed_over = 1 WHERE id = ?1")?
+        .execute(params![id])?;
+    tx.prepare_cached("DELETE FROM community_deps WHERE record = ?1")?
         .execute(params![id])?;
     Ok(())
 }
@@ -665,13 +680,45 @@ impl Db {
     /// its row kept. Rows of refused and displaced vouchers that nothing
     /// names go once they're 60 days old, or past the newest 10,000 a
     /// community, and rows of communities no longer subscribed go.
+    ///
+    /// The answers these vouchers came in wait for this (5.1b). It's logged
+    /// before anyone can hear of it, so the log has no credit before the
+    /// verdict it rests on.
     pub(crate) fn walk_vouchers(
         &self,
         community: &CommunityId,
         budget: usize,
         now: i64,
     ) -> Result<WalkStep> {
-        let conn = self.conn();
+        let started = Instant::now();
+        let step = {
+            let conn = self.conn();
+            let step = Self::walk_batch(&conn, community, budget, now)?;
+            // Still holding the database: numbered in commit order.
+            self.standing_log().push(|| StandingEvent::Walked {
+                community: *community,
+                verdicts: (step.verdicts.iter())
+                    .map(|(id, verdict, why)| (*id, Cow::Borrowed(*verdict), why.clone()))
+                    .collect(),
+                more: step.more,
+                took_ms: started.elapsed().as_millis() as u64,
+                at_ms: now,
+            });
+            step
+        };
+        self.answers().walked(&step.verdicts, now);
+        // And what names one of these may be decided now.
+        self.find_behind_again(community, &step.verdicts, now)?;
+        Ok(step)
+    }
+
+    /// The batch, in a transaction of its own.
+    fn walk_batch(
+        conn: &Connection,
+        community: &CommunityId,
+        budget: usize,
+        now: i64,
+    ) -> Result<WalkStep> {
         let tx = conn.unchecked_transaction()?;
         forget_settled(&tx, now)?;
         tx.execute(
@@ -1081,7 +1128,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::community::Received;
+    use crate::community_answers::GetAnswer;
     use crate::db::community::{SERVABLE, servable_ids_sql, servable_one_sql};
+    use crate::db::community_behind::known;
 
     const WALK: usize = standing::WALK_BATCH;
 
@@ -1568,7 +1617,7 @@ pub(super) mod tests {
         let take_back = sign_at(
             &alice,
             Some(c),
-            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            CommunityBody::Delete(CommunityDelete::own(a.id())),
             T0 + 4 * DAY_MS,
         );
         // First, before the voucher: kept, as any early delete is.
@@ -1584,7 +1633,7 @@ pub(super) mod tests {
         let again = sign_at(
             &alice,
             Some(c),
-            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            CommunityBody::Delete(CommunityDelete::own(a.id())),
             T0 + 5 * DAY_MS,
         );
         let err = receive(&db, &again).unwrap_err();
@@ -1669,9 +1718,7 @@ pub(super) mod tests {
             sign_at(
                 by,
                 Some(c),
-                CommunityBody::Delete(CommunityDelete {
-                    object: target.id(),
-                }),
+                CommunityBody::Delete(CommunityDelete::own(target.id())),
                 at,
             )
         };
@@ -1817,9 +1864,7 @@ pub(super) mod tests {
             sign_at(
                 by,
                 Some(c),
-                CommunityBody::Delete(CommunityDelete {
-                    object: target.id(),
-                }),
+                CommunityBody::Delete(CommunityDelete::own(target.id())),
                 at(5),
             )
         };
@@ -2860,6 +2905,46 @@ pub(super) mod tests {
         assert_eq!(left.all, left.essential, "only the founding record is left");
     }
 
+    /// ADR 0049, 6.0a: stage 6 doesn't keep the chain behind a voucher.
+    /// Kim's voucher for Jimmy names Alice's and Bob's for her, and a
+    /// reply of Jimmy's names Kim's (a note stands in for the reply).
+    /// Past its 60 days Kim's is handed over and stays for the reply.
+    /// Alice's and Bob's go as they would have had Kim's gone: standing
+    /// has let Kim's go, and what it named was kept only for it. The
+    /// essential records are then those of a node with no reply at all.
+    #[test]
+    fn a_voucher_handed_over_keeps_nothing_behind_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let reply = note(&alice, c, "A reply", 20);
+        for r in [&a, &b, &k, &reply] {
+            receive(&db, r).unwrap();
+        }
+        keep_with(&db, &reply, &k);
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        let founding =
+            db.community_record_bytes(&c).unwrap().essential - size(&a) - size(&b) - size(&k);
+
+        // Day 71: Kim's is past its 60 days, and so are those it names.
+        db.walk_vouchers(&c, WALK, T0 + 71 * DAY_MS).unwrap();
+        db.walk_vouchers(&c, WALK, T0 + 71 * DAY_MS).unwrap();
+        assert!(held(&db, &k) && handed_over(&db, &k));
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        assert!(
+            !held(&db, &a) && !held(&db, &b),
+            "the vouchers behind a handed-over voucher stayed"
+        );
+        let after = db.community_record_bytes(&c).unwrap();
+        assert_eq!(after.essential, founding, "only the founding record");
+        assert_eq!(after.all, founding + size(&k) + size(&reply));
+    }
+
     /// ADR 0049, 6.0d: the budget asks, and each part of a community's
     /// records answers by its own rules. Gardeners holds Alice's and Bob's
     /// vouchers for Kim, both expired at day 50, and two notes of Alice's.
@@ -2951,5 +3036,234 @@ pub(super) mod tests {
         assert_eq!(ask(&others, notes, false), gave(size(&second)));
         let left = db.community_record_bytes(&c).unwrap();
         assert_eq!(left.all, left.essential, "only the founding record is left");
+    }
+
+    const MINUTE: i64 = 60 * 1000;
+
+    /// `objs` come to `db` in one answer of `peer`'s at `at`, as a pull
+    /// takes them in.
+    pub(in crate::db) fn answered(
+        db: &Db,
+        c: &CommunityId,
+        peer: &SecretKey,
+        objs: &[&SignedObject],
+        at: i64,
+    ) {
+        let answer = GetAnswer::new(*c, peer.public(), at);
+        for obj in objs {
+            let look = || db.receive_community(obj, Some(peer.public()), at, |o| o.verify());
+            let came = db.look_for(&answer, obj.id(), known(obj), look);
+            if let Ok(Received::Stored { .. }) = came {
+                db.carried(&answer, obj, at, || Ok(100)).unwrap();
+            }
+        }
+        drop(answer);
+        db.credit_answers(at).unwrap();
+    }
+
+    /// A round at `now` walks what's here, and credits what that decided.
+    pub(in crate::db) fn round(db: &Db, c: &CommunityId, now: i64) {
+        db.walk_vouchers(c, WALK, now).unwrap();
+        db.credit_what_was_decided(now).unwrap();
+    }
+
+    /// A peer's work: whose record it was on each day noted, and in the
+    /// partner record its days, and how many records its bytes are.
+    pub(in crate::db) type Work = (Vec<(i64, String)>, Vec<i64>, i64);
+
+    /// `peer`'s work at `db`.
+    pub(in crate::db) fn work_of(db: &Db, peer: &SecretKey) -> Work {
+        let conn = db.conn();
+        let peer = peer.public().to_string();
+        let noted = conn
+            .prepare(
+                "SELECT day, authors FROM community_work_pending WHERE endpoint = ?1
+                 ORDER BY day, authors",
+            )
+            .unwrap()
+            .query_map(params![peer], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let days = conn
+            .prepare("SELECT day FROM partner_days WHERE node = ?1 ORDER BY day")
+            .unwrap()
+            .query_map(params![peer], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let sum = "SELECT COALESCE(SUM(served_me), 0.0) FROM partners WHERE node = ?1";
+        let bytes: f64 = conn.query_row(sum, params![peer], |r| r.get(0)).unwrap();
+        (noted, days, (bytes / 100.0).round() as i64)
+    }
+
+    /// Work on `day`, of a record each by `authors`.
+    pub(in crate::db) fn on(day: i64, authors: &[&SecretKey]) -> Work {
+        let mut noted: Vec<_> = (authors.iter())
+            .map(|by| (day, by.public().to_string()))
+            .collect();
+        noted.sort();
+        (noted, vec![day], authors.len() as i64)
+    }
+
+    pub(in crate::db) fn none() -> Work {
+        Default::default()
+    }
+
+    /// A voucher is work once its walk finds it valid (5.1b): of the peer
+    /// that served it and the day it came on, whoever brings what the walk
+    /// lacked, and however much later. Kim's comes from Faye's node ten
+    /// minutes before midnight, and the two it rests on come from Gail's
+    /// ten minutes after. Each is credited once.
+    ///
+    /// Hal's node sends Kim's as well, before the walk has decided it. It's
+    /// no work of that node's, and what came with it waits. What comes with
+    /// it from Ivy's, once it's valid, doesn't.
+    #[test]
+    fn a_voucher_is_work_of_the_peer_and_the_day_it_came_from_and_on() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let [faye, gail, hal, ivy] = [61, 62, 63, 64].map(key);
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let day = T0.div_euclid(DAY_MS) + 11;
+        let midnight = (day + 1) * DAY_MS;
+        let (before, after) = (midnight - 10 * MINUTE, midnight + 10 * MINUTE);
+        answered(&db, &c, &faye, &[&k], before);
+        round(&db, &c, before);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("waiting"));
+        let [beans, peas] = ["Beans", "Peas"].map(|text| note(&bob, c, text, 3));
+        answered(&db, &c, &hal, &[&beans, &k], before);
+        round(&db, &c, before);
+        for peer in [&faye, &hal] {
+            assert_eq!(work_of(&db, peer), none());
+        }
+        answered(&db, &c, &gail, &[&a, &b], after);
+        assert_eq!(work_of(&db, &gail), none(), "not walked yet");
+        for at in [after, after + 3 * MINUTE] {
+            round(&db, &c, at);
+            assert_eq!(work_of(&db, &faye), on(day, &[&kim]));
+            assert_eq!(work_of(&db, &hal), on(day, &[&bob]));
+            assert_eq!(work_of(&db, &gail), on(day + 1, &[&alice, &bob]));
+        }
+        answered(&db, &c, &ivy, &[&peas, &k], after);
+        assert_eq!(work_of(&db, &ivy), on(day + 1, &[&bob]));
+    }
+
+    /// An answer with a voucher in it that's refused is nobody's work,
+    /// whatever else it brought (5.1b): refused by the first walk, or once
+    /// what it rests on has come, or before, when another peer sent it.
+    /// Another answer of the same peer's counts.
+    #[test]
+    fn an_answer_with_a_refused_voucher_is_no_work_and_another_is() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, zoe) = (key(1), key(2), key(3), key(4));
+        let [nora, olga, paul] = [51, 52, 53].map(key);
+        let [faye, gail, mallory] = [61, 62, 63].map(key);
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let now = T0 + 20 * DAY_MS;
+        let day = now.div_euclid(DAY_MS);
+        let notes = ["Beans", "Peas", "Leeks", "Kale"].map(|text| note(&bob, c, text, 3));
+        let good = voucher(&alice, c, &kim, &[], 3);
+        let bad = voucher(&nora, c, &kim, &[], 3);
+        answered(&db, &c, &mallory, &[&notes[0], &good, &bad], now);
+        // Nora's for Zoe rests on two by nobody's members, not here yet.
+        let theirs = [&olga, &paul].map(|by| voucher(by, c, &nora, &[], 4));
+        let late = voucher(&nora, c, &zoe, &[&theirs[0], &theirs[1]], 10);
+        answered(&db, &c, &mallory, &[&notes[1], &late], now);
+        round(&db, &c, now);
+        assert_eq!(verdict(&db, &good).as_deref(), Some("valid"));
+        assert_eq!(verdict(&db, &bad).as_deref(), Some("refused"));
+        assert_eq!(verdict(&db, &late).as_deref(), Some("waiting"));
+        answered(&db, &c, &gail, &[&theirs[0], &theirs[1]], now);
+        round(&db, &c, now);
+        assert_eq!(verdict(&db, &late).as_deref(), Some("refused"));
+        // Faye's node sends one that was refused.
+        answered(&db, &c, &faye, &[&notes[2], &bad], now);
+        // Then or later: it isn't waited for, as one that's undecided is.
+        for at in [now, now + osp_proto::work::CHECK_WAIT_MS] {
+            round(&db, &c, at);
+            for peer in [&faye, &gail, &mallory] {
+                assert_eq!(work_of(&db, peer), none());
+            }
+        }
+        answered(&db, &c, &mallory, &[&notes[3]], now);
+        assert_eq!(work_of(&db, &mallory), on(day, &[&bob]));
+    }
+
+    /// What can't be shown of a voucher is held against nobody (5.1b). Its
+    /// answer waits half a day, and counts without it from then: one that
+    /// rests on what never comes, and one that gave its period to a lower
+    /// ID before a walk got to it. A voucher that was let go and is sent
+    /// again is of the answer that brought it last, and credited once.
+    #[test]
+    fn an_answer_counts_without_a_voucher_that_was_never_decided() {
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let [faye, gail] = [61, 62].map(key);
+        let (found, c) = gardeners(&alice, &bob);
+        let now = T0 + 20 * DAY_MS;
+        let day = now.div_euclid(DAY_MS);
+        let beans = note(&bob, c, "Beans", 3);
+        let listening = || {
+            let (dir, db) = open();
+            subscribed(&db, &found, &c);
+            (dir, db)
+        };
+        let waits = osp_proto::work::CHECK_WAIT_MS;
+
+        let (_dir, db) = listening();
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        answered(&db, &c, &faye, &[&beans, &k], now);
+        round(&db, &c, now + waits - 1);
+        assert_eq!(work_of(&db, &faye), none());
+        round(&db, &c, now + waits);
+        assert_eq!(work_of(&db, &faye), on(day, &[&bob]));
+        answered(&db, &c, &gail, &[&a, &b], now + waits);
+        round(&db, &c, now + waits);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        assert_eq!(work_of(&db, &faye), on(day, &[&bob]), "too late for it");
+
+        // Two of Alice's for Kim in one period.
+        let (_dir, db) = listening();
+        let mut two = [3, 4].map(|n| voucher(&alice, c, &kim, &[], n));
+        two.sort_by_key(|v| v.id());
+        let [lower, higher] = &two;
+        answered(&db, &c, &faye, &[&beans, higher], now);
+        answered(&db, &c, &gail, &[lower], now);
+        round(&db, &c, now);
+        assert_eq!(verdict(&db, higher).as_deref(), Some("displaced"));
+        assert_eq!(work_of(&db, &faye), none());
+        assert_eq!(work_of(&db, &gail), on(day, &[&alice]));
+        round(&db, &c, now + waits);
+        assert_eq!(work_of(&db, &faye), on(day, &[&bob]));
+
+        // One that this node has no use for isn't waited for.
+        let (_dir, db) = listening();
+        let late = T0 + 65 * DAY_MS;
+        answered(&db, &c, &faye, &[&beans, &a], late);
+        assert_eq!(verdict(&db, &a), None);
+        let on_that_day = on(late.div_euclid(DAY_MS), &[&bob]);
+        assert_eq!(work_of(&db, &faye), on_that_day);
+
+        // Faye's copy goes before a walk, and Gail's node sends it again.
+        let (_dir, db) = listening();
+        answered(&db, &c, &faye, &[&beans, &a], now);
+        {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            remove_record(&tx, &c.to_string(), &a.id().to_string()).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(verdict(&db, &a), None);
+        answered(&db, &c, &gail, &[&a], now);
+        round(&db, &c, now);
+        assert_eq!(work_of(&db, &faye), on(day, &[&bob]));
+        assert_eq!(work_of(&db, &gail), on(day, &[&alice]));
     }
 }

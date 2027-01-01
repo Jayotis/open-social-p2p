@@ -14,6 +14,7 @@ mod client;
 mod cluster;
 pub mod community;
 mod community_announce;
+mod community_answers;
 mod community_authors;
 mod community_budget;
 pub mod community_checks;
@@ -25,9 +26,15 @@ mod community_fill;
 mod community_lacked;
 mod community_leads;
 mod community_opened;
+mod community_placements;
+pub mod community_reading;
+mod community_replies;
+mod community_room_again;
 mod community_sponsorship;
+mod community_talk;
 mod community_told;
 mod community_traffic;
+pub mod community_visit;
 mod community_vouching;
 mod community_work;
 mod community_writer;
@@ -93,12 +100,16 @@ pub use config::{
     SeedCarrier,
 };
 pub use db::BlobClass;
+#[cfg(feature = "sim")]
+pub use db::discussion_gone::{Gone as DiscussionGone, Why as GoneWhy};
 /// Each cut a trim of the kept evidence makes, for the measured run.
 #[cfg(feature = "sim")]
 pub use db::evidence::audit as evidence_audit;
 pub use db::membership_outbox::{Delivery, Leaving};
 #[cfg(feature = "sim")]
 pub use db::statements::StatementCost;
+#[cfg(feature = "sim")]
+pub use db::stored_records::StoredRecords;
 pub use endpoints::PeerEndpoints;
 /// Measures of the emerging groups pass, for the measured run (ADR 0046 §3.4).
 #[cfg(feature = "sim")]

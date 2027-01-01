@@ -7,14 +7,18 @@
 
 pub mod binding;
 pub mod clock;
+pub mod closing;
 pub mod code;
 pub mod community;
 pub mod connected;
+pub mod emoji;
 pub mod framing;
 pub mod governance;
 pub mod lists;
 pub mod machine;
 pub mod object;
+pub mod placement;
+pub mod reply;
 pub mod rpc;
 pub mod share;
 pub mod social;
