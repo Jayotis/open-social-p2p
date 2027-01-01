@@ -316,6 +316,9 @@ pub struct Post {
     pub opened: bool,
     /// Search only: where its author is on the map, as for a person.
     pub regions: Vec<String>,
+    /// For one of the owner's own, the communities it was to go to, and
+    /// where it stands in each. None if it was to go to none.
+    pub places: Option<Vec<PostInCommunity>>,
 }
 
 /// Someone who likes one of the owner's posts (ADR 0038).
@@ -906,6 +909,8 @@ pub struct UnsentPost {
     pub files: Vec<UnsentFile>,
     /// When it was started (RFC 3339).
     pub started: String,
+    /// The communities it goes to as well.
+    pub communities: Option<Vec<String>>,
 }
 
 pub struct UnsentFile {
@@ -1348,6 +1353,97 @@ impl OspApp {
         Ok(())
     }
 
+    /// `post`, for a post that goes to `communities` as well (Doc 46, R4).
+    /// They go to the node with it, and it says how each goes with the post
+    /// (`Post.places`).
+    pub async fn post_in_communities(
+        &self,
+        text: String,
+        files: Vec<String>,
+        communities: Vec<String>,
+        sink: StreamSink<PostProgress>,
+    ) -> Result<()> {
+        let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+        let communities = communities
+            .iter()
+            .map(|id| community_id(id))
+            .collect::<Result<_>>()?;
+        let sending = self
+            .client
+            .post_in(text, &files, communities, report_to(sink.clone()));
+        self.run_post(sending, sink).await;
+        Ok(())
+    }
+
+    /// Where the owner may post: for a new post, or for their `post` that's
+    /// out already. Fails on a node from before this question.
+    pub async fn community_destinations(
+        &self,
+        post: Option<String>,
+    ) -> Result<Vec<CommunityDestination>> {
+        let request = ClientRequest::CommunityDestinations {
+            post: post.as_deref().map(object_id).transpose()?,
+        };
+        let ClientResponse::CommunityDestinations { communities } =
+            self.client.request(&request).await?
+        else {
+            bail!("unexpected reply to CommunityDestinations");
+        };
+        Ok(communities
+            .into_iter()
+            .map(|to| CommunityDestination {
+                id: to.community.to_string(),
+                name: community_name(to.name, &to.community),
+                may: to.may.into(),
+                profile: to.profile.into(),
+            })
+            .collect())
+    }
+
+    /// Where the owner's `post` stands now in each community it was to go
+    /// to.
+    pub async fn post_places(&self, post: String) -> Result<Vec<PostInCommunity>> {
+        let request = ClientRequest::Show {
+            id: object_id(&post)?,
+        };
+        let ClientResponse::Item { item } = self.client.request(&request).await? else {
+            bail!("unexpected reply to Show");
+        };
+        Ok(item.places.into_iter().map(Into::into).collect())
+    }
+
+    /// Asks for the owner's `post` to be placed in a community, or put back
+    /// there.
+    pub async fn community_place(&self, id: String, post: String) -> Result<()> {
+        let request = ClientRequest::CommunityPlace {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        };
+        match self.client.request(&request).await? {
+            ClientResponse::Placed { .. } | ClientResponse::PlacementWaits { .. } => Ok(()),
+            _ => bail!("unexpected reply to CommunityPlace"),
+        }
+    }
+
+    /// Takes back what was asked and isn't there yet. Fails if the node has
+    /// placed it meanwhile.
+    pub async fn community_dont_place(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityPlaceCancel {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await
+    }
+
+    /// Takes the owner's post out of a community. The thread stays there.
+    pub async fn community_take_out(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityWithdraw {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await
+    }
+
     /// The post that didn't finish sending, if any: one that failed, or was
     /// stopped when the app was.
     #[frb(sync)]
@@ -1363,6 +1459,10 @@ impl OspApp {
                 })
                 .collect(),
             started: p.started,
+            communities: match p.communities.is_empty() {
+                true => None,
+                false => Some(p.communities.iter().map(ToString::to_string).collect()),
+            },
         })
     }
 
@@ -2069,9 +2169,7 @@ impl OspApp {
             .unwrap_or_else(|| no_name(&p.author));
         CommunityPostItem {
             community: p.community.to_string(),
-            community_name: p
-                .community_name
-                .unwrap_or_else(|| p.community.to_string().chars().take(10).collect()),
+            community_name: community_name(p.community_name, &p.community),
             id: p.post.to_string(),
             author_identity: p.author.to_string(),
             author: author.clone(),
@@ -2826,6 +2924,10 @@ fn post(item: FeedItem) -> Post {
         reshared: item.reshared.map(|id| id.to_string()),
         opened: item.opened,
         regions: item.regions,
+        places: match item.places.is_empty() {
+            true => None,
+            false => Some(item.places.into_iter().map(Into::into).collect()),
+        },
     }
 }
 
@@ -3518,6 +3620,102 @@ pub struct CommunityThreadView {
     /// For `community_thread_looked`.
     pub upto: i64,
     pub may: CommunityMayReply,
+}
+
+/// A community's name, or the start of its code.
+fn community_name(name: Option<String>, id: &osp_client::osp_proto::CommunityId) -> String {
+    name.unwrap_or_else(|| id.to_string().chars().take(10).collect())
+}
+
+/// A community the owner subscribes to, and whether they may post there.
+pub struct CommunityDestination {
+    pub id: String,
+    pub name: String,
+    pub may: CommunityMayPost,
+    /// Whether their profile goes there already. A post takes it along.
+    pub profile: CommunityShowsProfile,
+}
+
+pub enum CommunityMayPost {
+    Yes,
+    NeedsSponsor,
+    /// Not known there yet.
+    Settling,
+    Paused,
+    /// The post is there, or on its way.
+    There,
+    Unknown,
+}
+
+impl From<rpc::MayPost> for CommunityMayPost {
+    fn from(may: rpc::MayPost) -> Self {
+        match may {
+            rpc::MayPost::Yes => Self::Yes,
+            rpc::MayPost::NeedsSponsor => Self::NeedsSponsor,
+            rpc::MayPost::Settling => Self::Settling,
+            rpc::MayPost::Paused => Self::Paused,
+            rpc::MayPost::There => Self::There,
+            rpc::MayPost::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Where a post of the owner's stands in one community.
+pub struct PostInCommunity {
+    pub id: String,
+    pub name: String,
+    pub state: PostInState,
+    /// Why it isn't there yet, while it waits.
+    pub why: Option<PostWaitsFor>,
+    /// Until when one too few members' nodes saw in time is shown.
+    pub until_ms: Option<i64>,
+}
+
+pub enum PostInState {
+    Waiting,
+    Unconfirmed,
+    Confirmed,
+    TooFew,
+    TakenOut,
+    Unknown,
+}
+
+pub enum PostWaitsFor {
+    /// Another node of the community.
+    AnotherNode,
+    /// The node's next round.
+    NextRound,
+    Paused,
+    Settling,
+    Sponsor,
+    Unknown,
+}
+
+impl From<rpc::PlacedIn> for PostInCommunity {
+    fn from(p: rpc::PlacedIn) -> Self {
+        use rpc::{NotPlacedYet as Why, PlacedState as State};
+        Self {
+            id: p.community.to_string(),
+            name: community_name(p.name, &p.community),
+            state: match p.state {
+                State::Waiting => PostInState::Waiting,
+                State::Unconfirmed => PostInState::Unconfirmed,
+                State::Confirmed => PostInState::Confirmed,
+                State::TooFew => PostInState::TooFew,
+                State::TakenOut => PostInState::TakenOut,
+                State::Unknown => PostInState::Unknown,
+            },
+            why: p.why.map(|why| match why {
+                Why::NobodyRead => PostWaitsFor::AnotherNode,
+                Why::NextRound => PostWaitsFor::NextRound,
+                Why::Paused => PostWaitsFor::Paused,
+                Why::Settling => PostWaitsFor::Settling,
+                Why::NeedsSponsor => PostWaitsFor::Sponsor,
+                Why::TooSoon | Why::There | Why::Unknown => PostWaitsFor::Unknown,
+            }),
+            until_ms: p.until_ms,
+        }
+    }
 }
 
 /// What the owner may write in a thread now, as the node has it. The node

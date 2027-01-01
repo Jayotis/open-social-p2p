@@ -9,6 +9,8 @@ import '../widgets/community_post_list.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/show_profile.dart';
 import '../widgets/sky_bar.dart';
+import '../widgets/where_to_post.dart';
+import 'compose_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// A community's page (Doc 46, R2): its posts, what it says of itself, and
@@ -52,6 +54,19 @@ class _CommunityScreenState extends State<CommunityScreen> {
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
     }
+  }
+
+  /// A new post for here, if she can post here and agrees to what goes along.
+  Future<void> _newPost() async {
+    final to = await pickThis(context, widget.node, widget.id);
+    if (to == null || !mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ComposeScreen(node: widget.node, community: to),
+      ),
+    );
+    // Her profile goes along with it.
+    if (mounted) await _load();
   }
 
   String get _me => widget.node.paired?.identity ?? '';
@@ -132,6 +147,21 @@ class _CommunityScreenState extends State<CommunityScreen> {
           _page(_ruleLines),
         ],
       ),
+      floatingActionButton: ListenableBuilder(
+        listenable: widget.node,
+        builder: (context, _) {
+          final online = widget.node.reachability == Reachability.online;
+          return FloatingActionButton.extended(
+            tooltip: online
+                ? 'New post'
+                : "Can't post while your node is unreachable",
+            onPressed: online ? _newPost : null,
+            backgroundColor: online ? null : Theme.of(context).disabledColor,
+            icon: const Icon(Icons.edit),
+            label: const Text('New post'),
+          );
+        },
+      ),
     ),
   );
 
@@ -152,7 +182,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   );
           }
           return ListView(
-            padding: const EdgeInsets.all(Space.m),
+            // Room for the button under the last line.
+            padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 96),
             children: lines(context, about),
           );
         },

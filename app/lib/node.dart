@@ -89,6 +89,30 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// its Undo, which can't keep the post from then on.
   final Map<String, void Function()> _onSending = {};
 
+  /// Where her posts stand in communities, for those she did something about
+  /// since they were read: a list read before doesn't know.
+  final Map<String, List<PostInCommunity>> _places = {};
+
+  /// Where her [post] stands in each community it was to go to.
+  List<PostInCommunity> placesOf(Post post) =>
+      _places[post.id] ?? post.places ?? const [];
+
+  /// Asks the node where her post stands now.
+  Future<List<PostInCommunity>> readPlaces(String post) async {
+    final places = await app.postPlaces(post: post);
+    _places[post] = places;
+    notifyListeners();
+    return places;
+  }
+
+  /// [posts] were read just now, and say best where they stand.
+  List<Post> readNow(List<Post> posts) {
+    for (final p in posts) {
+      if (_places.containsKey(p.id)) _places[p.id] = p.places ?? const [];
+    }
+    return posts;
+  }
+
   /// The feed, less the posts whose delete is waiting.
   List<Post> get visiblePosts =>
       posts.where((p) => !_deleting.containsKey(p.deletable)).toList();
@@ -604,7 +628,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       status = await app.status();
       if (watchingUniverse) unawaited(loadUniverse());
       if (status?.overTor ?? false) {
-        posts = await app.feed(limit: 100);
+        posts = readNow(await app.feed(limit: 100));
         savedAt = null;
       }
       _reached();
@@ -627,7 +651,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       if (sync) await app.sync_();
       // First, so the app hides what the list holds in what follows.
       await loadHideList();
-      posts = await app.feed(limit: 100);
+      posts = readNow(await app.feed(limit: 100));
       savedAt = null;
       _reached();
       status = await app.status();

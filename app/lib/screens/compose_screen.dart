@@ -10,9 +10,13 @@ import '../format.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart';
 import '../widgets/sky_bar.dart';
+import '../widgets/where_to_post.dart';
 
 /// Most photos or videos in one post (the node's limit).
 const _maxAttachments = 4;
+
+/// Most communities one post can go to at once (the node's limit).
+const _maxCommunities = 20;
 
 /// Ask before uploading more than this on mobile data.
 const _mobileDataWarnBytes = 20 << 20;
@@ -49,17 +53,21 @@ Future<Duration?> _videoLength(String path) async {
 /// strips their metadata before publishing.
 ///
 /// With [unsent], it carries on sending a post that didn't finish instead.
+/// With [community], the post goes there too, which she has agreed to
+/// (`pickThis`).
 class ComposeScreen extends StatefulWidget {
   const ComposeScreen({
     super.key,
     required this.node,
     this.unsent,
+    this.community,
     this.pickMedia = _pickMedia,
     this.videoLength = _videoLength,
   });
 
   final HomeNode node;
   final UnsentPost? unsent;
+  final CommunityDestination? community;
   final PickMedia pickMedia;
   final VideoLength videoLength;
 
@@ -115,6 +123,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// The post is kept on the phone after failing: try again or discard.
   bool _kept = false;
 
+  /// The communities it goes to as well: their names by their codes.
+  final _communities = <String, String>{};
+
+  /// She subscribes to a community, and her node can post there.
+  bool _canPlace = false;
+  bool _online = true;
+
   int get _totalBytes => _files.fold(0, (sum, f) => sum + f.size);
   bool get _busy => _sending != null || _discarding;
 
@@ -125,7 +140,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
   void initState() {
     super.initState();
     widget.node.addListener(_nodeChanged);
+    if (widget.community case final to?) _communities[to.id] = to.name;
     final unsent = widget.unsent;
+    for (final id in unsent?.communities ?? const <String>[]) {
+      _communities[id] = 'A community';
+    }
+    _askWhere();
     if (unsent != null) {
       _text.text = unsent.text;
       for (final f in unsent.files) {
@@ -149,11 +169,43 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// rather than once the upload has had no answer for 30 seconds. It goes
   /// back to sending when the upload moves again.
   void _nodeChanged() {
-    if (!mounted || _sending == null || _waiting) return;
+    if (!mounted) return;
+    final online = widget.node.reachability == Reachability.online;
+    if (online && !_online && !_canPlace) _askWhere();
+    _online = online;
+    if (_sending == null || _waiting) return;
     if (widget.node.phoneOffline) {
       setState(() => _waiting = true);
       _notify();
     }
+  }
+
+  /// Asks the node for the communities she could post in. One from before it
+  /// could do that refuses, and there's nothing to choose.
+  Future<void> _askWhere() async {
+    final List<CommunityDestination> all;
+    try {
+      all = await widget.node.app.communityDestinations();
+    } catch (e) {
+      debugPrint("No communities to post in: $e");
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _canPlace = all.isNotEmpty;
+      for (final to in all) {
+        if (_communities.containsKey(to.id)) _communities[to.id] = to.name;
+      }
+    });
+  }
+
+  Future<void> _addCommunity() async {
+    final to = await pickCommunity(
+      context,
+      widget.node,
+      not: _communities.keys.toSet(),
+    );
+    if (to != null && mounted) setState(() => _communities[to.id] = to.name);
   }
 
   Future<void> _pick() async {
@@ -253,7 +305,16 @@ class _ComposeScreenState extends State<ComposeScreen> {
         );
       }
     });
-    _send(widget.node.app.post(text: _text.text.trim(), files: files));
+    final (app, text) = (widget.node.app, _text.text.trim());
+    _send(
+      _communities.isEmpty
+          ? app.post(text: text, files: files)
+          : app.postInCommunities(
+              text: text,
+              files: files,
+              communities: [..._communities.keys],
+            ),
+    );
   }
 
   void _send(Stream<PostProgress> stream) {
@@ -476,6 +537,18 @@ class _ComposeScreenState extends State<ComposeScreen> {
               ),
             ),
             const SizedBox(height: 12),
+            if (_canPlace || _communities.isNotEmpty) ...[
+              WhereRow(
+                communities: _communities,
+                onAdd: _frozen || _communities.length >= _maxCommunities
+                    ? null
+                    : _addCommunity,
+                onRemove: _frozen
+                    ? null
+                    : (id) => setState(() => _communities.remove(id)),
+              ),
+              const SizedBox(height: 12),
+            ],
             for (final f in _files)
               ListTile(
                 contentPadding: EdgeInsets.zero,

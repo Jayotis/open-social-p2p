@@ -240,3 +240,88 @@ String nothingJoinedWords({required bool subscribed, required bool reading}) {
             'as they come.'
       : 'No posts on your node yet.';
 }
+
+/// What she can do about a post in a community, in the list she picks from
+/// (R4).
+String mayPostWords(CommunityMayPost may) => switch (may) {
+  CommunityMayPost.yes => 'You can post here',
+  CommunityMayPost.needsSponsor =>
+    'Needs a sponsor: somebody who can post here takes it on',
+  CommunityMayPost.settling =>
+    "Checking what you can do here. Your post waits until that's known",
+  CommunityMayPost.paused => 'Paused. Resume it to post',
+  CommunityMayPost.there => "It's there already, or on its way",
+  CommunityMayPost.unknown => 'Update the app to post here',
+};
+
+/// She can add it: her post goes there, or waits there for what's missing.
+bool canAdd(CommunityMayPost may) =>
+    may == CommunityMayPost.yes || may == CommunityMayPost.settling;
+
+/// A post in a community isn't only there.
+const alsoOnProfileWords = 'A post in a community is also on your profile.';
+
+/// Read before her first post in a community: what goes along.
+const profileGoesWords =
+    "Your profile goes with your post to this community's nodes. It holds "
+    'your name and picture, the text and links you put on it, and which home '
+    'node is yours and how to reach it.';
+
+/// Where her post stands in one community.
+String placeWords(PostInCommunity p, {DateTime? now}) {
+  final c = p.name;
+  return switch (p.state) {
+    PostInState.waiting => switch (p.why) {
+      PostWaitsFor.nextRound => 'On its way to $c',
+      PostWaitsFor.paused =>
+        '$c is paused. Your node posts it there once you resume it.',
+      PostWaitsFor.settling =>
+        'Your node is checking what you can do in $c. It posts it there if '
+            'you may.',
+      PostWaitsFor.sponsor => 'It needs a sponsor in $c.',
+      PostWaitsFor.anotherNode ||
+      PostWaitsFor.unknown ||
+      null => 'Waiting for another node of $c. Your node posts it there then.',
+    },
+    PostInState.unconfirmed => 'In $c, not confirmed yet',
+    PostInState.confirmed => 'In $c',
+    PostInState.tooFew => [
+      "Not confirmed in $c: too few members' nodes saw it in its first day.",
+      if (p.untilMs case final until?)
+        at(until).isAfter(now ?? DateTime.now())
+            ? "It's shown there until ${formatDate(at(until))}."
+            : "It isn't shown there any more.",
+    ].join(' '),
+    PostInState.takenOut => 'Taken out of $c',
+    PostInState.unknown => 'Update the app to see how it stands in $c',
+  };
+}
+
+/// What she can do about it there. Null if nothing.
+String? placeActionWords(PostInState state) => switch (state) {
+  PostInState.waiting => "Don't post it there",
+  PostInState.unconfirmed || PostInState.confirmed => 'Take it out',
+  PostInState.tooFew => 'Post it there again',
+  PostInState.takenOut => 'Put it back',
+  PostInState.unknown => null,
+};
+
+String takeOutWords(String community) =>
+    'It stays on your profile. What people said stays in $community.';
+
+/// It was placed as she said not to.
+String tooLateWords(String community) =>
+    "Too late: it's in $community already. You can take it out.";
+
+/// Deleting a post takes it out of its communities. Null if it's in none.
+String? deleteTakesOutWords(List<PostInCommunity>? places) {
+  final names = [
+    for (final p in places ?? const <PostInCommunity>[])
+      if (p.state != PostInState.takenOut) p.name,
+  ];
+  if (names.isEmpty) return null;
+  final all = names.length == 1
+      ? names.single
+      : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+  return 'It goes from $all too. What people said there stays.';
+}

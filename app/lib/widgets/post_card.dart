@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../blocking.dart';
+import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
 import '../osp_codes.dart';
@@ -15,6 +16,8 @@ import 'delete_bar.dart';
 import 'like_button.dart';
 import 'person_avatar.dart';
 import 'post_action.dart';
+import 'post_places.dart';
+import 'where_to_post.dart';
 
 /// One post in the feed: author, text, photos and videos, and reshare.
 class PostCard extends StatelessWidget {
@@ -67,6 +70,24 @@ class PostCard extends StatelessWidget {
     }
   }
 
+  /// Her post goes to a community as well: its line under it says how it
+  /// stands there.
+  Future<void> _postIn(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final to = await pickCommunity(context, node, post: post.id);
+    if (to == null) return;
+    try {
+      await node.app.communityPlace(id: to.id, post: post.id);
+      await node.readPlaces(post.id);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't post it in ${to.name}: ${describeError(e)}"),
+        ),
+      );
+    }
+  }
+
   /// Deletes the owner's post or reshare [id] after a minute, with an undo
   /// meanwhile, saying first what deleting does (ADR 0019).
   Future<void> _delete(BuildContext context, String id) async {
@@ -85,10 +106,13 @@ class PostCard extends StatelessWidget {
                 reshare
                     ? 'It goes from the feeds of those who follow you, and '
                           "your node stops hosting the post's media."
-                    : 'Nodes running this software drop it, and its photos '
-                          'and videos, as they hear: within minutes for those '
-                          "online. Copies people saved stay. It can't be "
-                          'undone once sent.',
+                    : [
+                        'Nodes running this software drop it, and its photos '
+                            'and videos, as they hear: within minutes for '
+                            'those online. Copies people saved stay. It '
+                            "can't be undone once sent.",
+                        ?deleteTakesOutWords(node.placesOf(post)),
+                      ].join(' '),
               ),
               onTap: () => Navigator.pop(context, true),
             ),
@@ -199,6 +223,7 @@ class PostCard extends StatelessWidget {
                   icon: Icon(Icons.more_horiz, color: quiet?.color),
                   onSelected: (choice) => switch (choice) {
                     'delete' => _delete(context, post.deletable!),
+                    'place' => _postIn(context),
                     'report' => openReport(reportUri(post: post.id)),
                     'hide' => blockPost(context, node, post.id),
                     'block' => blockPerson(
@@ -219,6 +244,16 @@ class PostCard extends StatelessWidget {
                         contentPadding: EdgeInsets.zero,
                       ),
                     ),
+                    if (post.authorIdentity == node.paired?.identity)
+                      PopupMenuItem(
+                        value: 'place',
+                        enabled: online,
+                        child: const ListTile(
+                          leading: Icon(Icons.groups_outlined),
+                          title: Text('Post in a community'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
                     if (post.deletable != null)
                       PopupMenuItem(
                         value: 'delete',
@@ -279,6 +314,8 @@ class PostCard extends StatelessWidget {
             ),
           for (final media in post.media)
             MediaTile(node: node, post: post, media: media),
+          if (post.authorIdentity == node.paired?.identity)
+            PostPlaces(node: node, post: post),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.xs, 0, Space.xs, Space.xs),
             child: Row(

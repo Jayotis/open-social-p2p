@@ -117,6 +117,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Post dco_decode_box_autoadd_post(dynamic raw);
 
   @protected
+  PostWaitsFor dco_decode_box_autoadd_post_waits_for(dynamic raw);
+
+  @protected
   SavedFeed dco_decode_box_autoadd_saved_feed(dynamic raw);
 
   @protected
@@ -180,7 +183,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityContactAnswer dco_decode_community_contact_answer(dynamic raw);
 
   @protected
+  CommunityDestination dco_decode_community_destination(dynamic raw);
+
+  @protected
   CommunityLookedFor dco_decode_community_looked_for(dynamic raw);
+
+  @protected
+  CommunityMayPost dco_decode_community_may_post(dynamic raw);
 
   @protected
   CommunityMayReply dco_decode_community_may_reply(dynamic raw);
@@ -320,6 +329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CommunityContact> dco_decode_list_community_contact(dynamic raw);
 
   @protected
+  List<CommunityDestination> dco_decode_list_community_destination(dynamic raw);
+
+  @protected
   List<CommunityPersonView> dco_decode_list_community_person_view(dynamic raw);
 
   @protected
@@ -366,6 +378,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Post> dco_decode_list_post(dynamic raw);
+
+  @protected
+  List<PostInCommunity> dco_decode_list_post_in_community(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -482,6 +497,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Post? dco_decode_opt_box_autoadd_post(dynamic raw);
 
   @protected
+  PostWaitsFor? dco_decode_opt_box_autoadd_post_waits_for(dynamic raw);
+
+  @protected
   SavedFeed? dco_decode_opt_box_autoadd_saved_feed(dynamic raw);
 
   @protected
@@ -509,16 +527,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UnsentStatus? dco_decode_opt_box_autoadd_unsent_status(dynamic raw);
 
   @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<PostInCommunity>? dco_decode_opt_list_post_in_community(dynamic raw);
+
+  @protected
   PathHop dco_decode_path_hop(dynamic raw);
 
   @protected
   Post dco_decode_post(dynamic raw);
 
   @protected
+  PostInCommunity dco_decode_post_in_community(dynamic raw);
+
+  @protected
+  PostInState dco_decode_post_in_state(dynamic raw);
+
+  @protected
   PostProgress dco_decode_post_progress(dynamic raw);
 
   @protected
   PostStage dco_decode_post_stage(dynamic raw);
+
+  @protected
+  PostWaitsFor dco_decode_post_waits_for(dynamic raw);
 
   @protected
   Profile dco_decode_profile(dynamic raw);
@@ -723,6 +756,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Post sse_decode_box_autoadd_post(SseDeserializer deserializer);
 
   @protected
+  PostWaitsFor sse_decode_box_autoadd_post_waits_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed sse_decode_box_autoadd_saved_feed(SseDeserializer deserializer);
 
   @protected
@@ -804,9 +842,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityDestination sse_decode_community_destination(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityLookedFor sse_decode_community_looked_for(
     SseDeserializer deserializer,
   );
+
+  @protected
+  CommunityMayPost sse_decode_community_may_post(SseDeserializer deserializer);
 
   @protected
   CommunityMayReply sse_decode_community_may_reply(
@@ -982,6 +1028,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<CommunityDestination> sse_decode_list_community_destination(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CommunityPersonView> sse_decode_list_community_person_view(
     SseDeserializer deserializer,
   );
@@ -1048,6 +1099,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Post> sse_decode_list_post(SseDeserializer deserializer);
+
+  @protected
+  List<PostInCommunity> sse_decode_list_post_in_community(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -1186,6 +1242,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Post? sse_decode_opt_box_autoadd_post(SseDeserializer deserializer);
 
   @protected
+  PostWaitsFor? sse_decode_opt_box_autoadd_post_waits_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed? sse_decode_opt_box_autoadd_saved_feed(
     SseDeserializer deserializer,
   );
@@ -1225,16 +1286,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<PostInCommunity>? sse_decode_opt_list_post_in_community(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PathHop sse_decode_path_hop(SseDeserializer deserializer);
 
   @protected
   Post sse_decode_post(SseDeserializer deserializer);
 
   @protected
+  PostInCommunity sse_decode_post_in_community(SseDeserializer deserializer);
+
+  @protected
+  PostInState sse_decode_post_in_state(SseDeserializer deserializer);
+
+  @protected
   PostProgress sse_decode_post_progress(SseDeserializer deserializer);
 
   @protected
   PostStage sse_decode_post_stage(SseDeserializer deserializer);
+
+  @protected
+  PostWaitsFor sse_decode_post_waits_for(SseDeserializer deserializer);
 
   @protected
   Profile sse_decode_profile(SseDeserializer deserializer);
@@ -1465,6 +1543,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_post(Post self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_post_waits_for(
+    PostWaitsFor self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_saved_feed(
     SavedFeed self,
     SseSerializer serializer,
@@ -1570,8 +1654,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_community_destination(
+    CommunityDestination self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_community_looked_for(
     CommunityLookedFor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_may_post(
+    CommunityMayPost self,
     SseSerializer serializer,
   );
 
@@ -1789,6 +1885,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_community_destination(
+    List<CommunityDestination> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_community_person_view(
     List<CommunityPersonView> self,
     SseSerializer serializer,
@@ -1868,6 +1970,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_post(List<Post> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_post_in_community(
+    List<PostInCommunity> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_strict(
@@ -2041,6 +2149,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_post(Post? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_post_waits_for(
+    PostWaitsFor? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_saved_feed(
     SavedFeed? self,
     SseSerializer serializer,
@@ -2086,16 +2200,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_post_in_community(
+    List<PostInCommunity>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_path_hop(PathHop self, SseSerializer serializer);
 
   @protected
   void sse_encode_post(Post self, SseSerializer serializer);
 
   @protected
+  void sse_encode_post_in_community(
+    PostInCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_post_in_state(PostInState self, SseSerializer serializer);
+
+  @protected
   void sse_encode_post_progress(PostProgress self, SseSerializer serializer);
 
   @protected
   void sse_encode_post_stage(PostStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_post_waits_for(PostWaitsFor self, SseSerializer serializer);
 
   @protected
   void sse_encode_profile(Profile self, SseSerializer serializer);
