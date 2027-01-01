@@ -442,7 +442,7 @@ Measured alongside: bytes a new reply and a reaction cost each node, how long a 
 
 ### 6.6 The app
 
-Its requirements get their own document with 6.6, as Doc 44 did for 4.7. From this record it needs: the facts of 6.0h in the node's answers, "not yet confirmed" for a placement's author, the three placeholders, fetching a thread's earlier replies a page at a time, reactions drawn from emoji replies, and, for a newcomer, that text opens when a member's node has vouched for theirs.
+Its requirements get their own document with 6.6, as Doc 44 did for 4.7: [Doc 46](../46-p12-6-6-app-requirements.md), a draft for the maintainer's review (2027-01-01). From this record it needs: the facts of 6.0h in the node's answers, "not yet confirmed" for a placement's author, the three placeholders, fetching a thread's earlier replies a page at a time, reactions drawn from emoji replies, and, for a newcomer, that text opens when a member's node has vouched for theirs.
 
 **For a visitor (carried from 6.4, the maintainer, 2026-12-27):** a clear explanation, where he reads, of what is and isn't verified. That he's reading the community as one node holds it, and which. What his node checked: who signed each post and reply, that the words are theirs, and who the founding members are. What it didn't: whether an author is a member, whether a placement was confirmed, whether the thread is closed. What "standing not checked" on a reply means, and that subscribing is how he gets the checked view. And when his node's room for visits is used up, that it read no further and how to make room.
 
