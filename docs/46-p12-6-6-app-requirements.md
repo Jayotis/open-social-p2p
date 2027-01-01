@@ -339,6 +339,28 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 **Not in it yet:** what she read last while her node can't be reached ([R9](#r9-honest-state-and-the-phone-away-from-its-node)). It comes after step 3.
 
+### Step 3: posting (2027-01-01)
+
+The composer's *Where*, the lines under her own posts, *Post in a community* in a post's menu, and *New post* on a community's page. On the node: `community_posting.rs` and `db/community_posting.rs`. In the app, under `widgets/`: `where_to_post.dart` and `post_places.dart`. The command line has it as `osp post --in`.
+
+**The communities are part of the post's request to the node,** which keeps them before the post is out. So none is lost if the node stops in between, and a video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+
+**Read where the requirements left room:**
+
+- **A post goes to at most 20 communities at once** (provisional).
+- **The list has every community she subscribes to.** One she can't post in is switched off and says why.
+- **She's told once what goes along:** where her profile goes already, because she posted there or said yes for her replies, nothing is asked.
+- **Three more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), and a node that's still checking what she may do there.
+- **The line of a post on its way follows by itself.** One that's there and not confirmed yet changes when the list is read again.
+- **Right after posting she reads where it waits,** if it does.
+- **What the node refuses afterwards** is said in the node's own words.
+
+**Corrected with it, a fault in every post without files,** since phones first posted: if the phone lost contact as she tapped *Post*, the app went on with it as with an upload, and the node answered "an upload needs at least one file". *Try again* did the same each time, so that the post could never go, and nobody could tell whether it was out already. Now the node records such a post as it does one with files, and publishes it once, however often it's asked. What a finished upload said isn't kept beside the post any more, so that deleting the post leaves no copy of its words there.
+
+**Seen on the two phones:** a post from Home and one from a community's page; each way a community can stand in the list; the wait in a new community and its end, without a tap; confirmed, taken out and put back; the post on the other phone within a minute, with its author's name; and one written while the node was off, which was out and in its community seven seconds after the node was back.
+
+**Not in it yet:** asking for a sponsor (step 5).
+
 ## Not in 6.6
 
 | What | Where it goes |

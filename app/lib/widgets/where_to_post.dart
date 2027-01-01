@@ -214,7 +214,8 @@ class WhereRow extends StatelessWidget {
               label: Text('Your profile'),
             ),
             for (final MapEntry(key: id, value: name) in communities.entries)
-              InputChip(
+              // Not one that's greyed out while the post is sent: it goes there.
+              Chip(
                 avatar: const Icon(Icons.groups_outlined, size: 18),
                 label: Text(name),
                 deleteButtonTooltipMessage: 'Not in $name',

@@ -288,7 +288,7 @@ void main() {
         await tester.tap(find.text(answer));
         await tester.pumpAndSettle();
         expect(
-          find.widgetWithText(InputChip, 'Gardeners'),
+          find.widgetWithText(Chip, 'Gardeners'),
           answer == 'Add it' ? findsOneWidget : findsNothing,
         );
       }
@@ -312,7 +312,7 @@ void main() {
         await tester.tap(find.widgetWithText(ListTile, name));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), findsNothing);
-        expect(find.widgetWithText(InputChip, name), findsOneWidget);
+        expect(find.widgetWithText(Chip, name), findsOneWidget);
       }
     });
 
@@ -356,7 +356,7 @@ void main() {
           communities: ['gardeners'],
         );
       await compose(tester, unsent: app.pending);
-      expect(find.widgetWithText(InputChip, 'Gardeners'), findsOneWidget);
+      expect(find.widgetWithText(Chip, 'Gardeners'), findsOneWidget);
       // On its way: where it goes can't change.
       expect(find.byTooltip('Not in Gardeners'), findsNothing);
       expect(
@@ -385,7 +385,7 @@ void main() {
       expect(find.text(profileGoesWords), findsOneWidget);
       await tester.tap(find.text('Add it'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(InputChip, 'Gardeners'), findsOneWidget);
+      expect(find.widgetWithText(Chip, 'Gardeners'), findsOneWidget);
       await send(tester, 'Tomatoes are in');
       expect(app.published.single.$1, 'Tomatoes are in');
       expect(app.published.single.$2, ['gardeners']);
