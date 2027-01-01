@@ -2141,9 +2141,10 @@ CREATE TABLE community_live (
     seq          INTEGER NOT NULL
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
-CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
-CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
-    WHERE scope = 'content';
+CREATE INDEX community_live_posts ON community_live(community, actor, published_ms)
+    WHERE kind IN ('placement', 'fixture_note');
+CREATE INDEX community_live_posts_by_actor ON community_live(actor, community)
+    WHERE kind IN ('placement', 'fixture_note');
 CREATE TABLE community_media (
     record       TEXT NOT NULL,
     community    TEXT NOT NULL,
@@ -9866,6 +9867,7 @@ pub(crate) mod tests {
                      DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
+                     DROP TABLE community_looked; DROP TABLE community_talk_read;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

@@ -9,7 +9,10 @@
 //! the two is the one used and given. Posting in a community is what lets
 //! an author's profile go to its participating nodes (the maintainer,
 //! 2026-12-10), so a profile is given only for someone with a live post
-//! there, and one whose posts have all gone is dropped.
+//! there, and one whose posts have all gone is dropped. What counts as one
+//! is [`POST`]: nothing that a node signs by itself does. Somebody with no
+//! post there has their profile passed on only if their newest reply says
+//! yes to it (`community_writing`).
 //!
 //! `community_author_asks` says when each author lacking a profile, or
 //! whose node didn't answer where the profile said (stale), is due to be
@@ -28,8 +31,18 @@ use super::Db;
 pub(crate) const ASK_WAIT_MS: i64 = 60 * 60 * 1000;
 pub(crate) const MAX_ASK_WAIT_MS: i64 = 24 * ASK_WAIT_MS;
 
-/// Posts, as `community_live` names their scope.
-const CONTENT: &str = "content";
+/// Of `community_live`'s rows, as `l`, the posts that stand in their
+/// community: placed there and kept beside the placement, as a post is
+/// until it's deleted or taken out (ADR 0049, 6.3), or a test-only note.
+///
+/// The same part of a community's records, `content`, has more that isn't a
+/// post of whoever signed it. A receipt says that a member's node saw
+/// somebody else's post, and the node signs it by itself. A sponsorship is
+/// for somebody else's post. Until 2027-01-01 those counted, so a member's
+/// profile was passed on though they had never posted.
+const POST: &str = "l.kind IN ('placement', 'fixture_note')
+    AND (l.kind = 'fixture_note'
+         OR EXISTS (SELECT 1 FROM community_content k WHERE k.record = l.id))";
 
 impl Db {
     /// Authors of `community`'s live posts to ask its peers about at
@@ -46,37 +59,42 @@ impl Db {
         let actors: Vec<String> = {
             let conn = self.conn();
             // The community's authors, each found by one seek in the index
-            // of its posts by author (`community_live_posters`): the first
+            // of its posts by author (`community_live_posts`): the first
             // author, then the first after that one, and so on. Reading
             // the posts themselves visited every post the community holds
             // to learn, nearly always, that every author's profile was
-            // here (ADR 0052). Then each author's newest post, by a seek.
-            // The same authors in the same order; two whose newest posts
-            // have the same time come by their keys.
+            // here (ADR 0052). Then each author's newest post that stands,
+            // the newest first until one does. Two whose newest posts have
+            // the same time come by their keys.
             let mut stmt = conn.prepare_cached(&format!(
                 "WITH RECURSIVE poster(actor) AS (
-                     SELECT MIN(actor) FROM community_live INDEXED BY community_live_posters
-                     WHERE community = ?1 AND scope = '{CONTENT}'
+                     SELECT MIN(actor) FROM community_live INDEXED BY community_live_posts
+                     WHERE community = ?1 AND kind IN ('placement', 'fixture_note')
                      UNION ALL
                      SELECT (SELECT MIN(actor) FROM community_live
-                                 INDEXED BY community_live_posters
-                             WHERE community = ?1 AND scope = '{CONTENT}'
+                                 INDEXED BY community_live_posts
+                             WHERE community = ?1 AND kind IN ('placement', 'fixture_note')
                                AND actor > poster.actor)
-                     FROM poster WHERE poster.actor IS NOT NULL)
-                 SELECT p.actor FROM poster p
-                 LEFT JOIN community_author_asks a ON a.actor = p.actor
-                 WHERE p.actor IS NOT NULL AND p.actor != ?2
-                   AND (a.actor IS NULL OR a.due_ms <= ?3)
-                   AND (COALESCE(a.stale, 0) = 1
-                        OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = p.actor)
-                            AND NOT EXISTS (SELECT 1 FROM profiles f WHERE f.actor = p.actor)))
-                   AND NOT EXISTS (SELECT 1 FROM blocks b
-                                   WHERE b.kind = 'account' AND b.target = p.actor)
-                 ORDER BY (SELECT MAX(published_ms) FROM community_live
-                               INDEXED BY community_live_posters
-                           WHERE community = ?1 AND scope = '{CONTENT}'
-                             AND actor = p.actor) DESC,
-                          p.actor
+                     FROM poster WHERE poster.actor IS NOT NULL),
+                 author(actor, newest_ms) AS (
+                     SELECT p.actor,
+                            (SELECT l.published_ms FROM community_live l
+                                 INDEXED BY community_live_posts
+                             WHERE l.community = ?1 AND l.actor = p.actor AND {POST}
+                             ORDER BY l.published_ms DESC LIMIT 1)
+                     FROM poster p
+                     LEFT JOIN community_author_asks a ON a.actor = p.actor
+                     WHERE p.actor IS NOT NULL AND p.actor != ?2
+                       AND (a.actor IS NULL OR a.due_ms <= ?3)
+                       AND (COALESCE(a.stale, 0) = 1
+                            OR (NOT EXISTS (SELECT 1 FROM community_authors c
+                                            WHERE c.actor = p.actor)
+                                AND NOT EXISTS (SELECT 1 FROM profiles f
+                                                WHERE f.actor = p.actor)))
+                       AND NOT EXISTS (SELECT 1 FROM blocks b
+                                       WHERE b.kind = 'account' AND b.target = p.actor))
+                 SELECT actor FROM author WHERE newest_ms IS NOT NULL
+                 ORDER BY newest_ms DESC, actor
                  LIMIT ?4"
             ))?;
             stmt.query_map(
@@ -142,12 +160,12 @@ impl Db {
     ) -> Result<bool> {
         Ok(self
             .conn()
-            .prepare_cached(
-                "SELECT 1 FROM community_live
-                 WHERE actor = ?1 AND community = ?2 AND scope = ?3 LIMIT 1",
-            )?
+            .prepare_cached(&format!(
+                "SELECT 1 FROM community_live l INDEXED BY community_live_posts_by_actor
+                 WHERE l.actor = ?1 AND l.community = ?2 AND {POST} LIMIT 1"
+            ))?
             .query_row(
-                params![actor.to_string(), community.to_string(), CONTENT],
+                params![actor.to_string(), community.to_string()],
                 |_| Ok(()),
             )
             .optional()?
@@ -258,10 +276,10 @@ impl Db {
             let without: Vec<String> = tx
                 .prepare_cached(&format!(
                     "SELECT t.actor FROM {table} t WHERE NOT EXISTS (
-                         SELECT 1 FROM community_live l
-                         WHERE l.actor = t.actor AND l.scope = ?1)"
+                         SELECT 1 FROM community_live l INDEXED BY community_live_posts_by_actor
+                         WHERE l.actor = t.actor AND {POST})"
                 ))?
-                .query_map(params![CONTENT], |r| r.get(0))?
+                .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if without.is_empty() {
                 continue;
@@ -303,31 +321,106 @@ mod tests {
 
     const HOUR: i64 = ASK_WAIT_MS;
 
-    fn post(db: &Db, c: &CommunityId, id: &str, actor: &PublicKey, published_ms: i64) {
+    fn row(
+        db: &Db,
+        c: &CommunityId,
+        id: &str,
+        (kind, scope): (&str, &str),
+        actor: &PublicKey,
+        published_ms: i64,
+    ) {
         db.conn()
             .execute(
                 "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
-                 VALUES (?1, ?2, 'fixture_note', 'content', ?3, ?4, 0)",
-                params![id, c.to_string(), actor.to_string(), published_ms],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                params![
+                    id,
+                    c.to_string(),
+                    kind,
+                    scope,
+                    actor.to_string(),
+                    published_ms
+                ],
             )
             .unwrap();
         crate::db::community::record_of_live_row(&db.conn(), id);
     }
 
+    fn post(db: &Db, c: &CommunityId, id: &str, actor: &PublicKey, published_ms: i64) {
+        row(db, c, id, ("fixture_note", "content"), actor, published_ms);
+    }
+
+    /// Whose profile goes to a community's nodes: somebody's who has a post
+    /// standing there. Bob does, once he has placed one. Jo's node says by
+    /// a receipt, which it signs by itself, that it saw Bob's post, and
+    /// Alice sponsors a post of Jimmy's. Neither of them posted anything,
+    /// so nobody is asked about them, no profile of theirs is given or
+    /// taken, and one of Jo's that an earlier build took goes. Then Bob
+    /// takes his post out, and his goes as well.
+    #[test]
+    fn only_a_post_that_stands_lets_its_authors_profile_go() {
+        use crate::community::Received;
+        use crate::db::{
+            community_placements::tests::{
+                at, node, place, post, receipt, sponsor, take, take_placed, world, writer,
+            },
+            community_walk::tests::sign_at,
+        };
+        use osp_proto::{community::CommunityBody, placement::PlacementWithdrawal};
+        let w = world();
+        let (_dir, db) = node(&w);
+        let [alice, bob, kim, jo, jimmy] =
+            [&w.alice, &w.bob, &w.kim, &w.jo, &w.jimmy].map(|k| k.public());
+        let (t, now) = (at(1), at(1) + 2 * HOUR);
+        let tomatoes = post(&w.bob, "Tomatoes", t);
+        let placed = place(&w.bob, w.c, &tomatoes, writer(), None, t);
+        let got = take_placed(&db, &placed, &tomatoes, now).unwrap();
+        assert!(matches!(got, Received::Stored { .. }), "{got:?}");
+        for more in [
+            receipt(&w.jo, w.c, &placed, t + HOUR),
+            sponsor(&w.alice, w.c, &post(&w.jimmy, "Beans", t), t),
+        ] {
+            take(&db, &more, now).unwrap();
+        }
+        let posted = |who: &PublicKey| db.is_community_author(&w.c, who).unwrap();
+        assert!(posted(&bob));
+        assert!(![alice, kim, jo, jimmy].iter().any(posted));
+        assert_eq!(db.authors_to_ask(&w.c, &kim, now, 16).unwrap(), [bob]);
+
+        for key in [&w.bob, &w.jo] {
+            db.take_author_profile(&key.public(), &profile(key, t), t, now)
+                .unwrap();
+        }
+        assert_eq!(db.prune_community_authors().unwrap(), 1);
+        assert!(db.newest_author_profile(&jo).unwrap().is_none());
+        assert!(db.newest_author_profile(&bob).unwrap().is_some());
+
+        let out = CommunityBody::PlacementWithdrawal(PlacementWithdrawal {
+            placement: placed.id(),
+        });
+        take(&db, &sign_at(&w.bob, Some(w.c), out, now), now).unwrap();
+        assert!(!posted(&bob));
+        assert_eq!(db.prune_community_authors().unwrap(), 1);
+        assert!(db.newest_author_profile(&bob).unwrap().is_none());
+    }
+
     /// The authors to ask about, found by a seek for each author
     /// (`authors_to_ask`), are those found by reading every post, as it
     /// was before ADR 0052: the same authors in the same order, at any
-    /// limit. Over 20 sets of rows made at random: posts and vouchers by
-    /// 12 authors in two communities, no two at the same moment, with
-    /// authors asked about and due or not, stale or not, known, and
-    /// blocked among them.
+    /// limit. Over 20 sets of rows made at random: posts, posts that were
+    /// taken out, receipts and vouchers by 12 authors in two communities,
+    /// no two at the same moment, with authors asked about and due or not,
+    /// stale or not, known, and blocked among them.
     #[test]
     fn the_authors_found_by_a_seek_each_are_those_found_by_reading_every_post() {
         use crate::db::community::{Draw, all_rows};
         let whole = "SELECT l.actor FROM community_live l
              LEFT JOIN community_author_asks a ON a.actor = l.actor
-             WHERE l.community = ?1 AND l.scope = ?2 AND l.actor != ?3
-               AND (a.actor IS NULL OR a.due_ms <= ?4)
+             WHERE l.community = ?1 AND l.actor != ?2
+               AND (l.kind = 'fixture_note'
+                    OR (l.kind = 'placement'
+                        AND l.id IN (SELECT record FROM community_content)))
+               AND (a.actor IS NULL OR a.due_ms <= ?3)
                AND (COALESCE(a.stale, 0) = 1
                     OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = l.actor)
                         AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.actor = l.actor)))
@@ -335,7 +428,7 @@ mod tests {
                                WHERE b.kind = 'account' AND b.target = l.actor)
              GROUP BY l.actor
              ORDER BY MAX(l.published_ms) DESC
-             LIMIT ?5";
+             LIMIT ?4";
         let now = 1_000 * HOUR;
         let mut found = 0;
         for seed in 1..=20 {
@@ -353,19 +446,23 @@ mod tests {
                 // Two of three authors post much, the others seldom.
                 let actor = &authors[(draw.below(12) * draw.below(3) / 2) as usize];
                 let id = format!("r{n}");
-                if draw.one_in(6) {
+                // No two at the same moment.
+                let at = draw.below(1000) as i64 * 1000 + n;
+                let (kind, scope) = match draw.below(8) {
+                    0 => ("membership_voucher", "membership"),
+                    1 | 2 => ("receipt", "content"),
+                    3..=5 => ("placement", "content"),
+                    _ => ("fixture_note", "content"),
+                };
+                row(&db, c, &id, (kind, scope), actor, at);
+                // Two of three placed posts still stand.
+                if kind == "placement" && !draw.one_in(3) {
                     db.conn()
                         .execute(
-                            "INSERT INTO community_live
-                                 (id, community, kind, scope, actor, published_ms, seq)
-                             VALUES (?1, ?2, 'membership_voucher', 'membership', ?3, ?4, 0)",
-                            params![id, c.to_string(), actor.to_string(), n],
+                            "INSERT INTO community_content (record, post) VALUES (?1, '')",
+                            params![id],
                         )
                         .unwrap();
-                    crate::db::community::record_of_live_row(&db.conn(), &id);
-                } else {
-                    // No two posts at the same moment.
-                    post(&db, c, &id, actor, draw.below(1000) as i64 * 1000 + n);
                 }
             }
             for actor in &authors {
@@ -404,7 +501,7 @@ mod tests {
                         let was: Vec<String> = all_rows(
                             &db.conn(),
                             whole,
-                            params![c.to_string(), CONTENT, own.to_string(), now, limit as i64],
+                            params![c.to_string(), own.to_string(), now, limit as i64],
                         )
                         .into_iter()
                         .map(|row| match &row[0] {

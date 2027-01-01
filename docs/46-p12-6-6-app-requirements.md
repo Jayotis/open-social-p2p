@@ -328,7 +328,11 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 - **On a page about one reply** the post is a line that opens the whole thread, and only the reply it goes on from stands at the top. The ones above it show when she asks.
 - **Opening a photo or video asks the nodes that carry the community,** and takes turns with the round's pulls. If only communities' posts name a file, the ordinary way never asks for it. A test on real nodes has a followed person's node stand by, which would notice.
 
-**Seen on two phones,** one on Android 16 and one on Android 12, with four temporary nodes on one computer: a photo and a video placed in a community came to the others in the next round and opened there; 24 replies, read a page at a time; a branch six deep, gone on with on a page of its own; someone new reacted, and was refused text.
+**Seen on two phones,** one on Android 16 and one on Android 12, with four temporary nodes on one computer: a photo and a video placed in a community came to the others in the next round and opened there; 24 replies, read a page at a time; a branch six deep, followed to its end on a page of its own; someone new could react, and was refused text.
+
+**Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
+
+**Not in it yet:** what she read last while her node can't be reached ([R9](#r9-honest-state-and-the-phone-away-from-its-node)). It comes after step 3.
 
 ## Not in 6.6
 
