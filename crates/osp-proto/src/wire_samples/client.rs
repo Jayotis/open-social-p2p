@@ -1385,6 +1385,8 @@ fn answers() -> Vec<Sample> {
                             why: Some(crate::rpc::NotPlacedYet::NobodyRead),
                             until_ms: None,
                             paused: false,
+                            ask: None,
+                            sponsored_by: None,
                         },
                         crate::rpc::PlacedIn {
                             community: c,
@@ -1393,6 +1395,8 @@ fn answers() -> Vec<Sample> {
                             why: None,
                             until_ms: Some(1_767_225_600_000),
                             paused: false,
+                            ask: None,
+                            sponsored_by: None,
                         },
                     ],
                     ..feed_item_bare()

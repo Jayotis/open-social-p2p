@@ -15,6 +15,7 @@ mod cluster;
 pub mod community;
 mod community_announce;
 mod community_answers;
+mod community_asking;
 mod community_authors;
 mod community_budget;
 pub mod community_checks;

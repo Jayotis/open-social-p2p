@@ -1137,6 +1137,9 @@ impl Db {
         if let Some(r) = RecognitionFacts::of(id, &record) {
             community_standing::keep_recognition(tx, &community, &r)?;
         }
+        if let Some(s) = SponsorshipFacts::of(id, &record) {
+            super::community_asking::keep_sponsored(tx, &s)?;
+        }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.
         // Anyone else's count for nothing, keep none, and are never served.

@@ -158,7 +158,8 @@ pub(super) const PLACEMENTS_STEP: &str = "
 
 /// Keeps the owner's request for `post` to be placed in `community`, if they
 /// subscribe to it: one made as they left would wait until they came back,
-/// and be done then without being asked for.
+/// and be done then without being asked for. Said again, it's from now: what
+/// was known by then counts (`Db::goes_sponsored`).
 pub(super) fn ask_placing(
     conn: &Connection,
     community: &CommunityId,
@@ -166,9 +167,10 @@ pub(super) fn ask_placing(
     now: i64,
 ) -> Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO community_placing (community, post, requested_ms)
+        "INSERT INTO community_placing (community, post, requested_ms)
          SELECT ?1, ?2, ?3
-         WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)",
+         WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)
+         ON CONFLICT (community, post) DO UPDATE SET requested_ms = excluded.requested_ms",
         params![community.to_string(), post.to_string(), now],
     )?;
     Ok(())
@@ -1249,7 +1251,7 @@ pub(in crate::db) mod tests {
         }
     }
 
-    fn sponsored(s: &SignedObject) -> Authority {
+    pub(in crate::db) fn sponsored(s: &SignedObject) -> Authority {
         Authority::Sponsorship {
             sponsorship: s.id(),
             sponsor: s.signer(),

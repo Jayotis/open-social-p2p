@@ -59,7 +59,7 @@ const NOT_HERE_NOW: &str = "no node that has this file could send it just now";
 
 /// People's names and pictures, each looked up once a page.
 #[derive(Default)]
-struct Names(HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>);
+pub(crate) struct Names(HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>);
 
 /// A post as it's kept beside its placement, and whether that's confirmed.
 type Placed = (SignedObject, bool);
@@ -398,7 +398,7 @@ impl Core {
     }
 
     /// The name and picture `actor` is shown by in `community`.
-    async fn shown_name(
+    pub(crate) async fn shown_name(
         &self,
         community: &CommunityId,
         actor: &PublicKey,
@@ -417,19 +417,32 @@ impl Core {
         Ok((name, picture))
     }
 
-    /// The name `actor` gives themselves, from the newest profile this node
-    /// holds of them: of someone the owner follows or found, or one that was
-    /// passed on in a community. Not checked.
+    /// The name `actor` gives themselves, as `community_person` has them. Not
+    /// checked.
+    pub(crate) fn community_person_name(
+        &self,
+        community: &CommunityId,
+        actor: &PublicKey,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .community_person(community, actor)?
+            .map(|person| crate::trust::plain(&person.name))
+            .filter(|name| !name.trim().is_empty()))
+    }
+
+    /// `actor`, by the newest profile this node holds of them: of someone the
+    /// owner follows or found, or one that was passed on in `community`.
+    /// Nobody the owner blocked.
     ///
     /// What was passed on in another community doesn't name them here. Who
     /// they show themselves to is a community's matter (ADR 0047, amended
     /// 2027-01-01): somebody who posted in Night Sky and only reacts in
     /// Gardeners was told there that others see their ID.
-    fn community_person_name(
+    pub(crate) fn community_person(
         &self,
         community: &CommunityId,
         actor: &PublicKey,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<osp_proto::Person>> {
         let known = self.db.profile(actor)?.is_some();
         if self.db.account_blocked(actor)?
             || !(known || self.db.profile_may_go(community, actor)?)
@@ -440,10 +453,9 @@ impl Core {
             .db
             .newest_author_profile(actor)?
             .and_then(|(profile, _)| match profile.stored_payload() {
-                Ok(Payload::Person(person)) => Some(crate::trust::plain(&person.name)),
+                Ok(Payload::Person(person)) => Some(person),
                 _ => None,
-            })
-            .filter(|name| !name.trim().is_empty()))
+            }))
     }
 
     /// The owner looked at the thread as it was at `upto`.

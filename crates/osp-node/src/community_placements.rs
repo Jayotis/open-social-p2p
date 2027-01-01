@@ -44,7 +44,7 @@ use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     closing::{ClosingKind, ThreadClosure, ThreadReopening},
     community::{CommunityDelete, CommunityId, CommunityMedia, thread_id},
-    placement::{self, Placement, PlacementWithdrawal, Receipt},
+    placement::{self, Authority, Placement, PlacementWithdrawal, Receipt},
     rpc::{NotPlacedYet, PlacementInfo, PlacementWaiting, PostState, SubscriptionState},
 };
 use tracing::{debug, info};
@@ -94,6 +94,7 @@ impl Core {
         let now = now_ms();
         self.placeable(&post)?;
         self.writer_ready(community)?;
+        self.end_past_ask(community, &post, now)?;
         if self.db.membership_settled(community)? {
             self.db
                 .check_place(community, &self.signer.identity(), &post, now)?;
@@ -235,6 +236,15 @@ impl Core {
                     continue;
                 }
             };
+            // A sponsorship that nobody asked for, or that came after a
+            // request was over, waits for the owner's word.
+            if let Authority::Sponsorship { sponsorship, .. } = &placing.authority
+                && !self.db.goes_sponsored(community, &post, sponsorship, now)?
+            {
+                debug!(%community, post = %post.fmt_short(), "sponsored, and not asked for");
+                continue;
+            }
+            let authority = placing.authority.clone();
             #[cfg(test)]
             BEFORE_SIGNING.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -243,6 +253,7 @@ impl Core {
             });
             match self.sign_placement(community, post, &signed, media, placing) {
                 Ok(id) => {
+                    self.ask_placed(community, &post, &authority, now)?;
                     self.db.forget_placing(community, &post)?;
                     placed.push((post, id));
                 }

@@ -26,6 +26,7 @@ mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
 pub(crate) mod community_announce;
+pub(crate) mod community_asking;
 pub(crate) mod community_authors;
 pub(crate) mod community_behind;
 pub(crate) mod community_budget;
@@ -2113,6 +2114,8 @@ const MIGRATIONS: &[&str] = &[
     community_writing::WRITING_STEP,
     // The communities a post whose files are on their way is for (Doc 46).
     community_posting::POSTING_STEP,
+    // Asking for a sponsor, and being asked (ADR 0048, 5.5).
+    community_asking::ASKING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -6984,6 +6987,9 @@ fn migration_step(tx: &rusqlite::Transaction<'_>, version: i64) -> Result<()> {
     }
     if version == 72 {
         community_standing::backfill_recognitions(tx)?;
+    }
+    if MIGRATIONS.get(version as usize - 1) == Some(&community_asking::ASKING_STEP) {
+        community_asking::backfill_sponsored(tx)?;
     }
     // Found by what it is, not by its number: a database without the tag
     // index gets it, built from the posts stored.

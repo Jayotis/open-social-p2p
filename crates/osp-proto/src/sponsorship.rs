@@ -347,6 +347,19 @@ pub fn issue_limit(now: i64, issued: &[Issued]) -> Option<String> {
     None
 }
 
+/// When [`issue_limit`] lets the owner sign one again by itself, if it
+/// doesn't at `now`. Withdrawing one may let them earlier.
+pub fn issue_again_at(now: i64, issued: &[Issued]) -> Option<i64> {
+    issue_limit(now, issued)?;
+    let mut ends: Vec<i64> = issued
+        .iter()
+        .map(|i| i.published_ms + PLACE_WITHIN_MS + 1)
+        .filter(|t| *t > now)
+        .collect();
+    ends.sort_unstable();
+    ends.into_iter().find(|t| issue_limit(*t, issued).is_none())
+}
+
 #[cfg(test)]
 mod tests {
     use iroh_base::SecretKey;

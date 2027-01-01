@@ -33,6 +33,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    community_asking::Given,
     community_replies::Unsigned,
     config::RelayChoice,
     db::{BlobClass, BlobHold, Choice, day_of, now_ms},
@@ -206,6 +207,45 @@ impl Core {
             } => ClientResponse::Sponsored {
                 sponsorship: self.sponsor(&community, post, author)?,
             },
+            ClientRequest::CommunitySponsors { community } => ClientResponse::SponsorsToAsk {
+                people: self.sponsors_to_ask(&community).await?,
+            },
+            ClientRequest::CommunityAskSponsor {
+                community,
+                post,
+                sponsor,
+                note,
+            } => ClientResponse::SponsorAsk {
+                ask: self
+                    .ask_sponsor(
+                        &community,
+                        &post,
+                        sponsor,
+                        &note,
+                        crate::replying::reply_wait(local),
+                    )
+                    .await?,
+            },
+            ClientRequest::CommunityAskSponsorBack { community, post } => {
+                self.ask_sponsor_back(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::SponsorRequests => ClientResponse::SponsorRequests {
+                requests: self.sponsor_requests()?,
+            },
+            ClientRequest::SponsorAnswer {
+                community,
+                post,
+                yes,
+            } => match self.answer_sponsor_request(&community, &post, yes)? {
+                None => ClientResponse::Ok,
+                Some(Given::Sponsorship(sponsorship)) => ClientResponse::Sponsored { sponsorship },
+                Some(Given::Not(why, again_ms)) => ClientResponse::NotGiven { why, again_ms },
+            },
+            ClientRequest::CommunitySponsorships { community } => {
+                let (given, again_ms) = self.sponsorships_given(&community)?;
+                ClientResponse::SponsorshipsGiven { given, again_ms }
+            }
             ClientRequest::CommunityPlace { community, post } => {
                 match self.place(&community, post)? {
                     Some(placement) => ClientResponse::Placed { placement },
@@ -513,6 +553,7 @@ impl Core {
                 tokio::spawn(async move {
                     let _ = core.send_waiting_replies(true).await;
                     let _ = core.send_waiting_likes(true).await;
+                    let _ = core.tell_asks(true).await;
                 });
                 ClientResponse::Synced { new_objects: 0 }
             }
@@ -525,6 +566,10 @@ impl Core {
                 // And likes (ADR 0038).
                 if let Err(e) = self.send_waiting_likes(true).await {
                     warn!("sending waiting likes failed: {e:#}");
+                }
+                // And what's asked of people who can sponsor a post.
+                if let Err(e) = self.tell_asks(true).await {
+                    warn!("telling of requests for a sponsor failed: {e:#}");
                 }
                 ClientResponse::Synced {
                     new_objects: self.sync_all(local).await?,
