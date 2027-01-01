@@ -2787,6 +2787,11 @@ impl Db {
             !matches!(payload, Payload::Like(_) | Payload::Undo(_)),
             "a like isn't kept among objects"
         );
+        // Said to one node at a time, and kept by none (ADR 0048, 5.1).
+        ensure!(
+            !matches!(payload, Payload::Serves(_)),
+            "whose an endpoint is isn't kept among objects"
+        );
         // Kept in the community store (ADR 0045), never among objects.
         ensure!(
             !matches!(payload, Payload::Community(_)),
@@ -9932,6 +9937,7 @@ pub(crate) mod tests {
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
                      DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     DROP TABLE community_said_no;
                      ALTER TABLE uploads DROP COLUMN communities;
                      PRAGMA user_version = 24;",
                 )

@@ -149,6 +149,9 @@ abstract class OspApp implements RustOpaqueInterface {
     required String mediaType,
   });
 
+  /// A new salt for `community_reply`.
+  String communityNewSalt();
+
   /// Whether `text` is one emoji, which is drawn as a reaction.
   bool communityOneEmoji({required String text});
 
@@ -179,12 +182,15 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Writes a reply, or a reaction, in a community's thread: to the post,
   /// or to the reply `parent`. Refused, the answer says why by name, and
-  /// nothing was signed.
+  /// nothing was signed. With a `salt` used before for the same words, as
+  /// after an answer that was lost, it's the same reply and isn't signed
+  /// twice.
   Future<CommunityReplySent> communityReply({
     required String id,
     required String post,
     String? parent,
     required String text,
+    required String salt,
   });
 
   Future<void> communityResume({required String id});

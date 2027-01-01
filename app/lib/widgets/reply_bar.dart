@@ -22,6 +22,7 @@ class ReplyBar extends StatelessWidget {
     required this.online,
     required this.sending,
     required this.onSend,
+    this.blocked,
     this.answering,
     this.onNotAnswering,
     this.refused,
@@ -39,6 +40,9 @@ class ReplyBar extends StatelessWidget {
   final bool online;
   final bool sending;
   final VoidCallback onSend;
+
+  /// Why nothing can be sent now, though she has words in the field.
+  final String? blocked;
 
   /// Whom she's answering, and with what words. Null for the post, or for
   /// what the page is about.
@@ -81,7 +85,10 @@ class ReplyBar extends StatelessWidget {
         else
           const SizedBox(height: Space.s),
         if (!textOpen) _line(emojiOnlyWords, quiet),
-        if (!online) _line(notNowWords, quiet),
+        if (!online)
+          _line(notNowWords, quiet)
+        else if (blocked != null)
+          _line(blocked!, quiet),
         if (refused != null)
           Semantics(
             liveRegion: true,
@@ -121,7 +128,12 @@ class ReplyBar extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: 'Send reply',
-                    onPressed: online && !sending && bytes > 0 && !tooLong
+                    onPressed:
+                        online &&
+                            blocked == null &&
+                            !sending &&
+                            bytes > 0 &&
+                            !tooLong
                         ? onSend
                         : null,
                     icon: sending

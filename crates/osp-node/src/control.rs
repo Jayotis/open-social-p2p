@@ -226,7 +226,8 @@ impl Core {
                 parent,
                 text,
                 named,
-            } => match self.community_reply(&community, post, parent, text) {
+                salt,
+            } => match self.community_reply(&community, post, parent, text, salt.as_deref()) {
                 Ok(reply) => ClientResponse::Replied { reply },
                 Err(e) => match e.downcast_ref::<Unsigned>() {
                     Some(no) if named => ClientResponse::NotReplied {
@@ -1737,6 +1738,7 @@ impl Core {
             }
             Payload::Vouch(_) => bail!("{id} is a vouch, not a post"),
             Payload::Like(_) | Payload::Undo(_) => bail!("{id} is a like, not a post"),
+            Payload::Serves(_) => bail!("{id} says whose an endpoint is, and isn't a post"),
             Payload::Community(_) => bail!("{id} is a community record, not a post"),
         }
     }

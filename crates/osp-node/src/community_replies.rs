@@ -20,17 +20,18 @@ use osp_proto::{
     ObjectId, Payload,
     community::{CommunityBody, CommunityDelete, CommunityId, CommunityRecord, thread_id},
     reply::{
-        NEWCOMER_REPLIES_A_DAY, REPLIES_A_DAY, Reply, ReplyFacts, ReplyText, SALT_BYTES, Standing,
+        AHEAD_MS, NEWCOMER_REPLIES_A_DAY, REPLIES_A_DAY, Reply, ReplyFacts, ReplyText, SALT_BYTES,
+        Standing,
     },
     rfc3339_from_ms,
-    rpc::{MayReply, NoReply, ShowsProfile, SubscriptionState, ThreadReply},
+    rpc::{MayReply, NoReply, SubscriptionState, ThreadReply},
     standing::DAY_MS,
 };
 use tracing::info;
 
 use crate::{
     community::{NO_ROOM_FOR_OWN, Received},
-    db::{community::Came, now_ms},
+    db::{community::Came, community_lists::Under, now_ms},
     node::Core,
 };
 
@@ -71,6 +72,25 @@ impl fmt::Display for Unsigned {
 
 impl std::error::Error for Unsigned {}
 
+/// A salt as the phone writes it.
+fn salt_bytes(hex: &str) -> Result<[u8; SALT_BYTES]> {
+    data_encoding::HEXLOWER_PERMISSIVE
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .with_context(|| format!("a reply's salt is {SALT_BYTES} bytes in hexadecimal"))
+}
+
+/// The date of a reply written at `now` by somebody whose newest one there
+/// has the date `last`: after it, unless that's so far ahead that no other
+/// node took it, as of a clock that was wrong.
+fn dated(now: i64, last: Option<i64>) -> i64 {
+    match last {
+        Some(last) if last <= now + AHEAD_MS => now.max(last + 1),
+        _ => now,
+    }
+}
+
 /// When the UTC day of `ms` ends.
 fn day_ends(ms: i64) -> i64 {
     (ms.div_euclid(DAY_MS) + 1) * DAY_MS
@@ -80,12 +100,17 @@ impl Core {
     /// The owner answers in the thread `post` starts in `community`: the
     /// post itself, or the reply `parent`. Everything a receiving node
     /// checks is checked first, so the owner is told at once why not.
+    ///
+    /// Asked for again with the same `salt` and text, it's the reply that
+    /// was signed then: the phone didn't hear of it. So is a reaction they
+    /// have there already.
     pub(crate) fn community_reply(
         &self,
         community: &CommunityId,
         post: ObjectId,
         parent: Option<ObjectId>,
         text: String,
+        salt: Option<&str>,
     ) -> Result<ObjectId> {
         let me = self.signer.identity();
         let declaration = self
@@ -99,6 +124,20 @@ impl Core {
                 )
             })?;
         let thread = thread_id(community, &post);
+        let given = salt.map(salt_bytes).transpose()?;
+        let under = match &parent {
+            Some(parent) => Under::Reply(parent),
+            None => Under::Post(community, &thread),
+        };
+        if let Some(said) = match given {
+            Some(salt) => self.db.said_with(community, &me, under, &salt, &text)?,
+            None => None,
+        } {
+            return Ok(said);
+        }
+        if let Some(there) = self.db.own_reaction(under, &text)? {
+            return Ok(there);
+        }
         ensure!(
             self.db.thread_shown(community, &thread)?,
             Unsigned::new(
@@ -106,8 +145,10 @@ impl Core {
                 "this node doesn't show that post as a thread of the community"
             )
         );
-        // Dated now, and no earlier than the reply it answers (6.2).
-        let mut published_ms = now_ms();
+        // Dated now, and no earlier than the reply it answers (6.2), nor
+        // than their own before it: what they said last of their profile is
+        // what counts (ADR 0047, amended 2027-01-01).
+        let mut published_ms = dated(now_ms(), self.db.newest_reply_ms(community, &me)?);
         if let Some(parent) = &parent {
             let above = self.db.held_reply(parent)?.ok_or_else(|| {
                 Unsigned::new(
@@ -137,10 +178,17 @@ impl Core {
                 ..Unsigned::new(NoReply::DayFull, DAY_FULL)
             }
         );
-        let profile = self.db.shows_profile(community, &me)? == ShowsProfile::Yes;
-        let mut salt = [0u8; SALT_BYTES];
-        getrandom::fill(&mut salt)
-            .map_err(|e| anyhow::anyhow!("no random bytes for a reply's salt: {e}"))?;
+        let profile = self.db.profile_answer(community)? == Some(true);
+        // Never one salt for two texts: a reply taken back is hidden by it.
+        let salt = match given {
+            Some(salt) if !self.db.salt_used(community, &me, &salt)? => salt,
+            _ => {
+                let mut salt = [0u8; SALT_BYTES];
+                getrandom::fill(&mut salt)
+                    .map_err(|e| anyhow::anyhow!("no random bytes for a reply's salt: {e}"))?;
+                salt
+            }
+        };
         let beside = ReplyText::new(salt, text);
         let record = CommunityRecord {
             actor: me,
@@ -247,5 +295,24 @@ impl Core {
             })
             .collect();
         Ok((replies, self.thread_reading(community, &thread)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kim answers a reply dated nine minutes ahead, so hers is too. What
+    /// she writes next says what she thinks now, and has to be the newer.
+    #[test]
+    fn a_reply_is_dated_after_its_authors_last() {
+        let now = 1_767_225_600_000;
+        assert_eq!(dated(now, None), now);
+        assert_eq!(dated(now, Some(now - 1)), now);
+        assert_eq!(dated(now, Some(now)), now + 1);
+        let ahead = now + 9 * 60_000;
+        assert_eq!(dated(now, Some(ahead)), ahead + 1);
+        let wrong = now + 365 * DAY_MS;
+        assert_eq!(dated(now, Some(wrong)), now);
     }
 }

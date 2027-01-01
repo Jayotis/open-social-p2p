@@ -232,6 +232,7 @@ pub fn say(
         parent: under,
         text: text.into(),
         named: false,
+        salt: None,
     }
 }
 

@@ -7,8 +7,11 @@
 //! came, on a new connection carrying only that question: the connection
 //! the records came on may be long closed, and asking brings nothing, so
 //! it can't make work. The answer counts only if it names that endpoint,
-//! that community and that day, is signed by the endpoint, and Bob's latest
-//! profile binds the endpoint. A missing or late answer costs nothing; the
+//! that community and that day, is signed by the endpoint, and carries Bob's
+//! own word that the endpoint is his. That says nothing else of him: his
+//! profile would say it too, and it goes to a community's nodes only if he
+//! agreed (ADR 0047, amended 2027-01-01). A missing or late answer costs
+//! nothing; the
 //! items wait, asked again at most hourly, until their day is 2 days past.
 
 use std::{collections::BTreeSet, time::Duration};
@@ -20,6 +23,7 @@ use iroh::{EndpointId, PublicKey, SecretKey};
 use osp_proto::{
     CommunityId, Payload, SignedObject,
     community::{CommunityRequest, CommunityResponse},
+    types::Serves,
     work::{DayAssignment, answers_for, binds, day_of},
 };
 use tracing::debug;
@@ -134,12 +138,11 @@ impl Core {
                 };
                 diag.work(WorkEvent::Answered, 1);
                 // The signed answer, kept as evidence whatever the check
-                // says: the assignment, and its profile once a session.
+                // says: the assignment, and the word that came with it.
                 let evidence = match &answer {
-                    CommunityResponse::Worker {
-                        assignment,
-                        profile,
-                    } if log.on() => Some((assignment.clone(), log.evidence(profile))),
+                    CommunityResponse::Worker { assignment, word } if log.on() => {
+                        Some((assignment.clone(), log.evidence(word)))
+                    }
                     _ => None,
                 };
                 let answered = match self.check_worker_answer(w, answer) {
@@ -154,7 +157,7 @@ impl Core {
                 // Logged after the credit its taking caused, which the
                 // write numbered as it committed.
                 let taken = self.db.take_assignment(w, &answered, now_ms())?;
-                if let Some((assignment, profile)) = evidence {
+                if let Some((assignment, word)) = evidence {
                     log.push(|| StandingEvent::WorkerTaken {
                         community: w.community,
                         endpoint: w.endpoint,
@@ -172,7 +175,7 @@ impl Core {
                             _ => None,
                         },
                         assignment,
-                        profile,
+                        word,
                         at_ms: now_ms(),
                     });
                 }
@@ -203,28 +206,25 @@ impl Core {
     }
 
     /// The day's worker an answer to `worker` names, if it checks out
-    /// against what was asked and the profile it carries, signed by a key
-    /// not revoked as far as this node knows, and checked against any
-    /// later profile of the worker this node holds.
+    /// against what was asked and the word it carries, signed by a key not
+    /// revoked as far as this node knows, and checked against any later
+    /// profile of the worker this node holds.
     fn check_worker_answer(&self, w: &Waiting, answer: CommunityResponse) -> Result<Answered> {
-        let CommunityResponse::Worker {
-            assignment,
-            profile,
-        } = answer
-        else {
+        let CommunityResponse::Worker { assignment, word } = answer else {
             bail!("it didn't answer with a day assignment");
         };
         ensure!(
-            !self.db.signed_by_revoked_key(&profile)?,
-            "the worker's profile is signed by a key they revoked"
+            !self.db.signed_by_revoked_key(&word)?,
+            "the worker's word is signed by a key they revoked"
         );
         let held = self.db.profile(&assignment.identity)?;
-        check_assignment(w, &assignment, &profile, held.as_ref())
+        check_assignment(w, &assignment, &word, held.as_ref())
     }
 
     /// The answer to `worker` from this node's media endpoint, signed with
-    /// `key`, its key: the day's worker, fixed for the day, and the owner's
-    /// profile. Only for a community it carries, today or yesterday.
+    /// `key`, its key: the day's worker, fixed for the day, and their word
+    /// that the endpoint is theirs. Only for a community it carries, today
+    /// or yesterday.
     pub(crate) fn answer_worker(
         &self,
         community: &CommunityId,
@@ -254,27 +254,53 @@ impl Core {
                 .db
                 .day_worker(community, day, &self.day_candidates(community), now)?,
         };
-        let profile = self
-            .db
-            .profile(&worker)?
-            .context("the day's worker has no profile here yet")?;
         Ok(CommunityResponse::Worker {
             assignment: DayAssignment::sign(key, *community, day, worker),
-            profile,
+            word: self.worker_word(&worker, key.public())?,
         })
+    }
+
+    /// `worker`'s word that `endpoint` is theirs: signed now by this node's
+    /// owner, or the one `osp-sim` gave it for somebody who shares the node.
+    fn worker_word(&self, worker: &PublicKey, endpoint: EndpointId) -> Result<SignedObject> {
+        if *worker != self.signer.identity() {
+            return self
+                .day_worker_words
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(worker)
+                .cloned()
+                .context("the day's worker has given this node no word yet");
+        }
+        // Only of an endpoint their profile names, as ever: work through
+        // another counts for nobody (5.6, part 6). What's said then is of
+        // the node's public one, which the asking node sees isn't this.
+        let named = matches!(
+            self.profile().stored_payload()?,
+            Payload::Person(own) if binds(&own, &endpoint)
+        );
+        let endpoint = match named {
+            true => endpoint,
+            false => self.endpoint.id(),
+        };
+        self.signer.sign(&Payload::Serves(Serves {
+            actor: *worker,
+            endpoint,
+            published: osp_proto::now_rfc3339(),
+        }))
     }
 }
 
-/// Checks a day assignment and its profile against what was asked: it
+/// Checks a day assignment and the worker's word against what was asked: it
 /// names the endpoint asked, which served the work, the community and the
-/// day the work came; the endpoint signed it; the profile is the worker's,
-/// checks out and binds the endpoint; and no later profile of theirs this
-/// node holds (`held`) drops that binding. Returns it as taken, with when
-/// the profile was published and its signing key certified.
+/// day the work came; the endpoint signed it; the worker signed that the
+/// endpoint is theirs; and no later profile of theirs this node holds
+/// (`held`) says otherwise. Returns it as taken, with when they gave their
+/// word and its signing key was certified.
 pub(crate) fn check_assignment(
     w: &Waiting,
     assignment: &DayAssignment,
-    profile: &SignedObject,
+    word: &SignedObject,
     held: Option<&SignedObject>,
 ) -> Result<Answered> {
     ensure!(
@@ -286,13 +312,12 @@ pub(crate) fn check_assignment(
         "it's for another community"
     );
     ensure!(assignment.day == w.day, "it's for another day");
-    let (payload, key) = profile.verify_with_key()?;
-    let Payload::Person(person) = payload else {
-        bail!("what came as the profile isn't one");
+    let (payload, key) = word.verify_with_key()?;
+    let Payload::Serves(theirs) = payload else {
+        bail!("what came doesn't say whose the endpoint is");
     };
-    assignment.check(&person)?;
-    let profile_ms =
-        osp_proto::parse_rfc3339_ms(&person.published).context("the profile has no date")?;
+    assignment.check(&theirs)?;
+    let said_ms = osp_proto::parse_rfc3339_ms(&theirs.published).context("the word has no date")?;
     let key_ms = match key {
         Some(key) => Some(
             osp_proto::parse_rfc3339_ms(&key.published)
@@ -301,9 +326,8 @@ pub(crate) fn check_assignment(
         None => None,
     };
     if let Some(Ok(Payload::Person(later))) = held.map(SignedObject::verify)
-        && later.actor == person.actor
-        && osp_proto::parse_rfc3339_ms(&later.published)
-            > osp_proto::parse_rfc3339_ms(&person.published)
+        && later.actor == theirs.actor
+        && osp_proto::parse_rfc3339_ms(&later.published) > Some(said_ms)
     {
         ensure!(
             binds(&later, &w.endpoint),
@@ -312,7 +336,7 @@ pub(crate) fn check_assignment(
     }
     Ok(Answered {
         worker: assignment.identity,
-        profile_ms,
+        said_ms,
         key_ms,
     })
 }
@@ -348,12 +372,27 @@ impl crate::Node {
     }
 
     /// Keeps `profile`, another identity's, as a profile received would
-    /// be: a shared node's answers carry the profile of the day's worker.
+    /// be: what this node checks an answer's worker against.
     pub fn keep_profile(&self, profile: &SignedObject) -> Result<()> {
         let Payload::Person(person) = profile.verify()? else {
             bail!("not a profile");
         };
         self.core.db.upsert_profile(&person, profile)
+    }
+
+    /// Gives this node `word`, a `Serves` by somebody who shares it: its
+    /// answers carry the word of the day's worker. Kept in memory only, so
+    /// it's given again after a restart.
+    pub fn keep_worker_word(&self, word: SignedObject) -> Result<()> {
+        let Payload::Serves(theirs) = word.verify()? else {
+            bail!("it doesn't say whose an endpoint is");
+        };
+        self.core
+            .day_worker_words
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(theirs.actor, word);
+        Ok(())
     }
 
     /// Has the next round ask `endpoint` again whose day `day` was in
@@ -504,6 +543,17 @@ mod tests {
         SignedObject::sign(&key(1), &Payload::Person(person)).unwrap()
     }
 
+    /// The word of the identity with key `who`, at `published`, that the
+    /// endpoint with key `endpoint` is theirs.
+    fn word(who: u8, endpoint: u8, published: &str) -> SignedObject {
+        let theirs = Serves {
+            actor: key(who).public(),
+            endpoint: key(endpoint).public(),
+            published: published.into(),
+        };
+        SignedObject::sign(&key(who), &Payload::Serves(theirs)).unwrap()
+    }
+
     const EARLY: &str = "2026-12-01T12:00:00.000Z";
     const LATE: &str = "2026-12-05T12:00:00.000Z";
 
@@ -518,32 +568,37 @@ mod tests {
     #[test]
     fn an_assignment_must_name_the_endpoint_community_and_day_of_the_work() {
         let bob = key(1).public();
-        let profile = bobs_profile(EARLY, true);
+        let bobs = word(1, 3, EARLY);
         let good = DayAssignment::sign(&key(3), community(), 20_000, bob);
-        check_assignment(&waiting(), &good, &profile, None).unwrap();
+        check_assignment(&waiting(), &good, &bobs, None).unwrap();
         // Signed by Bob's node, but the work came from its media endpoint.
         let other_endpoint = DayAssignment::sign(&key(2), community(), 20_000, bob);
-        assert!(check_assignment(&waiting(), &other_endpoint, &profile, None).is_err());
+        assert!(check_assignment(&waiting(), &other_endpoint, &bobs, None).is_err());
         // Yesterday's, or another community's, replayed.
         let yesterday = DayAssignment::sign(&key(3), community(), 19_999, bob);
-        assert!(check_assignment(&waiting(), &yesterday, &profile, None).is_err());
+        assert!(check_assignment(&waiting(), &yesterday, &bobs, None).is_err());
         let elsewhere = DayAssignment::sign(&key(3), CommunityId::from_bytes([8; 32]), 20_000, bob);
-        assert!(check_assignment(&waiting(), &elsewhere, &profile, None).is_err());
-        // Naming someone whose profile doesn't bind the endpoint.
+        assert!(check_assignment(&waiting(), &elsewhere, &bobs, None).is_err());
+        // Naming somebody who didn't say the endpoint is theirs.
         let mallory = DayAssignment::sign(&key(3), community(), 20_000, key(9).public());
-        assert!(check_assignment(&waiting(), &mallory, &profile, None).is_err());
+        assert!(check_assignment(&waiting(), &mallory, &bobs, None).is_err());
+        // Bob's word of another endpoint, or Mallory's of his.
+        assert!(check_assignment(&waiting(), &good, &word(1, 2, EARLY), None).is_err());
+        assert!(check_assignment(&waiting(), &good, &word(9, 3, EARLY), None).is_err());
+        // A profile isn't taken in its place: nobody has to send one.
+        assert!(check_assignment(&waiting(), &good, &bobs_profile(EARLY, true), None).is_err());
     }
 
     #[test]
     fn a_later_profile_without_the_binding_wins() {
         let bob = key(1).public();
         let a = DayAssignment::sign(&key(3), community(), 20_000, bob);
-        // An older profile binding the endpoint, while this node holds a
-        // later one that dropped it.
+        // His word from before, while this node holds a later profile that
+        // doesn't name the endpoint any more.
         let held = bobs_profile(LATE, false);
-        assert!(check_assignment(&waiting(), &a, &bobs_profile(EARLY, true), Some(&held)).is_err());
+        assert!(check_assignment(&waiting(), &a, &word(1, 3, EARLY), Some(&held)).is_err());
         // Holding an older one changes nothing.
         let older = bobs_profile(EARLY, false);
-        check_assignment(&waiting(), &a, &bobs_profile(LATE, true), Some(&older)).unwrap();
+        check_assignment(&waiting(), &a, &word(1, 3, LATE), Some(&older)).unwrap();
     }
 }

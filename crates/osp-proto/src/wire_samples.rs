@@ -46,7 +46,7 @@ use crate::{
     standing::{IssuerBasis, MembershipReactivation, MembershipVoucher, MembershipWithdrawal},
     types::{
         Announce, Attachment, BlobRef, Delete, EarlierKeys, ForwardDelete, Key, Like, MediaKind,
-        Note, Person, ProfileLink, Undo, Vouch, VouchKind,
+        Note, Person, ProfileLink, Serves, Undo, Vouch, VouchKind,
     },
     work::DayAssignment,
     writer::{ModeratorBasis, Nomination, WriterAcceptance, WriterRecognition, WriterResignation},
@@ -325,6 +325,18 @@ fn signed_samples() -> Vec<Sample> {
                     actor: kim,
                     object: id(6),
                     published: at(8),
+                }),
+            )
+            .unwrap(),
+        ),
+        signed(
+            "Serves",
+            &SignedObject::sign(
+                &key(KIM),
+                &Payload::Serves(Serves {
+                    actor: kim,
+                    endpoint: key(12).public(),
+                    published: at(3),
                 }),
             )
             .unwrap(),
@@ -1247,7 +1259,14 @@ fn message_samples() -> Vec<Sample> {
             "Community answer Worker",
             &Cr::Worker {
                 assignment: DayAssignment::sign(&key(12), c, 20_797, kim),
-                profile: profile(),
+                word: sign(
+                    KIM,
+                    Payload::Serves(Serves {
+                        actor: kim,
+                        endpoint: key(12).public(),
+                        published: at(3),
+                    }),
+                ),
             },
         ),
         sent(

@@ -2101,13 +2101,16 @@ impl OspApp {
 
     /// Writes a reply, or a reaction, in a community's thread: to the post,
     /// or to the reply `parent`. Refused, the answer says why by name, and
-    /// nothing was signed.
+    /// nothing was signed. With a `salt` used before for the same words, as
+    /// after an answer that was lost, it's the same reply and isn't signed
+    /// twice.
     pub async fn community_reply(
         &self,
         id: String,
         post: String,
         parent: Option<String>,
         text: String,
+        salt: String,
     ) -> Result<CommunityReplySent> {
         let request = ClientRequest::CommunityReply {
             community: community_id(&id)?,
@@ -2115,6 +2118,7 @@ impl OspApp {
             parent: parent.as_deref().map(object_id).transpose()?,
             text,
             named: true,
+            salt: Some(salt),
         };
         Ok(match self.client.request(&request).await? {
             ClientResponse::Replied { reply } => CommunityReplySent {
@@ -2129,6 +2133,12 @@ impl OspApp {
             },
             _ => bail!("unexpected reply to CommunityReply"),
         })
+    }
+
+    /// A new salt for `community_reply`.
+    #[frb(sync)]
+    pub fn community_new_salt(&self) -> Result<String> {
+        osp_client::new_reply_salt()
     }
 
     /// Whether `text` may go as a reply before text is open to the owner:
@@ -3851,7 +3861,8 @@ pub enum CommunityShowsProfile {
 impl From<rpc::ShowsProfile> for CommunityShowsProfile {
     fn from(shows: rpc::ShowsProfile) -> Self {
         match shows {
-            rpc::ShowsProfile::NotAsked => Self::NotAsked,
+            // What a newer node says isn't a yes: she's asked.
+            rpc::ShowsProfile::NotAsked | rpc::ShowsProfile::Unknown => Self::NotAsked,
             rpc::ShowsProfile::Yes => Self::Yes,
             rpc::ShowsProfile::No => Self::No,
             rpc::ShowsProfile::Posted => Self::Posted,

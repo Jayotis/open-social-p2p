@@ -5,10 +5,14 @@
 //! Before Alice's node notes the day for Kim, it asks Kim's endpoint who its
 //! work in that community counts for that day, the **day's worker**. The
 //! answer is a [`DayAssignment`] signed by the endpoint's own key, with the
-//! worker's profile, which must bind that endpoint. A profile alone isn't
-//! enough: anyone can copy a node's binding into their own profile, so
-//! Mallory could claim the work of Kim's node. Only the endpoint's key can
-//! say whose its work is.
+//! worker's own word that the endpoint is theirs ([`Serves`]). Neither is
+//! enough alone. Mallory can say that Kim's endpoint is hers, and only its
+//! key can say whose its work is; and Mallory's endpoint can name Kim, whose
+//! word it doesn't have.
+//!
+//! Until 2027-01-01 the worker's whole profile came with it, which says the
+//! same. That gave Kim's name, picture and home nodes to any node that asked
+//! hers, whatever she had answered about showing them there.
 //!
 //! On a node several people share, the node picks the day's worker before
 //! the day starts, and never changes it ([`day_worker`]). A receiver keeps
@@ -27,7 +31,7 @@ use crate::binding::EndpointKind;
 use crate::community::CommunityId;
 use crate::object::base64url;
 use crate::standing::DAY_MS;
-use crate::types::Person;
+use crate::types::{Person, Serves};
 
 const WORKER_DOMAIN: &[u8] = b"osp-worker-v0:";
 
@@ -98,20 +102,19 @@ impl DayAssignment {
             .map_err(|_| anyhow::anyhow!("invalid signature on a day assignment"))
     }
 
-    /// Checks the assignment against its identity's profile, already
-    /// verified: the endpoint's signature, and the profile binding the
-    /// endpoint, as one of its nodes or a media endpoint bound to one.
-    /// Whether this is the identity's latest profile is for the caller to
-    /// check, against any later one it holds.
-    pub fn check(&self, profile: &Person) -> Result<()> {
+    /// Checks the assignment against its identity's word, already verified:
+    /// the endpoint's signature, and that they say this endpoint is theirs.
+    /// Whether they've said otherwise since is for the caller to check,
+    /// against any later profile of theirs it holds.
+    pub fn check(&self, word: &Serves) -> Result<()> {
         self.verify()?;
         ensure!(
-            profile.actor == self.identity,
-            "the profile is another identity's"
+            word.actor == self.identity,
+            "the word is another identity's"
         );
         ensure!(
-            binds(profile, &self.endpoint),
-            "the identity's profile doesn't bind this endpoint"
+            word.endpoint == self.endpoint,
+            "the identity doesn't say this endpoint is theirs"
         );
         Ok(())
     }
@@ -194,6 +197,16 @@ mod tests {
         CommunityId::from_bytes([7; 32])
     }
 
+    /// The word of the identity with key `who` that the endpoint with key
+    /// `endpoint` is theirs.
+    fn word(who: u8, endpoint: u8) -> Serves {
+        Serves {
+            actor: key(who).public(),
+            endpoint: key(endpoint).public(),
+            published: "2026-12-06T12:00:00.000Z".into(),
+        }
+    }
+
     /// Kim's profile, listing her node (key 2) and its media endpoint
     /// (key 3).
     fn kim_profile() -> Person {
@@ -216,32 +229,30 @@ mod tests {
     }
 
     #[test]
-    fn an_assignment_checks_out_against_a_profile_binding_its_endpoint() {
+    fn an_assignment_checks_out_against_its_identitys_word_for_its_endpoint() {
         let kim = key(1).public();
         // Signed by the media endpoint, and by the node itself.
-        for endpoint in [key(3), key(2)] {
-            let a = DayAssignment::sign(&endpoint, community(), 20_000, kim);
-            a.check(&kim_profile()).unwrap();
+        for endpoint in [3, 2] {
+            let a = DayAssignment::sign(&key(endpoint), community(), 20_000, kim);
+            a.check(&word(1, endpoint)).unwrap();
+            assert!(binds(&kim_profile(), &key(endpoint).public()));
             let json = serde_json::to_string(&a).unwrap();
             let back: DayAssignment = serde_json::from_str(&json).unwrap();
             assert_eq!(back, a);
-            back.check(&kim_profile()).unwrap();
+            back.check(&word(1, endpoint)).unwrap();
         }
+        assert!(!binds(&kim_profile(), &key(9).public()));
     }
 
     #[test]
-    fn an_assignment_naming_an_identity_the_endpoint_isnt_bound_to_is_refused() {
-        // Mallory's node signs "Kim": Kim's profile doesn't bind it.
+    fn an_assignment_or_a_word_alone_isnt_enough() {
+        // Mallory's endpoint names Kim, whose word is for hers.
         let a = DayAssignment::sign(&key(9), community(), 20_000, key(1).public());
-        assert!(a.check(&kim_profile()).is_err());
-        // Mallory copies the binding of Kim's node into her own profile and
-        // signs nothing: she can't make Kim's endpoint name her.
-        let mallory = Person {
-            actor: key(8).public(),
-            ..kim_profile()
-        };
+        assert!(a.check(&word(1, 3)).is_err());
+        // Mallory says that Kim's endpoint is hers, and it names Kim.
         let kims = DayAssignment::sign(&key(3), community(), 20_000, key(1).public());
-        assert!(kims.check(&mallory).is_err());
+        assert!(kims.check(&word(8, 3)).is_err());
+        kims.check(&word(1, 3)).unwrap();
     }
 
     #[test]
