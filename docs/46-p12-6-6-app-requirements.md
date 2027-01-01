@@ -1,6 +1,6 @@
 # P12 stage 6.6: app requirements
 
-**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). [Step 1 is built](#as-built).
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). What builds on stage 5.7 comes once that's merged: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
 
 This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. Doc 45 is stage 5.7's, in [a draft of its own](https://github.com/Jayotis/open-social-p2p/pull/619).
 
@@ -313,6 +313,8 @@ Each step is one or two pull requests. **The first three come first** (the maint
 
 ## As built
 
+[The check on two phones](testing/p12-6-6-device-checklist.md) goes through [how 6.6 is judged done](#how-66-is-judged-done), one condition after the other.
+
 ### Step 1: reading (2027-01-01)
 
 Joined, a community's page and a thread, with their photos and videos. On the node: `crates/osp-node/src/community_lists.rs` for the answers and `db/community_lists.rs` for what's read. In the app: `community_post_list.dart`, `community_screen.dart`, `community_thread_screen.dart`, and every sentence in `community_words.dart`.
@@ -338,6 +340,25 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 **Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
 
 **What she read last while her node can't be reached** ([R9](#r9-honest-state-and-the-phone-away-from-its-node)) came [after step 3](#what-she-read-last-while-her-node-is-away-2027-01-01).
+
+### Step 2: writing (2027-01-01)
+
+The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.
+
+**Words added to the question about her profile,** because without them it promised too much: "People who know you already, as those who follow you, see your name either way." They have her profile from her own node. For the same reason the line under her first reaction says "People who don't know you see 8a88e3dd74", and not "Others".
+
+**Read where the requirements left room:**
+
+- **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
+- **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
+- **A profile's picture shows where her node has it already.** It isn't fetched through a community.
+- **What she was writing is kept on the phone,** one draft for each page she wrote on, the 50 she left last. Her node isn't told.
+- **A reply whose answer got lost on the way isn't signed twice.** The phone picks its salt, and sends the same one until her node has answered, also after the app was stopped. A reaction she has somewhere already isn't signed a second time either.
+- **Her words stay in the field while they can't be sent:** when the thread closes, the day is used up or the community is paused as she writes. The reason stands above them.
+- **She can always take a reaction back,** in a closed thread too, as she can a reply.
+- **The founder's *Close* and *Reopen*** are offered to founders alone.
+
+**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
 
 ### Step 3: posting (2027-01-01)
 
@@ -421,24 +442,10 @@ Asking from a post's menu, the line under the post, *Posts to sponsor* for the o
 - **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too once stage 5.7's entries are merged, and with it "Bob sponsored your post" and "Bob didn't take it on". Until then the line under her post says both.
 - **The post opens from its author's node,** with its photos. Its words are there at once: they came with the request.
 
-### Step 2: writing (2027-01-01)
+### Corrected after the check on two phones (2027-01-01)
 
-The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.
-
-**Words added to the question about her profile,** because without them it promised too much: "People who know you already, as those who follow you, see your name either way." They have her profile from her own node. For the same reason the line under her first reaction says "People who don't know you see 8a88e3dd74", and not "Others".
-
-**Read where the requirements left room:**
-
-- **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
-- **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
-- **A profile's picture shows where her node has it already.** It isn't fetched through a community.
-- **What she was writing is kept on the phone,** one draft for each page she wrote on, the 50 she left last. Her node isn't told.
-- **A reply whose answer got lost on the way isn't signed twice.** The phone picks its salt, and sends the same one until her node has answered, also after the app was stopped. A reaction she has somewhere already isn't signed a second time either.
-- **Her words stay in the field while they can't be sent:** when the thread closes, the day is used up or the community is paused as she writes. The reason stands above them.
-- **She can always take a reaction back,** in a closed thread too, as she can a reply.
-- **The founder's *Close* and *Reopen*** are offered to founders alone.
-
-**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
+- **No answer about a thread holds more than 100 replies.** A page about one reply also has those it stands under, and they came on top: 104 rows were seen, and 200 were possible. They're counted in now, and take half at most.
+- **What's further up than that has a button,** *Show the replies above*, to a page about the first of those shown. Until now there was only "…".
 
 ## Not in 6.6
 
