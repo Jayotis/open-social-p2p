@@ -558,6 +558,8 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   }
 
   Future<void> _addReaction(String? on) async {
+    // Or the keyboard would be back with the field once she has chosen.
+    _focus.unfocus();
     final emoji = await chooseEmoji(
       context,
       oneEmoji: (text) => _node.app.communityOneEmoji(text: text),

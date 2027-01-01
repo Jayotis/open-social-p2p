@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// Reactions people reach for most, one tap away.
-const quickEmoji = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '👀'];
+/// Reactions people reach for most, one tap away: as many as fit in a row
+/// on a small phone.
+const quickEmoji = ['👍', '❤️', '😂', '🎉', '😮', '😢'];
 
 /// Lets her choose the emoji to react with: one of a few, or any other from
 /// the phone's keyboard. Null if she went back. [oneEmoji] is the check that
@@ -58,7 +59,8 @@ class _EmojiSheetState extends State<_EmojiSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Wrap(
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
               for (final emoji in quickEmoji)
                 IconButton(
