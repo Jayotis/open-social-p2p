@@ -610,11 +610,8 @@ mod tests {
         let [a, b, c] = [1, 2, 3].map(key);
         let (jimmy, kim) = (key(10), key(11));
         let who = [jimmy, kim];
-        let (gardeners, birds) = ([7; 32], [8; 32]).into();
-        let (gardeners, birds) = (
-            CommunityId::from_bytes(gardeners),
-            CommunityId::from_bytes(birds),
-        );
+        let gardeners = CommunityId::from_bytes([7; 32]);
+        let birds = CommunityId::from_bytes([8; 32]);
         let leads = ProfileLeads::default();
         let now = 1_000_000;
         let asked = |ready: &[EndpointId], c: &CommunityId, at: i64| {
