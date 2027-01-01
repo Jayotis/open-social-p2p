@@ -1190,9 +1190,13 @@ fn answers() -> Vec<Sample> {
                     membership(MembershipStatus::Member, Some(MemberRole::Reader)),
                     membership(
                         MembershipStatus::Lapsed {
-                            at_ms: SINCE_MS as i64,
+                            at_ms: Some(SINCE_MS as i64),
                         },
                         Some(MemberRole::Writer),
+                    ),
+                    membership(
+                        MembershipStatus::Lapsed { at_ms: None },
+                        Some(MemberRole::Reader),
                     ),
                     membership(
                         MembershipStatus::Withdrawn {

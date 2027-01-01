@@ -2358,9 +2358,14 @@ pub struct CommunityMembership {
 pub enum MembershipStatus {
     /// A member. It renews by itself while their node goes on helping.
     Member,
-    /// It ran out at `at_ms`. It comes back by itself once their node has
-    /// helped other members again.
-    Lapsed { at_ms: i64 },
+    /// It ran out at `at_ms`, and comes back by itself once their node has
+    /// helped other members again. None when the node no longer knows the
+    /// day: it lets go of the vouchers that gave it 60 days after their
+    /// dates.
+    Lapsed {
+        #[serde(default)]
+        at_ms: Option<i64>,
+    },
     /// They left, publicly, at `since_ms`, and have subscribed again.
     /// `again_ms` is when their node takes it back, 24 hours after, set only
     /// if they'll be a member then by what it holds now.

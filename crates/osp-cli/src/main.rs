@@ -3806,7 +3806,7 @@ fn membership_lines(m: &osp_proto::rpc::CommunityMembership) -> String {
         MembershipStatus::Member => format!("{role}; it renews while your node keeps helping"),
         MembershipStatus::Lapsed { at_ms } => format!(
             "lapsed {}; {role} again once your node has helped other members again",
-            when(at_ms)
+            at_ms.map_or_else(|| "on a day your node no longer knows".to_string(), when)
         ),
         MembershipStatus::Withdrawn {
             since_ms,
@@ -4972,11 +4972,18 @@ mod tests {
                 "Writer; it renews while your node keeps helping".to_string(),
             ),
             (
-                Status::Lapsed { at_ms: 5_000 },
+                Status::Lapsed { at_ms: Some(5_000) },
                 writer,
                 format!(
                     "lapsed {then}; Writer again once your node has helped other members again"
                 ),
+            ),
+            (
+                Status::Lapsed { at_ms: None },
+                Some(MemberRole::Reader),
+                "lapsed on a day your node no longer knows; Reader again once your node has \
+                 helped other members again"
+                    .to_string(),
             ),
             (
                 left(Some(9_000)),
