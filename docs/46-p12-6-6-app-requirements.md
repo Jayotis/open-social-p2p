@@ -337,7 +337,7 @@ Joined, a community's page and a thread, with their photos and videos. On the no
 
 **Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
 
-**Not in it yet:** what she read last while her node can't be reached ([R9](#r9-honest-state-and-the-phone-away-from-its-node)). It comes after step 3.
+**What she read last while her node can't be reached** ([R9](#r9-honest-state-and-the-phone-away-from-its-node)) came [after step 3](#what-she-read-last-while-her-node-is-away-2027-01-01).
 
 ### Step 3: posting (2027-01-01)
 
@@ -360,6 +360,16 @@ The composer's *Where*, the lines under her own posts, *Post in a community* in 
 **Seen on the two phones:** a post from Home and one from a community's page; each way a community can stand in the list; the wait in a new community and its end, without a tap; confirmed, taken out and put back; the post on the other phone within a minute, with its author's name; and one written while the node was off, which was out and in its community seven seconds after the node was back.
 
 **Not in it yet:** asking for a sponsor (step 5).
+
+### What she read last, while her node is away (2027-01-01)
+
+[R9's](#r9-honest-state-and-the-phone-away-from-its-node) last part: `osp-client/src/read_lately.rs`, and the two screens.
+
+- **Kept on the phone:** the first page of Joined, and the first page of each thread she opened, as the node gave them. 20 MB at most, and the thread read longest ago goes first. Nothing of it goes anywhere.
+- **Shown at once when the phone knows that her node is away,** under "Your node can't be reached now. This is what was here at 10:50." Nothing that needs the node can be tapped. When the node is back, what it says now takes its place by itself.
+- **A node that answers isn't away.** What was kept never stands in for a refusal.
+- **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
+- **Not kept:** a community's own page, a page about one reply, and photos and videos.
 
 ## Not in 6.6
 

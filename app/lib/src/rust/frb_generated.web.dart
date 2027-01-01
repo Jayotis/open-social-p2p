@@ -122,6 +122,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PostWaitsFor dco_decode_box_autoadd_post_waits_for(dynamic raw);
 
   @protected
+  SavedCommunityPosts dco_decode_box_autoadd_saved_community_posts(dynamic raw);
+
+  @protected
+  SavedCommunityThread dco_decode_box_autoadd_saved_community_thread(
+    dynamic raw,
+  );
+
+  @protected
   SavedFeed dco_decode_box_autoadd_saved_feed(dynamic raw);
 
   @protected
@@ -502,6 +510,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PostWaitsFor? dco_decode_opt_box_autoadd_post_waits_for(dynamic raw);
 
   @protected
+  SavedCommunityPosts? dco_decode_opt_box_autoadd_saved_community_posts(
+    dynamic raw,
+  );
+
+  @protected
+  SavedCommunityThread? dco_decode_opt_box_autoadd_saved_community_thread(
+    dynamic raw,
+  );
+
+  @protected
   SavedFeed? dco_decode_opt_box_autoadd_saved_feed(dynamic raw);
 
   @protected
@@ -566,6 +584,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Reply dco_decode_reply(dynamic raw);
+
+  @protected
+  SavedCommunityPosts dco_decode_saved_community_posts(dynamic raw);
+
+  @protected
+  SavedCommunityThread dco_decode_saved_community_thread(dynamic raw);
 
   @protected
   SavedFeed dco_decode_saved_feed(dynamic raw);
@@ -759,6 +783,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PostWaitsFor sse_decode_box_autoadd_post_waits_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityPosts sse_decode_box_autoadd_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread sse_decode_box_autoadd_saved_community_thread(
     SseDeserializer deserializer,
   );
 
@@ -1249,6 +1283,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SavedCommunityPosts? sse_decode_opt_box_autoadd_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread? sse_decode_opt_box_autoadd_saved_community_thread(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed? sse_decode_opt_box_autoadd_saved_feed(
     SseDeserializer deserializer,
   );
@@ -1327,6 +1371,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Reply sse_decode_reply(SseDeserializer deserializer);
+
+  @protected
+  SavedCommunityPosts sse_decode_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread sse_decode_saved_community_thread(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SavedFeed sse_decode_saved_feed(SseDeserializer deserializer);
@@ -1547,6 +1601,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_post_waits_for(
     PostWaitsFor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_saved_community_posts(
+    SavedCommunityPosts self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_saved_community_thread(
+    SavedCommunityThread self,
     SseSerializer serializer,
   );
 
@@ -2157,6 +2223,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_saved_community_posts(
+    SavedCommunityPosts? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_saved_community_thread(
+    SavedCommunityThread? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_saved_feed(
     SavedFeed? self,
     SseSerializer serializer,
@@ -2248,6 +2326,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_reply(Reply self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_saved_community_posts(
+    SavedCommunityPosts self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_saved_community_thread(
+    SavedCommunityThread self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_saved_feed(SavedFeed self, SseSerializer serializer);

@@ -1441,7 +1441,9 @@ impl OspApp {
             community: community_id(&id)?,
             post: object_id(&post)?,
         })
-        .await
+        .await?;
+        self.forget_read(&post);
+        Ok(())
     }
 
     /// The post that didn't finish sending, if any: one that failed, or was
@@ -1524,8 +1526,11 @@ impl OspApp {
     /// Deletes one of the owner's posts or reshares, by `Post::deletable`
     /// (ADR 0019). It can't be undone: the app waits before calling this.
     pub async fn delete_post(&self, id: String) -> Result<()> {
-        let id: ObjectId = id.parse()?;
-        self.client.request(&ClientRequest::Delete { id }).await?;
+        let post: ObjectId = id.parse()?;
+        self.client
+            .request(&ClientRequest::Delete { id: post })
+            .await?;
+        self.forget_read(&id);
         Ok(())
     }
 
@@ -1573,6 +1578,10 @@ impl OspApp {
         self.client
             .request(&ClientRequest::Block { target })
             .await?;
+        // The node leaves them out of its answers, and these were before.
+        if let Err(e) = self.client.read_lately().forget() {
+            tracing::warn!("couldn't forget what was read: {e:#}");
+        }
         Ok(())
     }
 
@@ -1816,6 +1825,7 @@ impl OspApp {
         self.client
             .request(&ClientRequest::CommunityUnsubscribe { community })
             .await?;
+        self.forget_read(&id);
         Ok(())
     }
 
@@ -1896,6 +1906,7 @@ impl OspApp {
         limit: u32,
     ) -> Result<CommunityPostsPage> {
         let community = id.as_deref().map(community_id).transpose()?;
+        let joined = community.is_none() && after.is_none();
         let after = match after {
             Some(a) => Some(rpc::PostPlace {
                 ms: a.ms,
@@ -1904,7 +1915,7 @@ impl OspApp {
             }),
             None => None,
         };
-        let ClientResponse::CommunityPosts { posts, next } = self
+        let answer = self
             .client
             .request(&ClientRequest::CommunityPosts {
                 community,
@@ -1915,8 +1926,25 @@ impl OspApp {
                 after,
                 limit,
             })
-            .await?
-        else {
+            .await?;
+        if joined {
+            self.client.read_lately().keep_joined(&answer);
+        }
+        self.posts_page(answer)
+    }
+
+    /// The first page of Joined as it was last read, for when the node can't
+    /// be reached (Doc 46, R9).
+    pub async fn saved_community_posts(&self) -> Option<SavedCommunityPosts> {
+        let last = self.client.read_lately().joined()?;
+        Some(SavedCommunityPosts {
+            read_ms: unix_ms(last.read),
+            page: self.posts_page(last.answer).ok()?,
+        })
+    }
+
+    fn posts_page(&self, answer: ClientResponse) -> Result<CommunityPostsPage> {
+        let ClientResponse::CommunityPosts { posts, next } = answer else {
             bail!("unexpected reply to CommunityPosts");
         };
         Ok(CommunityPostsPage {
@@ -1936,7 +1964,8 @@ impl OspApp {
 
     /// A page of the thread a post starts in a community (Doc 46, R3): the
     /// answers to the post, or to the reply `under`. `after` is the last
-    /// page's `next`, or the last answer shown there.
+    /// page's `next`, or the last answer shown there. `keep` it on the phone
+    /// if it's what the thread's screen opens with.
     pub async fn community_thread(
         &self,
         id: String,
@@ -1944,7 +1973,10 @@ impl OspApp {
         under: Option<String>,
         newest: bool,
         after: Option<CommunityReplyPlace>,
+        keep: bool,
     ) -> Result<CommunityThreadView> {
+        let (community, top) = (community_id(&id)?, object_id(&post)?);
+        let keep = keep && under.is_none() && after.is_none();
         let after = match after {
             Some(a) => Some(rpc::ReplyPlace {
                 ms: a.ms,
@@ -1952,11 +1984,11 @@ impl OspApp {
             }),
             None => None,
         };
-        let ClientResponse::CommunityThreadPage(page) = self
+        let answer = self
             .client
             .request(&ClientRequest::CommunityThreadPage {
-                community: community_id(&id)?,
-                post: object_id(&post)?,
+                community,
+                post: top,
                 under: under.as_deref().map(object_id).transpose()?,
                 order: match newest {
                     true => rpc::ReplyOrder::Newest,
@@ -1964,8 +1996,42 @@ impl OspApp {
                 },
                 after,
             })
-            .await?
-        else {
+            .await?;
+        if keep {
+            self.client
+                .read_lately()
+                .keep_thread(&community, &top, &answer);
+        }
+        self.thread_view(answer)
+    }
+
+    /// The first page of a thread as it was last read, for when the node
+    /// can't be reached. None if it isn't among those read most lately.
+    pub async fn saved_community_thread(
+        &self,
+        id: String,
+        post: String,
+    ) -> Result<Option<SavedCommunityThread>> {
+        let (community, post) = (community_id(&id)?, object_id(&post)?);
+        let Some(last) = self.client.read_lately().thread(&community, &post) else {
+            return Ok(None);
+        };
+        Ok(Some(SavedCommunityThread {
+            read_ms: unix_ms(last.read),
+            view: self.thread_view(last.answer)?,
+        }))
+    }
+
+    /// What she deletes, or leaves, isn't to be read on the phone either.
+    /// It's done on the node by then, so a failure here is only noted.
+    fn forget_read(&self, id: &str) {
+        if let Err(e) = self.client.read_lately().forget_naming(id) {
+            tracing::warn!("couldn't forget what was read: {e:#}");
+        }
+    }
+
+    fn thread_view(&self, answer: ClientResponse) -> Result<CommunityThreadView> {
+        let ClientResponse::CommunityThreadPage(page) = answer else {
             bail!("unexpected reply to CommunityThreadPage");
         };
         let page = *page;
@@ -2084,7 +2150,9 @@ impl OspApp {
             community: community_id(&id)?,
             reply: object_id(&reply)?,
         })
-        .await
+        .await?;
+        self.forget_read(&reply);
+        Ok(())
     }
 
     /// The owner's answer to whether their profile goes to this community's
@@ -3603,6 +3671,23 @@ impl From<rpc::ThreadReading> for CommunityThreadReading {
             newcomers_uncertain: r.newcomers_uncertain,
         }
     }
+}
+
+/// A page of posts kept on the phone, and when it was read.
+pub struct SavedCommunityPosts {
+    pub page: CommunityPostsPage,
+    pub read_ms: i64,
+}
+
+/// A thread's first page kept on the phone, and when it was read.
+pub struct SavedCommunityThread {
+    pub view: CommunityThreadView,
+    pub read_ms: i64,
+}
+
+fn unix_ms(at: std::time::SystemTime) -> i64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 pub struct CommunityThreadView {

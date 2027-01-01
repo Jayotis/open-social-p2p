@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -216,13 +216,15 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// A page of the thread a post starts in a community (Doc 46, R3): the
   /// answers to the post, or to the reply `under`. `after` is the last
-  /// page's `next`, or the last answer shown there.
+  /// page's `next`, or the last answer shown there. `keep` it on the phone
+  /// if it's what the thread's screen opens with.
   Future<CommunityThreadView> communityThread({
     required String id,
     required String post,
     String? under,
     required bool newest,
     CommunityReplyPlace? after,
+    required bool keep,
   });
 
   /// The owner looked at the thread as it was when a page said `upto`:
@@ -406,6 +408,17 @@ abstract class OspApp implements RustOpaqueInterface {
   /// Call when the app comes back to the foreground. The network may have
   /// changed meanwhile, and iOS may have taken back the app's sockets.
   Future<void> resumed();
+
+  /// The first page of Joined as it was last read, for when the node can't
+  /// be reached (Doc 46, R9).
+  Future<SavedCommunityPosts?> savedCommunityPosts();
+
+  /// The first page of a thread as it was last read, for when the node
+  /// can't be reached. None if it isn't among those read most lately.
+  Future<SavedCommunityThread?> savedCommunityThread({
+    required String id,
+    required String post,
+  });
 
   SavedFeed? savedFeed();
 
@@ -3022,6 +3035,44 @@ class Reply {
           state == other.state &&
           why == other.why &&
           seq == other.seq;
+}
+
+/// A page of posts kept on the phone, and when it was read.
+class SavedCommunityPosts {
+  final CommunityPostsPage page;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityPosts({required this.page, required this.readMs});
+
+  @override
+  int get hashCode => page.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityPosts &&
+          runtimeType == other.runtimeType &&
+          page == other.page &&
+          readMs == other.readMs;
+}
+
+/// A thread's first page kept on the phone, and when it was read.
+class SavedCommunityThread {
+  final CommunityThreadView view;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityThread({required this.view, required this.readMs});
+
+  @override
+  int get hashCode => view.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityThread &&
+          runtimeType == other.runtimeType &&
+          view == other.view &&
+          readMs == other.readMs;
 }
 
 /// The feed as last fetched, for when the node can't be reached.

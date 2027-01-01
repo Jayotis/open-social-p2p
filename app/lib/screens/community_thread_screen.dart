@@ -108,6 +108,10 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   /// What the first page said of the post and the thread. Its replies are in
   /// [_rows].
   CommunityThreadView? _view;
+
+  /// When that was, if it's what the phone kept of an earlier look because
+  /// the node can't be reached (Doc 46, R9).
+  DateTime? _readAt;
   late ThreadRows _rows = ThreadRows(top: widget.under, newest: false);
   bool _newest = false;
   bool _loading = false;
@@ -192,33 +196,60 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     String? under,
     CommunityReplyPlace? after,
     bool? newest,
+    bool keep = false,
   }) => _node.app.communityThread(
     id: widget.community,
     post: widget.post,
     under: under ?? widget.under,
     newest: newest ?? _newest,
     after: after,
+    // In the order the thread opens with.
+    keep: keep && !_newest,
   );
 
   Future<void> _load() async {
     if (_loading) return;
     setState(() => _loading = true);
     final newest = _newest;
+    // At once: finding that it doesn't answer can take a while.
+    if (!_online) await _fromPhone();
     try {
-      final view = await _read();
+      final view = await _read(keep: true);
       if (!mounted || newest != _newest) return;
       setState(() {
         _view = view;
         _rows = ThreadRows(top: widget.under, newest: newest)..take(view);
         widget.look.upto = view.upto;
         _stale = false;
+        _readAt = null;
         _error = null;
       });
     } catch (e) {
+      // What was kept from before says so itself.
+      if (!mounted || !_online && await _fromPhone()) return;
       if (mounted) setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  /// Shows what the phone kept of this thread, if nothing newer is on the
+  /// screen. Whether it is.
+  Future<bool> _fromPhone() async {
+    if (_readAt != null) return true;
+    if (widget.under != null || _view != null || _newest) return false;
+    final kept = await _node.app.savedCommunityThread(
+      id: widget.community,
+      post: widget.post,
+    );
+    if (kept == null || !mounted) return false;
+    setState(() {
+      _view = kept.view;
+      _rows = ThreadRows(top: null, newest: false)..take(kept.view);
+      _readAt = at(kept.readMs);
+      _error = null;
+    });
+    return true;
   }
 
   /// The further answers under [id], or under what the page is about.
@@ -250,11 +281,11 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
   /// Brings what's on the screen up to date where it stands. Replies that
   /// aren't here yet move nothing: a button shows them.
   Future<void> _refresh() async {
-    if (_view == null || _loading) return _load();
+    if (_view == null || _loading || _readAt != null) return _load();
     final rows = _rows;
     final CommunityThreadView view;
     try {
-      view = await _read();
+      view = await _read(keep: true);
     } catch (_) {
       return;
     }
@@ -925,6 +956,16 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_readAt case final read?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
+            child: Text(
+              readBeforeWords(
+                read,
+                away: _node.reachability == Reachability.offline,
+              ),
+            ),
+          ),
         if (widget.under == null)
           _PostHead(node: _node, item: p, onBlocked: _load)
         else
@@ -1088,7 +1129,9 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
         padding: const EdgeInsets.all(Space.m),
         child: Center(
           child: OutlinedButton(
-            onPressed: _reading.contains('') ? null : () => _more(null),
+            onPressed: _reading.contains('') || !_online
+                ? null
+                : () => _more(null),
             child: const Text('More replies'),
           ),
         ),
@@ -1100,7 +1143,7 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       child: Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton(
-          onPressed: _reading.contains(id)
+          onPressed: _reading.contains(id) || !_online
               ? null
               : () => deep ? _openThread(id) : _more(id),
           child: Text(

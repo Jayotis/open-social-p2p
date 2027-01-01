@@ -55,6 +55,10 @@ class _CommunityPostListState extends State<CommunityPostList> {
   /// The first page as it is now, if its order differs from what's shown.
   CommunityPostsPage? _waiting;
 
+  /// When what's shown was read, if it's what the phone kept of an earlier
+  /// look because the node can't be reached (Doc 46, R9).
+  DateTime? _readAt;
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +85,8 @@ class _CommunityPostListState extends State<CommunityPostList> {
     setState(() => _loading = true);
     final newest = _newest;
     final blocked = widget.node.blocked;
+    // At once: finding that it doesn't answer can take a while.
+    if (!_online) await _fromPhone();
     try {
       final page = await _read(null);
       if (!mounted || newest != _newest) return;
@@ -89,13 +95,34 @@ class _CommunityPostListState extends State<CommunityPostList> {
         _posts = page.posts;
         _next = page.next;
         _waiting = null;
+        _readAt = null;
         _error = null;
       });
     } catch (e) {
+      // What was kept from before says so itself.
+      if (!mounted || !_online && await _fromPhone()) return;
       if (mounted) setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  bool get _online => widget.node.reachability == Reachability.online;
+
+  /// Shows what the phone kept of Joined, if nothing newer is on the screen.
+  /// Whether it is.
+  Future<bool> _fromPhone() async {
+    if (_readAt != null) return true;
+    if (widget.community != null || _posts != null) return false;
+    final kept = await widget.node.app.savedCommunityPosts();
+    if (kept == null || !mounted) return false;
+    setState(() {
+      _posts = kept.page.posts;
+      _next = null;
+      _readAt = at(kept.readMs);
+      _error = null;
+    });
+    return true;
   }
 
   Future<void> _more() async {
@@ -128,7 +155,7 @@ class _CommunityPostListState extends State<CommunityPostList> {
   /// another now, or there's a post that isn't here, a button says so.
   Future<void> _refresh() async {
     final shown = _posts;
-    if (shown == null || _loading) return _load();
+    if (shown == null || _loading || _readAt != null) return _load();
     // What she blocked since goes at once, and not when she asks for what's
     // new.
     if (_blocked != widget.node.blocked) return _load();
@@ -249,6 +276,16 @@ class _CommunityPostListState extends State<CommunityPostList> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ?widget.header,
+      if (_readAt case final read?)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s),
+          child: Text(
+            readBeforeWords(
+              read,
+              away: widget.node.reachability == Reachability.offline,
+            ),
+          ),
+        ),
       if (_posts?.isNotEmpty ?? false)
         Align(
           alignment: Alignment.centerRight,

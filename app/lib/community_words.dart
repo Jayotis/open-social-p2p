@@ -325,3 +325,14 @@ String? deleteTakesOutWords(List<PostInCommunity>? places) {
       : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
   return 'It goes from $all too. What people said there stays.';
 }
+
+/// Over what the phone kept of a list or a thread, until her node answers:
+/// it's [away], or the phone is still connecting to it.
+String readBeforeWords(DateTime read, {required bool away, DateTime? now}) {
+  final today = formatDate(read) == formatDate(now ?? DateTime.now());
+  final on = today ? '' : ' on ${formatDate(read)}';
+  return [
+    if (away) "Your node can't be reached now.",
+    'This is what was here$on at ${formatClock(read)}.',
+  ].join(' ');
+}

@@ -47,10 +47,24 @@ class FakeApp implements OspApp {
     String? under,
     required bool newest,
     CommunityReplyPlace? after,
+    required bool keep,
   }) async {
     threadsAsked.add((under, after?.reply));
     return replies(under, after);
   }
+
+  /// What the phone kept of an earlier look.
+  SavedCommunityPosts? keptPosts;
+  final keptThreads = <String, SavedCommunityThread>{};
+
+  @override
+  Future<SavedCommunityPosts?> savedCommunityPosts() async => keptPosts;
+
+  @override
+  Future<SavedCommunityThread?> savedCommunityThread({
+    required String id,
+    required String post,
+  }) async => keptThreads[post];
 
   @override
   Future<void> communityThreadLooked({

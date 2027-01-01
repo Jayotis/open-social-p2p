@@ -3,11 +3,12 @@
 //!
 //! The Android app calls this through flutter_rust_bridge. Tests and desktop
 //! tools can use it directly. Everything the client keeps lives in one
-//! directory: the pairing, the last feed it saw, a post still on its way to
-//! the node, and its device key, unless the app keeps that in the phone's
+//! directory: the pairing, the last feed it saw, what was read last in
+//! communities, a post still on its way to the node, and its device key, unless the app keeps that in the phone's
 //! secure storage (`open_with_key`).
 
 mod media;
+mod read_lately;
 mod relays;
 
 use std::{
@@ -46,6 +47,7 @@ use tracing::{debug, info};
 
 pub use iroh::SecretKey;
 pub use osp_proto;
+pub use read_lately::{LastRead, ReadLately};
 
 use crate::media::MediaServer;
 
@@ -534,7 +536,12 @@ impl Client {
                 _ => {}
             }
         }
-        Ok(())
+        self.read_lately().forget()
+    }
+
+    /// What the owner read last in her communities, kept on this device.
+    pub fn read_lately(&self) -> ReadLately {
+        ReadLately::in_dir(self.dir.join("communities-read"))
     }
 
     /// Sends one request to the home node and waits for its reply. A reply
@@ -1501,11 +1508,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     }
 }
 
-/// Writes through a temporary file, so a crash never leaves half a file.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_bytes(path, &serde_json::to_vec(value)?)
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file.
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value)?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
