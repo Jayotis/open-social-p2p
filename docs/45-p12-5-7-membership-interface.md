@@ -162,7 +162,7 @@ The app's tests cover each state and message from fixed answers, also at a phone
 
 **Not seen on a device:** a restricted membership (stage 10), and any of it on an iPhone.
 
-**What was checked is the code before [#632](https://github.com/Jayotis/open-social-p2p/pull/632).** Main has been merged in since: with the warning that her own node can't be reached, and on 2027-01-01 with stage 6. The corrections above came after the check as well. [A shorter check](testing/p12-5-7-device-checklist.md#after-the-corrections) of all that is on the list, and isn't done yet. The warning was tried on both phones by itself.
+**What was checked is the code before [#632](https://github.com/Jayotis/open-social-p2p/pull/632).** Main has been merged in since: with the warning that her own node can't be reached, and on 2027-01-01 with stage 6. The corrections above came after the check as well. [A shorter check](testing/p12-5-7-device-checklist.md#after-the-corrections) of all that was done the same day, on the same phones and nodes: the corrections, where she stands, leaving publicly, Activity's notification, and the warning with Activity open. [Each showed what it should](testing/p12-5-7-device-checklist.md#results-of-the-shorter-check), but for "Subscribed yesterday", which can't be seen on nodes whose date is ahead of the phone's.
 
 ## Stage 5's exit
 

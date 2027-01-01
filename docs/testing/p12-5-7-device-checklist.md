@@ -1,6 +1,6 @@
 # Device checklist: membership in the app (stage 5.7), and what 4.7 left open
 
-**Status:** done on two phones, 2026-12-25 to 28. All 34 steps showed what they say. [The results](#results) are at the end, with [what was corrected on the way](#corrected-on-the-way) and [what was found, and corrected after it](#found-and-corrected-after-the-check). **[A shorter check](#after-the-corrections) of those corrections, with main brought in, isn't done yet.** It covers what [Doc 45](../45-p12-5-7-membership-interface.md) had left to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that could be caused now. The two pull requests of stage 5.7 stay drafts until they've been reviewed.
+**Status:** done on two phones, 2026-12-25 to 28. All 34 steps showed what they say. [The results](#results) are at the end, with [what was corrected on the way](#corrected-on-the-way) and [what was found, and corrected after it](#found-and-corrected-after-the-check). **[A shorter check](#after-the-corrections) of those corrections, with main brought in, was done on 2027-01-01:** five of its six steps showed what they say, and the sixth can't be seen on these nodes. It covers what [Doc 45](../45-p12-5-7-membership-interface.md) had left to be seen on a device, and those of [Doc 44](../44-p12-4-7-app-requirements.md)'s open conditions that could be caused now. The two pull requests of stage 5.7 stay drafts until they've been reviewed.
 
 **Tried on the nodes alone, 2026-12-24.** Four nodes on one computer went through every step but 8 and 18, which are the phone's alone, with a command for each tap. Several causes and waits below were corrected from that. So was stage 5.7 itself: Activity said that a community isn't arriving any more within minutes, and it was to say so after hours. None of that was a check of the app, so every step was still to be done on phones.
 
@@ -193,7 +193,7 @@ And one that is as designed, but reads oddly: Bob made a community that no other
 
 ## After the corrections
 
-**Not done yet.** These show the corrections on a build with main in it, and what else the two merges could have touched: where she stands, leaving publicly, Activity's notification, and the warning that her own node can't be reached. The 34 steps aren't repeated, unless one of these goes otherwise. The nodes are those of the check, at the later date of step 34.
+**Done on 2027-01-01,** with [the results](#results-of-the-shorter-check) below. These show the corrections on a build with main in it, and what else the two merges could have touched: where she stands, leaving publicly, Activity's notification, and the warning that her own node can't be reached. The 34 steps aren't repeated, unless one of these goes otherwise. The nodes are those of the check, at the later date of step 34.
 
 | # | Do | See |
 | --- | --- | --- |
@@ -203,3 +203,18 @@ And one that is as designed, but reads oddly: Bob made a community that no other
 | 38 | Birds on Kim's phone, where her membership lapsed more than a month before | "Your membership lapsed, and your node no longer has the date. It comes back on its own when your node has helped other members again." In the list, "Your membership lapsed" |
 | 39 | There, *Unsubscribe*, and confirm | "You've been a member here, so leaving is public". Then Birds is under *Communities you left* |
 | 40 | The morning after step 35, that community's page | "Subscribed yesterday" |
+
+### Results of the shorter check
+
+On 2027-01-01, on the same two phones and the same four nodes, 76 days ahead of the phones. Both sides were built from this branch at 9d61032, with main of that morning in it.
+
+| # | Seen |
+| --- | --- |
+| 35 | As it says. Before the node had settled her membership, the question said "You've been a member here", which promises nothing |
+| 36 | As it says. The notification came 11 minutes after Bob recognized her |
+| 37 | As it says. The warning came 30 minutes after her node was stopped. With the node back, the page was read and the warning went within 28 seconds |
+| 38 | As it says, and the same in the list for Quiet, where her membership had lapsed too |
+| 39 | As it says. Under *Communities you left*: "No other node has confirmed your leaving yet. Your node goes on sending it." |
+| 40 | **Can't be seen here.** The phone counts days by its own calendar, and the nodes' date is 76 days ahead of it. So a community she subscribes to now says "Subscribed today" for that long. Two tests of the app cover the next morning |
+
+Nothing had to be corrected.
