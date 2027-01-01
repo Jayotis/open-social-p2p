@@ -8,7 +8,8 @@
 //! are here, the node prepares the post (transcodes and publishes it)
 //! whether or not the device is still connected, and records the outcome.
 //! A device that asks again gets the same post ID, so each upload is
-//! published at most once.
+//! published at most once. A post without files goes the same way, for the
+//! same reason: its answer can be lost too.
 
 use std::{
     collections::HashSet,
@@ -30,7 +31,7 @@ use osp_proto::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{MutexGuard, watch},
+    sync::{MutexGuard, SemaphorePermit, watch},
 };
 use tracing::{debug, info, warn};
 
@@ -123,7 +124,7 @@ impl Core {
     ) -> Result<ObjectId> {
         check_upload(&post.content, files)?;
         self.check_communities(&post.communities)?;
-        let _slot = self.media_post_slot()?;
+        let _slot = self.slot_for(files)?;
         let id = match upload {
             Some(id) => id,
             None => random_id()?,
@@ -139,7 +140,7 @@ impl Core {
         let guard = live.receiving.lock().await;
         // Room for every file before any arrives, so two uploads at once
         // can't both count on the same free space.
-        let room = self.store.reserve_upload(total_size(files)).await?;
+        let room = self.room_for(files, total_size(files)).await?;
         self.start_upload(&key, &post, files).await?;
         let posted = self
             .finish_upload(&key, post, files, 0, recv, &live, mine, guard, room)
@@ -152,6 +153,23 @@ impl Core {
             }
         }
         posted
+    }
+
+    /// A place among the posts with media, for a post with files: words wait
+    /// for no video.
+    fn slot_for(&self, files: &[Upload]) -> Result<Option<SemaphorePermit<'_>>> {
+        match files {
+            [] => Ok(None),
+            _ => self.media_post_slot().map(Some),
+        }
+    }
+
+    /// Disk space for the `bytes` of `files` still to come. Words need none.
+    async fn room_for(&self, files: &[Upload], bytes: u64) -> Result<Option<Reservation<'_>>> {
+        match files {
+            [] => Ok(None),
+            _ => self.store.reserve_upload(bytes).await.map(Some),
+        }
     }
 
     /// Answers `ResumeUpload`: carries on with an upload from the last byte
@@ -176,7 +194,7 @@ impl Core {
                 return self.upload_outcome(&row, send).await;
             }
         }
-        let _slot = self.media_post_slot()?;
+        let _slot = self.slot_for(files)?;
         let mine = live.take_turn();
         let guard = live.receiving.lock().await;
         // Read again, now that the stream before has stopped.
@@ -196,7 +214,7 @@ impl Core {
             Some(_) => received_bytes(&self.upload_dir(&key), files),
             None => 0,
         };
-        let room = self.store.reserve_upload(total - from).await?;
+        let room = self.room_for(files, total - from).await?;
         let post = match known {
             None => {
                 self.check_communities(&post.communities)?;
@@ -371,8 +389,8 @@ impl Core {
     }
 
     /// Receives the files from byte `from` on, then prepares the post. The
-    /// caller holds `live.receiving` (as `guard`), a media slot, and `room`
-    /// for the bytes still to come.
+    /// caller holds `live.receiving` (as `guard`), and for a post with files
+    /// a media slot and `room` for the bytes still to come.
     #[allow(clippy::too_many_arguments)]
     async fn finish_upload(
         self: &Arc<Self>,
@@ -384,7 +402,7 @@ impl Core {
         live: &LiveUpload,
         mine: u64,
         guard: MutexGuard<'_, ()>,
-        room: Reservation<'_>,
+        room: Option<Reservation<'_>>,
     ) -> Result<ObjectId> {
         let dir = self.upload_dir(key);
         let received = receive_files(&dir, files, from, recv, live.turn.subscribe(), mine).await;
@@ -512,7 +530,6 @@ impl Core {
 /// long, or a file empty or too big.
 fn check_upload(content: &str, files: &[Upload]) -> Result<()> {
     control::check_post(content, files.len())?;
-    ensure!(!files.is_empty(), "an upload needs at least one file");
     for file in files {
         ensure!(file.size > 0, "{} is empty", file.name);
         ensure!(

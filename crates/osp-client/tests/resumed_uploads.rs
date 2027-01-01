@@ -16,7 +16,10 @@ use std::{
 
 use osp_client::{Client, ClientOptions, NoContact, Pairing, PostProgress};
 use osp_node::{Config, Node};
-use osp_proto::rpc::{ClientRequest, ClientResponse, Upload, UploadId, UploadStatus};
+use osp_proto::{
+    CommunityId,
+    rpc::{ClientRequest, ClientResponse, Upload, UploadId, UploadStatus},
+};
 
 async fn start_node(home: &Path, name: &str) -> Node {
     Node::init(home, &Config::local_test(name)).unwrap();
@@ -740,6 +743,107 @@ async fn a_pending_post_can_be_discarded_expired_or_stopped_by_a_changed_file() 
         "{err:#}"
     );
     assert!(phone.pending_post().is_some());
+
+    phone.shutdown().await;
+    node.shutdown().await.unwrap();
+}
+
+/// A post of words alone is carried on as one with files is, and published
+/// once: its answer can be lost too, and the node be away as it's posted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_without_files_is_carried_on_too_and_published_once() {
+    init_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let (home, phone_dir) = (dir.path().join("alice"), dir.path().join("phone"));
+    let node = start_node(&home, "Alice").await;
+    let options = || ClientOptions {
+        post_give_up: Duration::from_secs(2),
+        ..ClientOptions::local_test()
+    };
+    let phone = paired_phone_with(&node, &phone_dir, options()).await;
+
+    // The connection drops as it goes out.
+    let (seen, breaking) = progress_breaking_when(&phone, |_, _| true);
+    let kept = Arc::new(Mutex::new(None));
+    let (record, reader) = (kept.clone(), phone.clone());
+    let id = phone
+        .post_with("Only words".into(), &[], move |p| {
+            *record.lock().unwrap() = reader.pending_post();
+            breaking(p);
+        })
+        .await
+        .unwrap();
+    assert!(
+        seen.lock().unwrap().contains(&PostProgress::Waiting),
+        "the connection broke"
+    );
+    assert_eq!(posts_saying(&node, "Only words").await, 1);
+
+    // The app stopped before it heard that the post is out, and asks again.
+    let kept = kept.lock().unwrap().take().expect("pending while sending");
+    std::fs::write(
+        phone_dir.join("pending-post.json"),
+        serde_json::to_vec(&kept).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(phone.continue_post(|_| {}).await.unwrap(), id);
+    assert_eq!(posts_saying(&node, "Only words").await, 1);
+
+    // The home computer is off as she posts, and comes back later.
+    node.shutdown().await.unwrap();
+    phone.disconnect().await;
+    let err = phone
+        .post_with("While away".into(), &[], |_| {})
+        .await
+        .unwrap_err();
+    assert!(err.downcast_ref::<NoContact>().is_some(), "{err:#}");
+    phone.shutdown().await;
+    let node = restart(&home, &phone_dir).await;
+    let phone = Client::open(&phone_dir, options()).await.unwrap();
+    phone.continue_post(|_| {}).await.unwrap();
+    assert!(phone.pending_post().is_none());
+    assert_eq!(posts_saying(&node, "While away").await, 1);
+
+    phone.shutdown().await;
+    node.shutdown().await.unwrap();
+}
+
+/// The communities a post is for stay with it on the phone, and go to the
+/// node again when it carries on (Doc 46, R4). Here the node subscribes to
+/// none, so it says so each time it hears of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_posts_communities_go_with_it_when_it_carries_on_too() {
+    init_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let node = start_node(&dir.path().join("alice"), "Alice").await;
+    let phone = paired_phone(&node, &dir.path().join("phone")).await;
+    let gardeners = CommunityId::from_bytes([7; 32]);
+
+    let refused = phone
+        .post_in("Tomatoes are in".into(), &[], vec![gardeners], |_| {})
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("aren't subscribed"),
+        "{refused:#}"
+    );
+    let pending = phone.pending_post().expect("kept, for the owner to decide");
+    assert_eq!(pending.communities, [gardeners]);
+    let refused = phone.continue_post(|_| {}).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("aren't subscribed"),
+        "{refused:#}"
+    );
+    assert_eq!(posts_saying(&node, "Tomatoes are in").await, 0);
+
+    // One kept by an app from before communities took posts names none.
+    let kept = dir.path().join("phone/pending-post.json");
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("communities").is_some());
+    std::fs::write(&kept, serde_json::to_vec(&old).unwrap()).unwrap();
+    phone.continue_post(|_| {}).await.unwrap();
+    assert_eq!(posts_saying(&node, "Tomatoes are in").await, 1);
 
     phone.shutdown().await;
     node.shutdown().await.unwrap();

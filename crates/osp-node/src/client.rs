@@ -197,7 +197,7 @@ async fn serve_stream(
                 attachments,
                 uploads,
                 upload,
-            } if attachments.is_empty() && !uploads.is_empty() => {
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
                 let post = NewPost {
                     content,
                     communities: Vec::new(),
@@ -215,7 +215,7 @@ async fn serve_stream(
                 attachments,
                 uploads,
                 upload,
-            } if attachments.is_empty() && !uploads.is_empty() => {
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
                 let post = NewPost {
                     content,
                     communities,

@@ -6141,7 +6141,9 @@ impl Db {
         rows.map(|r| parse_upload(r?)).collect()
     }
 
-    /// Changes an upload's state, and when it last changed.
+    /// Changes an upload's state, and when it last changed. Once it's
+    /// finished what the post says isn't kept here: the post has it, until
+    /// its owner deletes that.
     pub fn set_upload_state(
         &self,
         device: &EndpointId,
@@ -6149,11 +6151,20 @@ impl Db {
         state: &UploadState,
         now: i64,
     ) -> Result<()> {
+        let finished = state.is_finished();
         let (state, outcome) = state.to_columns();
         self.conn().execute(
-            "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5
+            "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5,
+                 content = CASE WHEN ?6 THEN '' ELSE content END
              WHERE device = ?1 AND id = ?2",
-            params![device.to_string(), id.to_string(), state, outcome, now],
+            params![
+                device.to_string(),
+                id.to_string(),
+                state,
+                outcome,
+                now,
+                finished
+            ],
         )?;
         Ok(())
     }
