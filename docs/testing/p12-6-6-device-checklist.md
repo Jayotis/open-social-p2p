@@ -2,7 +2,7 @@
 
 **Status:** done on two phones, 2027-01-01. Each of the twelve conditions in [how 6.6 is judged done](../46-p12-6-6-app-requirements.md#how-66-is-judged-done) was seen, and read back from the nodes' own tables where a screen makes a claim. [The results](#results) are at the end, with what was [corrected on the way](#corrected-on-the-way), [what takes more taps than it should](#what-takes-more-taps-than-it-should), and [what only tests cover](#what-only-tests-cover).
 
-What builds on stage 5.7 isn't here: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
+What builds on stage 5.7 was checked the same evening, in [steps 27 to 37](#with-stage-57): replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
 
 ## What it needs
 
@@ -68,6 +68,24 @@ A round comes every 3 minutes, so "within a round" means that.
 | 24 | Kim's phone: begin a reply, and stop her node | "Your node can't be reached now. This is what was here at 16:47." All that needs the node is switched off, and the field says that what she writes stays |
 | 25 | Close the app and open it again. Then start the node | Joined and the thread, with their time, and the draft in the field. With the node back it's sent |
 | 26 | Bob's phone: turn the Front Page off | No tab, no line under his posts, nothing of communities in a post's menu or the composer. A link says where to turn it on |
+
+### With stage 5.7
+
+On a build of both stages and of what builds on them, with the same nodes and phones. They were updated as they were, so the communities, posts and replies of the steps before are in it.
+
+| # | Do | See |
+| --- | --- | --- |
+| 27 | Bob answers Kim's post in Window Boxes and reacts to it, Jimmy reacts. None of them has said there who they are | Within a round the bell on Kim's phone counts them. In Activity: "23bcb321d6 replied to your post in Window Boxes", with his words, and "23bcb321d6 and e184508903 reacted to your post in Window Boxes", with hers |
+| 28 | Tap the first, and answer Bob | The thread. Her reply is in its place |
+| 29 | Leave Bob's phone alone, with the app in the background. Meanwhile Kim asks him to sponsor a post, and suggests Jimmy as a Writer in Seed Library (step 32) | The notification comes by itself: "3 new in Activity", and a line for each in Activity's words: "Someone was suggested as a Writer in Seed Library", "Kim replied to your reply in Window Boxes", "Kim asks you to sponsor a post in Seed Library" |
+| 30 | Bob's phone: "…" on Kim's post in Window Boxes, *Profile*, *Follow* | Her page, which said "Couldn't open this profile" before. Then "Following", and his node follows her. On Kim's phone: "Someone new follows you" |
+| 31 | Kim's phone: Seed Library's page, *About*, *Tell me about replies to me here* off and on | "You're a Reader" under its name. Her node says each time what she chose |
+| 32 | Kim's phone: "…" on Jimmy's reply in Seed Library, *Suggest as a Writer*. Bob's phone: open it from Activity, *Recognize* | She reads that it's signed, that others there can see it, and that a moderator decides. After it the menu doesn't offer it again. Bob sees "A member suggested them", and then until when Jimmy can accept. On Alice's name, a founder's, it isn't offered |
+| 33 | Bob's phone: open Kim's request from Activity, *Not this one*. Kim's phone: open what she's told of it | "Bob didn't take on your post in Seed Library. You can ask somebody else." It leads to her post's page, which has the line and *Ask somebody else* |
+| 34 | `osp community sponsor` on Bob's node for it all the same. Kim's phone: open what she's told, *Post it there* | "Bob sponsored your post. Post it in Seed Library?", new again. Then "In Seed Library, not confirmed yet. Bob sponsored it", and in Activity "Bob sponsored your post in Seed Library. Your node posted it there." That he had said no first is told nowhere any more |
+| 35 | `osp community limit --mb 0` for Window Boxes on Kim's node, and then without a limit | It's paused for room, and its entries aren't in Activity meanwhile. Five minutes after it has room it's back with all its posts and replies, and so are its entries: read, as they were, and nothing is told again |
+| 36 | Bob's phone: in the thread, *Profile* on Kim's name, *Block*. Then You → Blocked, *Unblock* | Back in the thread her post says "Someone you blocked", and nothing she wrote is on the screen. What others said stays |
+| 37 | Bob's phone: turn the Front Page off, and open Activity | Nothing of communities is in it, or counted by the bell |
 
 ## Results
 

@@ -5480,12 +5480,12 @@ mod tests {
         let about = offer.community.expect("the community");
         assert_eq!(about.id, community.to_string());
         assert_eq!(about.name, community_name);
-        assert!(about.open_until_ms == Some(9) && about.done);
+        assert!(about.until_ms == Some(9) && about.done);
 
         let suggested = item(ActivityWhat::WriterSuggested {
             community,
             community_name: None,
-            subject: person,
+            subject: person.clone(),
             recognized: false,
         });
         assert_eq!(suggested.kind, "writer_suggested");
@@ -5525,5 +5525,78 @@ mod tests {
         }
         let later = item(ActivityWhat::Unknown);
         assert!(later.kind == "unknown" && later.community.is_none());
+
+        // Who answered the owner, what of theirs, and who sponsors whom.
+        let [post, reply] = [49, 50].map(|n| ObjectId::from_bytes([n; 32]));
+        let answered = |reply| rpc::CommunityAnswered {
+            community,
+            community_name: community_name.clone(),
+            post,
+            reply,
+            count: 4,
+            people: vec![person.clone()],
+            text: "In the evening".into(),
+        };
+        let replied = item(ActivityWhat::CommunityReplied(answered(None)));
+        assert_eq!(
+            (replied.kind.as_str(), replied.count, replied.text.as_str()),
+            ("community_replied", 4, "In the evening")
+        );
+        assert_eq!(
+            (replied.post, replied.reply),
+            (Some(post.to_string()), None)
+        );
+        assert_eq!(replied.people[0].name, "Bob");
+        assert_eq!(
+            replied.community.expect("the community").name,
+            community_name
+        );
+        let reacted = item(ActivityWhat::CommunityReacted(answered(Some(reply))));
+        assert_eq!(reacted.kind, "community_reacted");
+        assert_eq!(reacted.reply, Some(reply.to_string()));
+
+        let asks = item(ActivityWhat::SponsorAsked {
+            community,
+            community_name: None,
+            post,
+            author: person.clone(),
+        });
+        assert_eq!(
+            (asks.kind.as_str(), asks.people[0].name.as_str()),
+            ("sponsor_asked", "Bob")
+        );
+        for (answer, waits, kind) in [
+            (rpc::AskStanding::Sponsored, false, "sponsored"),
+            (rpc::AskStanding::Sponsored, true, "sponsored_waits"),
+            (rpc::AskStanding::No, false, "sponsor_no"),
+            (rpc::AskStanding::Cant, false, "sponsor_cant"),
+            (rpc::AskStanding::OneOpen, false, "sponsor_busy"),
+            (rpc::AskStanding::OutOfTime, false, "sponsor_silent"),
+            (rpc::AskStanding::Unknown, false, "unknown"),
+        ] {
+            let said = item(ActivityWhat::SponsorAnswered {
+                community,
+                community_name: None,
+                post,
+                sponsor: person.clone(),
+                answer,
+                waits,
+            });
+            assert_eq!(
+                (said.kind.as_str(), said.post),
+                (kind, Some(post.to_string()))
+            );
+        }
+        let unconfirmed = item(ActivityWhat::PostNotConfirmed {
+            community,
+            community_name: None,
+            post,
+            until_ms: 77,
+        });
+        assert_eq!(unconfirmed.kind, "post_not_confirmed");
+        assert_eq!(
+            unconfirmed.community.expect("the community").until_ms,
+            Some(77)
+        );
     }
 }
