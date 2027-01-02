@@ -1,6 +1,6 @@
 # P12 stage 6.6: app requirements
 
-**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). [What builds on stage 5.7](#what-came-with-stage-57-2027-01-01) came after them, once that was finished: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). [What builds on stage 5.7](#what-came-with-stage-57-2027-01-01) came after them, once that was finished: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer* ([#675](https://github.com/Jayotis/open-social-p2p/pull/675)). **6.6 is finished,** and below is [how stage 6's exit stands](#stage-6s-exit).
 
 This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. [Doc 45](45-p12-5-7-membership-interface.md) is stage 5.7's.
 
@@ -479,6 +479,7 @@ Who answers her, sponsors, and posts that weren't confirmed in Activity ([R8](#r
 | Moderators who aren't founders; earlier rules; leadership | Stage 7 |
 | Photos or videos in replies | Not now: replies are text to start with (Doc 42) |
 | Likes and reshares inside a community; searching one | Not planned |
+| Saving a file from a community on purpose | No stage has it yet. [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md) left it to this one, and these requirements didn't take it up (found at [the stage's closing review](#stage-6s-closing-review)). Until then a file she opened keeps its place while it's among the last opened, and keeping files for good is stage 9b's |
 | A post that's in a community and not on its author's profile | Not planned |
 | How fast long threads open | The backlog |
 
@@ -510,3 +511,49 @@ Seen on two phones, with the nodes' own tables read back where a screen makes a 
 - A request for a sponsor reaches one person. Accepted, the post is placed without another tap. Refused, its author reads that. Taken back or run out, a sponsorship that still comes places nothing.
 - With the node out of reach, what was read last is there with its time, nothing can be sent, and a draft survives closing the app.
 - No screen ranks, scores, or counts nodes or copies. With the Front Page switch off, none of this shows.
+
+Each was seen on 2027-01-01, in [the 37 steps of the checklist](testing/p12-6-6-device-checklist.md).
+
+## Stage 6's exit
+
+[Doc 42](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) asks for [Doc 25's table](25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation). Each row, with what shows it. Steps are those of [the check on two phones](testing/p12-6-6-device-checklist.md). Worlds are those of [the formal round](testing/p12-threads.md#the-round-on-build-ed0217c-all-eleven-worlds-2027-01-01-and-02), whose missed marks stay missed.
+
+| Doc 25 | What shows it |
+| --- | --- |
+| A Writer or a sponsored subscriber publishes, and it spreads with nobody's approval | `community_placements.rs`, `community_asking.rs`. World A: every post is one. Steps 1 to 6 |
+| A sponsorship used again or backdated; a placement without authority | The store's tests (`db/community_sponsorship.rs`, `db/community_placements.rs`) |
+| The author or sponsor later loses standing | The store's tests of placements: the thread stays. World A: a Writer resigns on day 25 |
+| A subscriber replies | No sponsor asked for: `community_replies.rs`, `community_reply_day.rs`. Worlds A and C. Steps 11 and 12 |
+| The author and all moderators offline | `community_newcomer_to_words.rs`. World A's copy with both off |
+| One post in two communities | `community_post_two_communities.rs`: two threads, each with its own replies and receipts. Step 1 |
+| Replies out of order, twice, and across a restart | `db/community_threads.rs`, on generated histories. World A restarts two nodes a day |
+| A parent reply deleted | `community_reply_tombstones.rs`, `community_reply_tombstone_under.rs`. World A. Step 16 |
+| The post deleted | `community_post_deleted.rs`, `community_post_withdrawn.rs`. Step 16 |
+| A thread closed, or removed | `db/community_threads.rs`. World A. Step 17. **Open:** a moderator's removal is stage 10's |
+| Joining an established community | `community_discussion_sync.rs`: recent talk first. World A: Ken joins on day 35 |
+| Older talk asked for | `community_thread_opened.rs`, `community_thread_missing.rs`, `community_thread_reopened.rs`. Step 18 |
+| Thousands of replies at once, deep and wide trees, missing parents | `community_flood.rs`. World C. Steps 13 to 15 |
+| Forged records, late deletes, actions that conflict | The store's and the nodes' tests. **Open:** two closures made against each other |
+| A visitor reads; ordinary posts and replies as before | `community_visitor.rs`, `community_visitor_room.rs`, `community_visitor_source.rs`. Worlds A and D. Steps 19 to 23 |
+
+## Stage 6's closing review
+
+Every stage ends with a short look for duplicated mechanisms, finished experiments, unneeded settings, dependencies between domains, and production code that only tests use. What's kept here is for the [consolidation round](42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27) that comes next.
+
+**Fixed with this stage:**
+
+- **Two ways to say what a person is called in a community,** stage 5.7's and 6.6's. One is left, by [ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so).
+- **A check of a sponsorship that only tests used** was in every build. It's theirs alone now.
+
+**Kept, and why:**
+
+- **Two ways to read a thread.** `CommunityThread` gives all its replies in one answer, which a thread of thousands outgrows. The app reads pages. The command line, the simulator and the tests' shared helper still use the first. It's the same with where a post stands: `CommunityPlacements`, and the line that comes with each post. One change for both.
+- **Two test-only modules of 2,100 lines,** `community_level_before.rs` and `community_level_cost.rs`. They compare how newcomers share their room with the rule before it, and measure what that costs. They proved the change of 2026-12-30. Whether they're still worth their time in CI is for the round.
+- **Six of the 50 requests about communities** that the app never makes: three that make test communities, `CommunitySponsor` by a post's ID, and the two above.
+- **One more setting for the simulator,** `stored_records`, from which the judge has its register. A release has none of it.
+
+**Left out without anyone deciding it:** saving a file on purpose. ADR 0047 had it wait for the app's stage 6, and Doc 46 never took it up. It's [listed above](#not-in-66), for the maintainer to place.
+
+**Dependencies.** Activity's entries are written by its own module. `db/community_told.rs` looks one up and lets go of two kinds by their keys. Replies are stored by `db/community_replies.rs` alone, and `db/community_discussion.rs`, which shares out the room, marks which of them count as whose.
+
+**Tests.** `osp-node` has 151 test programs, and 116 are the communities'. When stage 6's foundations began, on 2026-12-18, it was 80 and 45.
