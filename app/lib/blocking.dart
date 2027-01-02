@@ -132,6 +132,7 @@ Future<bool> _run(
     messenger.showSnackBar(SnackBar(content: Text(describeError(e))));
     return false;
   }
+  node.blocked++;
   messenger.showSnackBar(SnackBar(content: Text(done)));
   await node.refresh();
   return true;

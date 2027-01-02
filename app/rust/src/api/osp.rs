@@ -16,17 +16,17 @@ use osp_client::{
     device_key_from_hex,
     osp_proto::{
         community::parse_code,
-        connected,
+        connected, emoji,
         lists::{project_key, Listed, SignedList},
         rpc::{
-            ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest,
+            self, ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest,
             ClientResponse, FeedItem, GroupAnswer, LikeInfo, ProfileInfo, ProfileItemKind, Reached,
             ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo,
             SentStatus, TrustInfo,
         },
         social::ReplyPolicy,
-        universe, BlobHash, CommunityId, EndpointId, FollowTicket, MediaKind, ObjectId, OspCode,
-        ProfileLink, PublicKey,
+        universe, BlobHash, CommunityId, CommunityLink, EndpointId, FollowTicket, MediaKind,
+        ObjectId, OspCode, ProfileLink, PublicKey,
     },
     Client, ClientOptions, NoContact, NodeCheck, Pairing, ProfilePicture,
 };
@@ -316,6 +316,9 @@ pub struct Post {
     pub opened: bool,
     /// Search only: where its author is on the map, as for a person.
     pub regions: Vec<String>,
+    /// For one of the owner's own, the communities it was to go to, and
+    /// where it stands in each. None if it was to go to none.
+    pub places: Option<Vec<PostInCommunity>>,
 }
 
 /// Someone who likes one of the owner's posts (ADR 0038).
@@ -438,6 +441,9 @@ pub struct Media {
     pub thumbnail_blob: Option<String>,
     /// Whether the home node already has it, so playback can start at once.
     pub on_node: bool,
+    /// Whether it has the still image, for a community's post. The lists
+    /// show it then, and ask for nothing.
+    pub still_on_node: Option<bool>,
 }
 
 /// A person's profile (ADR 0032), as the node holds it.
@@ -903,6 +909,8 @@ pub struct UnsentPost {
     pub files: Vec<UnsentFile>,
     /// When it was started (RFC 3339).
     pub started: String,
+    /// The communities it goes to as well.
+    pub communities: Option<Vec<String>>,
 }
 
 pub struct UnsentFile {
@@ -1302,6 +1310,26 @@ impl OspApp {
         self.client.media_url(&blob, &media_type).await
     }
 
+    /// `media_url`, for a file of a post in a community: the node gets one
+    /// it lacks from that community's nodes, and nobody else hears of it.
+    pub async fn community_media_url(
+        &self,
+        id: String,
+        blob: String,
+        media_type: String,
+    ) -> Result<String> {
+        let (community, blob) = (community_id(&id)?, blob.parse()?);
+        self.client
+            .media_url_in(Some(&community), &blob, &media_type)
+            .await
+    }
+
+    /// `wait_for_media`, for a file of a post in a community.
+    pub async fn wait_for_community_media(&self, id: String, blob: String) -> Result<()> {
+        let (community, blob) = (community_id(&id)?, blob.parse()?);
+        self.client.wait_for_media_in(Some(community), &blob).await
+    }
+
     /// Waits until the node has the start of a blob, asking it to fetch
     /// the blob if it hasn't, so a player can start on it. The rest
     /// reaches the player as it arrives.
@@ -1325,6 +1353,99 @@ impl OspApp {
         Ok(())
     }
 
+    /// `post`, for a post that goes to `communities` as well (Doc 46, R4).
+    /// They go to the node with it, and it says how each goes with the post
+    /// (`Post.places`).
+    pub async fn post_in_communities(
+        &self,
+        text: String,
+        files: Vec<String>,
+        communities: Vec<String>,
+        sink: StreamSink<PostProgress>,
+    ) -> Result<()> {
+        let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+        let communities = communities
+            .iter()
+            .map(|id| community_id(id))
+            .collect::<Result<_>>()?;
+        let sending = self
+            .client
+            .post_in(text, &files, communities, report_to(sink.clone()));
+        self.run_post(sending, sink).await;
+        Ok(())
+    }
+
+    /// Where the owner may post: for a new post, or for their `post` that's
+    /// out already. Fails on a node from before this question.
+    pub async fn community_destinations(
+        &self,
+        post: Option<String>,
+    ) -> Result<Vec<CommunityDestination>> {
+        let request = ClientRequest::CommunityDestinations {
+            post: post.as_deref().map(object_id).transpose()?,
+        };
+        let ClientResponse::CommunityDestinations { communities } =
+            self.client.request(&request).await?
+        else {
+            bail!("unexpected reply to CommunityDestinations");
+        };
+        Ok(communities
+            .into_iter()
+            .map(|to| CommunityDestination {
+                id: to.community.to_string(),
+                name: community_name(to.name, &to.community),
+                may: to.may.into(),
+                profile: to.profile.into(),
+            })
+            .collect())
+    }
+
+    /// Where the owner's `post` stands now in each community it was to go
+    /// to.
+    pub async fn post_places(&self, post: String) -> Result<Vec<PostInCommunity>> {
+        let request = ClientRequest::Show {
+            id: object_id(&post)?,
+        };
+        let ClientResponse::Item { item } = self.client.request(&request).await? else {
+            bail!("unexpected reply to Show");
+        };
+        Ok(item.places.into_iter().map(Into::into).collect())
+    }
+
+    /// Asks for the owner's `post` to be placed in a community, or put back
+    /// there.
+    pub async fn community_place(&self, id: String, post: String) -> Result<()> {
+        let request = ClientRequest::CommunityPlace {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        };
+        match self.client.request(&request).await? {
+            ClientResponse::Placed { .. } | ClientResponse::PlacementWaits { .. } => Ok(()),
+            _ => bail!("unexpected reply to CommunityPlace"),
+        }
+    }
+
+    /// Takes back what was asked and isn't there yet. Fails if the node has
+    /// placed it meanwhile.
+    pub async fn community_dont_place(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityPlaceCancel {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await
+    }
+
+    /// Takes the owner's post out of a community. The thread stays there.
+    pub async fn community_take_out(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityWithdraw {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await?;
+        self.forget_read(&post);
+        Ok(())
+    }
+
     /// The post that didn't finish sending, if any: one that failed, or was
     /// stopped when the app was.
     #[frb(sync)]
@@ -1340,6 +1461,10 @@ impl OspApp {
                 })
                 .collect(),
             started: p.started,
+            communities: match p.communities.is_empty() {
+                true => None,
+                false => Some(p.communities.iter().map(ToString::to_string).collect()),
+            },
         })
     }
 
@@ -1384,9 +1509,10 @@ impl OspApp {
     }
 
     /// Stops the post being sent, if any, and discards the pending post on
-    /// the phone and the node. Fails with the node's reason if it's too
-    /// late: the node is preparing the post, or published it.
-    pub async fn discard_post(&self) -> Result<()> {
+    /// the phone and the node. Whether the node answered: if it didn't, and
+    /// has all of the post, it publishes it. Fails with the node's reason if
+    /// it's too late: the node is preparing the post, or published it.
+    pub async fn discard_post(&self) -> Result<bool> {
         let stop = self
             .stop_post
             .lock()
@@ -1401,8 +1527,11 @@ impl OspApp {
     /// Deletes one of the owner's posts or reshares, by `Post::deletable`
     /// (ADR 0019). It can't be undone: the app waits before calling this.
     pub async fn delete_post(&self, id: String) -> Result<()> {
-        let id: ObjectId = id.parse()?;
-        self.client.request(&ClientRequest::Delete { id }).await?;
+        let post: ObjectId = id.parse()?;
+        self.client
+            .request(&ClientRequest::Delete { id: post })
+            .await?;
+        self.forget_read(&id);
         Ok(())
     }
 
@@ -1450,6 +1579,10 @@ impl OspApp {
         self.client
             .request(&ClientRequest::Block { target })
             .await?;
+        // The node leaves them out of its answers, and these were before.
+        if let Err(e) = self.client.read_lately().forget() {
+            tracing::warn!("couldn't forget what was read: {e:#}");
+        }
         Ok(())
     }
 
@@ -1479,7 +1612,11 @@ impl OspApp {
                 BlockedThing {
                     kind: kind.into(),
                     id,
-                    name: b.name,
+                    // By their ID, as they're shown in a community.
+                    name: match b.target {
+                        BlockTarget::Account { actor } => b.name.or_else(|| Some(no_name(&actor))),
+                        _ => b.name,
+                    },
                     since: b.since,
                 }
             })
@@ -1609,12 +1746,15 @@ impl OspApp {
 
     /// Reads a community's code: its ID, then the media endpoints of up to 8
     /// nodes to reach it through, apart by spaces, one named twice counted
-    /// once. Nothing is sent. It fails with what's wrong with the code.
+    /// once. Or a link to it, or to something in it (Doc 46, R6). Nothing is
+    /// sent. It fails with what's wrong with the code.
     pub async fn community_code(&self, code: String) -> Result<CommunityCode> {
-        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        let link = community_in(&code)?;
         Ok(CommunityCode {
-            id: community.to_string(),
-            nodes: nodes.iter().map(EndpointId::to_string).collect(),
+            id: link.community.to_string(),
+            nodes: link.from.iter().map(EndpointId::to_string).collect(),
+            post: link.post.map(|id| id.to_string()),
+            reply: link.reply.map(|id| id.to_string()),
         })
     }
 
@@ -1623,13 +1763,13 @@ impl OspApp {
     /// The answer is the subscription as it is once each has been asked, or
     /// after 20 seconds at most: the check goes on by itself for 10 minutes.
     pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
-        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        let link = community_in(&code)?;
         // The first as a node of before reads it, the rest after it.
-        let mut nodes = nodes.into_iter();
+        let mut nodes = link.from.into_iter();
         let ClientResponse::Subscription(sub) = self
             .client
             .request(&ClientRequest::CommunitySubscribe {
-                community,
+                community: link.community,
                 contact: nodes.next(),
                 contacts: nodes.collect(),
             })
@@ -1693,6 +1833,7 @@ impl OspApp {
         self.client
             .request(&ClientRequest::CommunityUnsubscribe { community })
             .await?;
+        self.forget_read(&id);
         Ok(())
     }
 
@@ -1760,6 +1901,412 @@ impl OspApp {
             bail!("unexpected reply to SetCommunityBudget");
         };
         Ok(b.into())
+    }
+
+    /// A page of the posts of a community, or of every community subscribed
+    /// to, as the node shows them (Doc 46, R1). `after` is the last page's
+    /// `next`.
+    pub async fn community_posts(
+        &self,
+        id: Option<String>,
+        newest: bool,
+        after: Option<CommunityPostPlace>,
+        limit: u32,
+    ) -> Result<CommunityPostsPage> {
+        let community = id.as_deref().map(community_id).transpose()?;
+        let joined = community.is_none() && after.is_none();
+        let after = match after {
+            Some(a) => Some(rpc::PostPlace {
+                ms: a.ms,
+                community: community_id(&a.community)?,
+                post: object_id(&a.post)?,
+            }),
+            None => None,
+        };
+        let answer = self
+            .client
+            .request(&ClientRequest::CommunityPosts {
+                community,
+                order: match newest {
+                    true => rpc::PostOrder::Newest,
+                    false => rpc::PostOrder::Talk,
+                },
+                after,
+                limit,
+            })
+            .await?;
+        if joined {
+            self.client.read_lately().keep_joined(&answer);
+        }
+        self.posts_page(answer)
+    }
+
+    /// The first page of Joined as it was last read, for when the node can't
+    /// be reached (Doc 46, R9).
+    pub async fn saved_community_posts(&self) -> Option<SavedCommunityPosts> {
+        let last = self.client.read_lately().joined()?;
+        Some(SavedCommunityPosts {
+            read_ms: unix_ms(last.read),
+            page: self.posts_page(last.answer).ok()?,
+        })
+    }
+
+    fn posts_page(&self, answer: ClientResponse) -> Result<CommunityPostsPage> {
+        let ClientResponse::CommunityPosts { posts, next } = answer else {
+            bail!("unexpected reply to CommunityPosts");
+        };
+        Ok(CommunityPostsPage {
+            posts: posts
+                .into_iter()
+                .map(|p| self.community_post_item(p))
+                // One this phone's own copy of the list holds isn't listed.
+                .filter(|p| !matches!(p.not_shown, Some(CommunityNotShown::Listed)))
+                .collect(),
+            next: next.map(|n| CommunityPostPlace {
+                ms: n.ms,
+                community: n.community.to_string(),
+                post: n.post.to_string(),
+            }),
+        })
+    }
+
+    /// A page of the thread a post starts in a community (Doc 46, R3): the
+    /// answers to the post, or to the reply `under`. `after` is the last
+    /// page's `next`, or the last answer shown there. `keep` it on the phone
+    /// if it's what the thread's screen opens with.
+    pub async fn community_thread(
+        &self,
+        id: String,
+        post: String,
+        under: Option<String>,
+        newest: bool,
+        after: Option<CommunityReplyPlace>,
+        keep: bool,
+    ) -> Result<CommunityThreadView> {
+        let (community, top) = (community_id(&id)?, object_id(&post)?);
+        let keep = keep && under.is_none() && after.is_none();
+        let after = match after {
+            Some(a) => Some(rpc::ReplyPlace {
+                ms: a.ms,
+                reply: object_id(&a.reply)?,
+            }),
+            None => None,
+        };
+        let answer = self
+            .client
+            .request(&ClientRequest::CommunityThreadPage {
+                community,
+                post: top,
+                under: under.as_deref().map(object_id).transpose()?,
+                order: match newest {
+                    true => rpc::ReplyOrder::Newest,
+                    false => rpc::ReplyOrder::Oldest,
+                },
+                after,
+            })
+            .await?;
+        if keep {
+            self.client
+                .read_lately()
+                .keep_thread(&community, &top, &answer);
+        }
+        self.thread_view(answer)
+    }
+
+    /// The first page of a thread as it was last read, for when the node
+    /// can't be reached. None if it isn't among those read most lately.
+    pub async fn saved_community_thread(
+        &self,
+        id: String,
+        post: String,
+    ) -> Result<Option<SavedCommunityThread>> {
+        let (community, post) = (community_id(&id)?, object_id(&post)?);
+        let Some(last) = self.client.read_lately().thread(&community, &post) else {
+            return Ok(None);
+        };
+        Ok(Some(SavedCommunityThread {
+            read_ms: unix_ms(last.read),
+            view: self.thread_view(last.answer)?,
+        }))
+    }
+
+    /// What she deletes, or leaves, isn't to be read on the phone either.
+    /// It's done on the node by then, so a failure here is only noted.
+    fn forget_read(&self, id: &str) {
+        if let Err(e) = self.client.read_lately().forget_naming(id) {
+            tracing::warn!("couldn't forget what was read: {e:#}");
+        }
+    }
+
+    fn thread_view(&self, answer: ClientResponse) -> Result<CommunityThreadView> {
+        let ClientResponse::CommunityThreadPage(page) = answer else {
+            bail!("unexpected reply to CommunityThreadPage");
+        };
+        let page = *page;
+        let reactions = reactions(page.reactions);
+        Ok(CommunityThreadView {
+            post: self.community_post_item(page.post),
+            reactions: reactions.0,
+            other_reactions: reactions.1,
+            above: self.community_replies(page.above),
+            above_more: page.above_more,
+            replies: self.community_replies(page.replies),
+            next: page.next.map(|n| CommunityReplyPlace {
+                ms: n.ms,
+                reply: n.reply.to_string(),
+            }),
+            reading: page.reading.into(),
+            upto: i64::try_from(page.upto).unwrap_or(i64::MAX),
+            may: page.may.into(),
+        })
+    }
+
+    /// The owner looked at the thread as it was when a page said `upto`:
+    /// what comes after is new the next time.
+    pub async fn community_thread_looked(&self, id: String, post: String, upto: i64) -> Result<()> {
+        let request = ClientRequest::CommunityThreadLooked {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+            upto: u64::try_from(upto).unwrap_or(0),
+        };
+        match self.client.request(&request).await? {
+            ClientResponse::Ok => Ok(()),
+            _ => bail!("unexpected reply to CommunityThreadLooked"),
+        }
+    }
+
+    /// *Look for more*: the node asks others for replies of the thread it
+    /// doesn't hold, once (ADR 0049, 6.4). It can take a minute.
+    pub async fn community_look_for_more(
+        &self,
+        id: String,
+        post: String,
+    ) -> Result<CommunityLookedFor> {
+        let ClientResponse::CommunityThreadOpened {
+            stored: _,
+            not_kept,
+            replies,
+            recovered,
+            reading,
+        } = self
+            .client
+            .request(&ClientRequest::CommunityThreadOpen {
+                community: community_id(&id)?,
+                post: object_id(&post)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityThreadOpen");
+        };
+        Ok(CommunityLookedFor {
+            replies,
+            recovered,
+            not_kept,
+            reading: reading.into(),
+        })
+    }
+
+    /// Writes a reply, or a reaction, in a community's thread: to the post,
+    /// or to the reply `parent`. Refused, the answer says why by name, and
+    /// nothing was signed. With a `salt` used before for the same words, as
+    /// after an answer that was lost, it's the same reply and isn't signed
+    /// twice.
+    pub async fn community_reply(
+        &self,
+        id: String,
+        post: String,
+        parent: Option<String>,
+        text: String,
+        salt: String,
+    ) -> Result<CommunityReplySent> {
+        let request = ClientRequest::CommunityReply {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+            parent: parent.as_deref().map(object_id).transpose()?,
+            text,
+            named: true,
+            salt: Some(salt),
+        };
+        Ok(match self.client.request(&request).await? {
+            ClientResponse::Replied { reply } => CommunityReplySent {
+                id: Some(reply.to_string()),
+                why_not: None,
+                again_ms: None,
+            },
+            ClientResponse::NotReplied { why, again_ms } => CommunityReplySent {
+                id: None,
+                why_not: Some(why.into()),
+                again_ms,
+            },
+            _ => bail!("unexpected reply to CommunityReply"),
+        })
+    }
+
+    /// A new salt for `community_reply`.
+    #[frb(sync)]
+    pub fn community_new_salt(&self) -> Result<String> {
+        osp_client::new_reply_salt()
+    }
+
+    /// Whether `text` may go as a reply before text is open to the owner:
+    /// emoji and spacing, by the table every node uses, and not too much of
+    /// it. Nobody is asked.
+    #[frb(sync)]
+    pub fn community_emoji_reply(&self, text: String) -> bool {
+        text.len() <= emoji::MAX_EMOJI_BYTES && emoji::emoji_only(&text)
+    }
+
+    /// Whether `text` is one emoji, which is drawn as a reaction.
+    #[frb(sync)]
+    pub fn community_one_emoji(&self, text: String) -> bool {
+        emoji::single_emoji(&text)
+    }
+
+    /// Takes back a reply or a reaction of the owner's.
+    pub async fn community_delete_reply(&self, id: String, reply: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityReplyDelete {
+            community: community_id(&id)?,
+            reply: object_id(&reply)?,
+        })
+        .await?;
+        self.forget_read(&reply);
+        Ok(())
+    }
+
+    /// The owner's answer to whether their profile goes to this community's
+    /// nodes with what they write there, given after they were told what it
+    /// holds.
+    pub async fn community_show_profile(&self, id: String, shown: bool) -> Result<()> {
+        self.ok(ClientRequest::CommunityShowProfile {
+            community: community_id(&id)?,
+            show: shown,
+        })
+        .await
+    }
+
+    /// Closes a thread to new replies, as a founder, or opens it again.
+    pub async fn community_close_thread(
+        &self,
+        id: String,
+        post: String,
+        closed: bool,
+    ) -> Result<()> {
+        let (community, post) = (community_id(&id)?, object_id(&post)?);
+        self.ok(match closed {
+            true => ClientRequest::CommunityThreadClose { community, post },
+            false => ClientRequest::CommunityThreadReopen { community, post },
+        })
+        .await
+    }
+
+    async fn ok(&self, request: ClientRequest) -> Result<()> {
+        match self.client.request(&request).await? {
+            ClientResponse::Ok => Ok(()),
+            _ => bail!("unexpected reply from the node"),
+        }
+    }
+
+    /// What a community says of itself (Doc 46, R2).
+    pub async fn community_about(&self, id: String) -> Result<CommunityAboutView> {
+        let ClientResponse::CommunityAbout(about) = self
+            .client
+            .request(&ClientRequest::CommunityAbout {
+                community: community_id(&id)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityAbout");
+        };
+        let discussion = about.discussion.unwrap_or_default();
+        Ok(CommunityAboutView {
+            name: about.name,
+            founded_ms: about.founded_ms,
+            founders: about
+                .founders
+                .into_iter()
+                .map(|p| CommunityPersonView {
+                    identity: p.actor.to_string(),
+                    name: p.name.unwrap_or_else(|| no_name(&p.actor)),
+                })
+                .collect(),
+            rules: about.rules,
+            replies_since_ms: discussion.since_ms,
+            no_longer_fits: discussion.no_longer_fits,
+            profile: about.profile.into(),
+        })
+    }
+
+    /// A community's post, hidden if this phone's own copy of the project's
+    /// list holds it (ADR 0042 §6).
+    fn community_post_item(&self, p: rpc::CommunityPost) -> CommunityPostItem {
+        let listed = {
+            let hide = self.hide.lock().unwrap();
+            hide.as_ref()
+                .is_some_and(|h| p.item.as_ref().is_some_and(|i| h.hides(i)))
+        };
+        let not_shown = match listed {
+            true => Some(CommunityNotShown::Listed),
+            false => p.not_shown.map(CommunityNotShown::from),
+        };
+        let author = p
+            .item
+            .as_ref()
+            .and_then(|i| i.actor_name.clone())
+            .unwrap_or_else(|| no_name(&p.author));
+        CommunityPostItem {
+            community: p.community.to_string(),
+            community_name: community_name(p.community_name, &p.community),
+            id: p.post.to_string(),
+            author_identity: p.author.to_string(),
+            author: author.clone(),
+            placed_ms: p.placed_ms,
+            post: p.item.filter(|_| !listed).map(|item| Post {
+                author,
+                ..post(item)
+            }),
+            not_shown,
+            confirmed: p.confirmed,
+            paused: p.paused,
+            closed_ms: p.closed_ms,
+            replies: p.replies,
+            new_replies: p.new_replies,
+            may_lack: p.may_lack,
+        }
+    }
+
+    fn community_replies(&self, replies: Vec<rpc::CommunityReply>) -> Vec<CommunityReplyItem> {
+        let hide = self.hide.lock().unwrap();
+        replies
+            .into_iter()
+            .map(|r| {
+                let listed = r.text.is_some()
+                    && hide
+                        .as_ref()
+                        .is_some_and(|h| !h.spared.contains(&r.author) && h.listed.post(&r.reply));
+                let (kinds, others) = reactions(r.reactions);
+                CommunityReplyItem {
+                    id: r.reply.to_string(),
+                    parent: r.parent.map(|p| p.to_string()),
+                    author_identity: r.author.to_string(),
+                    author: r.author_name.unwrap_or_else(|| no_name(&r.author)),
+                    author_picture: r.author_picture.map(|b| b.to_string()),
+                    own: r.own,
+                    published_ms: r.published_ms,
+                    text: r.text.filter(|_| !listed),
+                    not_shown: match listed {
+                        true => Some(CommunityNotShown::Listed),
+                        false => r.not_shown.map(CommunityNotShown::from),
+                    },
+                    is_new: r.is_new,
+                    waiting: r.waiting,
+                    depth: r.depth,
+                    answers: r.answers,
+                    answers_left: r.answers_left,
+                    reactions: kinds,
+                    other_reactions: others,
+                }
+            })
+            .collect()
     }
 
     /// Who the node follows, by name.
@@ -2079,6 +2626,345 @@ impl OspApp {
         Ok(OspCode::Post { id, by }.to_string())
     }
 
+    /// Whom she can ask to sponsor a post in a community, those she follows
+    /// first (Doc 46, R5).
+    pub async fn community_sponsors(&self, id: String) -> Result<Vec<PossibleSponsor>> {
+        let ClientResponse::SponsorsToAsk { people } = self
+            .client
+            .request(&ClientRequest::CommunitySponsors {
+                community: community_id(&id)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySponsors");
+        };
+        Ok(people
+            .into_iter()
+            .map(|p| PossibleSponsor {
+                identity: p.person.identity.to_string(),
+                name: named(&p.person),
+                picture: p.picture.map(|blob| blob.to_string()),
+                followed: p.followed,
+            })
+            .collect())
+    }
+
+    /// Asks somebody to sponsor her post there: their node gets the post, her
+    /// profile and the note, and nobody else's does. While that's open, a
+    /// sponsorship of the post posts it there by itself.
+    pub async fn community_ask_sponsor(
+        &self,
+        id: String,
+        post: String,
+        sponsor: String,
+        note: String,
+    ) -> Result<SponsorAsk> {
+        let ClientResponse::SponsorAsk { ask } = self
+            .client
+            .request(&ClientRequest::CommunityAskSponsor {
+                community: community_id(&id)?,
+                post: object_id(&post)?,
+                sponsor: sponsor.parse()?,
+                note,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityAskSponsor");
+        };
+        Ok(ask.into())
+    }
+
+    /// She takes that back: nothing comes of it by itself any more.
+    pub async fn community_ask_sponsor_back(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityAskSponsorBack {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+        })
+        .await
+    }
+
+    /// What others ask her to sponsor: people she knows first, and the newest
+    /// first.
+    pub async fn sponsor_requests(&self) -> Result<Vec<SponsorRequest>> {
+        let ClientResponse::SponsorRequests { requests } =
+            self.client.request(&ClientRequest::SponsorRequests).await?
+        else {
+            bail!("unexpected reply to SponsorRequests");
+        };
+        Ok(requests
+            .into_iter()
+            .map(|r| SponsorRequest {
+                community_name: community_name(r.community_name, &r.community),
+                community: r.community.to_string(),
+                author_identity: r.author.identity.to_string(),
+                author: named(&r.author),
+                followed: r.followed,
+                member: r.member,
+                post: r.post.to_string(),
+                text: r.content,
+                files: r.files,
+                code: r.code,
+                note: r.note,
+                asked_ms: r.asked_ms,
+                again_ms: r.again_ms,
+            })
+            .collect())
+    }
+
+    /// She sponsors the post of a request. Her name is on that for everybody
+    /// in the community.
+    pub async fn sponsor_post(&self, id: String, post: String) -> Result<SponsorOutcome> {
+        let answer = self
+            .client
+            .request(&ClientRequest::SponsorAnswer {
+                community: community_id(&id)?,
+                post: object_id(&post)?,
+                yes: true,
+            })
+            .await?;
+        Ok(match answer {
+            ClientResponse::Sponsored { .. } => SponsorOutcome {
+                came: SponsorCame::Sponsored,
+                again_ms: None,
+            },
+            ClientResponse::NotGiven { why, again_ms } => SponsorOutcome {
+                came: match why {
+                    rpc::NotGiven::Limit => SponsorCame::Limit,
+                    rpc::NotGiven::Cant => SponsorCame::Cant,
+                    rpc::NotGiven::Gone => SponsorCame::Gone,
+                    rpc::NotGiven::Unknown => SponsorCame::Unknown,
+                },
+                again_ms,
+            },
+            _ => bail!("unexpected reply to SponsorAnswer"),
+        })
+    }
+
+    /// She says no to one. Whoever asked is told so, and not why.
+    pub async fn decline_sponsoring(&self, id: String, post: String) -> Result<()> {
+        self.ok(ClientRequest::SponsorAnswer {
+            community: community_id(&id)?,
+            post: object_id(&post)?,
+            yes: false,
+        })
+        .await
+    }
+
+    /// The sponsorships she gave there, the newest first.
+    pub async fn community_sponsorships(&self, id: String) -> Result<SponsorshipsGiven> {
+        let ClientResponse::SponsorshipsGiven { given, again_ms } = self
+            .client
+            .request(&ClientRequest::CommunitySponsorships {
+                community: community_id(&id)?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySponsorships");
+        };
+        Ok(SponsorshipsGiven {
+            given: given
+                .into_iter()
+                .map(|g| SponsorshipGiven {
+                    id: g.sponsorship.to_string(),
+                    post: g.post.to_string(),
+                    author: g.name.unwrap_or_else(|| no_name(&g.author)),
+                    author_identity: g.author.to_string(),
+                    given_ms: g.given_ms,
+                    state: match g.state {
+                        rpc::GivenState::Open => SponsorshipState::Open,
+                        rpc::GivenState::Placed => SponsorshipState::Placed,
+                        rpc::GivenState::Withdrawn => SponsorshipState::Withdrawn,
+                        rpc::GivenState::Over => SponsorshipState::Over,
+                        rpc::GivenState::Unknown => SponsorshipState::Unknown,
+                    },
+                })
+                .collect(),
+            again_ms,
+        })
+    }
+
+    /// She withdraws one: a post that's still to come there doesn't any more.
+    pub async fn withdraw_sponsorship(&self, id: String, sponsorship: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityWithdrawSponsorship {
+            community: community_id(&id)?,
+            sponsorship: object_id(&sponsorship)?,
+        })
+        .await
+    }
+
+    /// A link to a community, to a thread in it, or to a reply in that (Doc
+    /// 46, R6), with this node as where to read it: whoever gets it learns
+    /// that this node carries the community.
+    pub async fn code_for_community(
+        &self,
+        id: String,
+        post: Option<String>,
+        reply: Option<String>,
+    ) -> Result<String> {
+        let ClientResponse::Status(status) = self.client.request(&ClientRequest::Status).await?
+        else {
+            bail!("unexpected reply to Status");
+        };
+        let Some(media) = status.endpoints.and_then(|own| own.media) else {
+            bail!("others have no way to reach your node just now, so a link would open nothing");
+        };
+        Ok(OspCode::Community(CommunityLink {
+            community: id.parse()?,
+            post: post.map(|id| id.parse()).transpose()?,
+            reply: reply.map(|id| id.parse()).transpose()?,
+            from: vec![media],
+        })
+        .to_string())
+    }
+
+    /// She opened a link into a community her node carries: what of it is on
+    /// the node. A reply the node lacks is asked for first, with what it
+    /// answers, of its peers and then of the link's `nodes`, which takes a
+    /// minute at most.
+    pub async fn community_linked(
+        &self,
+        id: String,
+        post: String,
+        reply: Option<String>,
+        nodes: Vec<String>,
+    ) -> Result<LinkedIn> {
+        let ClientResponse::CommunityLinked { post, reply } = self
+            .client
+            .request(&ClientRequest::CommunityLinked {
+                community: id.parse()?,
+                post: post.parse()?,
+                reply: reply.map(|id| id.parse()).transpose()?,
+                from: nodes
+                    .iter()
+                    .map(|node| node.parse())
+                    .collect::<Result<_, _>>()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityLinked");
+        };
+        Ok(match (post, reply) {
+            (false, _) => LinkedIn::NoPost,
+            (true, None | Some(rpc::LinkedReply::Here)) => LinkedIn::Here,
+            (true, Some(rpc::LinkedReply::Nowhere)) => LinkedIn::NoReply,
+            (true, Some(rpc::LinkedReply::Checking)) => LinkedIn::Checking,
+            (true, Some(rpc::LinkedReply::NotKept)) => LinkedIn::NotKept,
+            (true, Some(rpc::LinkedReply::NotAsked | rpc::LinkedReply::Unknown)) => {
+                LinkedIn::NotAsked
+            }
+        })
+    }
+
+    /// Looks at a community without subscribing, as the node `from` shows it
+    /// (Doc 46, R7), or reads on in it: what her node holds of it then.
+    pub async fn community_look(&self, id: String, from: String) -> Result<LookedAt> {
+        let ClientResponse::CommunityVisited {
+            name,
+            threads,
+            more,
+            full,
+        } = self
+            .client
+            .request(&ClientRequest::CommunityVisit {
+                community: id.parse()?,
+                from: from.parse()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityVisit");
+        };
+        Ok(LookedAt {
+            name,
+            posts: threads
+                .into_iter()
+                .map(|t| LookedAtPost {
+                    id: t.post.to_string(),
+                    author_identity: t.author.to_string(),
+                    placed_ms: t.published_ms,
+                    text: t.content,
+                    files: t.files,
+                    not_shown: t.not_shown.map(CommunityNotShown::from),
+                })
+                .collect(),
+            more,
+            full,
+        })
+    }
+
+    /// Opens a thread of a community she looks at, or reads on in it: its
+    /// next 100 replies, from the same node. All of it that her node holds
+    /// then, the oldest first.
+    pub async fn community_look_in(
+        &self,
+        id: String,
+        post: String,
+        from: String,
+    ) -> Result<LookedInThread> {
+        let ClientResponse::CommunityVisitedThread {
+            replies,
+            more,
+            full,
+        } = self
+            .client
+            .request(&ClientRequest::CommunityVisitThread {
+                community: id.parse()?,
+                post: post.parse()?,
+                from: from.parse()?,
+            })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityVisitThread");
+        };
+        Ok(LookedInThread {
+            replies: replies
+                .into_iter()
+                .map(|r| LookedAtReply {
+                    id: r.reply.to_string(),
+                    parent: r.parent.map(|id| id.to_string()),
+                    author_identity: r.author.to_string(),
+                    published_ms: r.published_ms,
+                    text: r.text,
+                    not_shown: r.not_shown.map(CommunityNotShown::from),
+                    checked: match r.basis {
+                        rpc::VisitedBasis::None => LookedAtStanding::NoneNamed,
+                        rpc::VisitedBasis::Founding => LookedAtStanding::Founding,
+                        rpc::VisitedBasis::Unchecked => LookedAtStanding::Unchecked,
+                    },
+                })
+                .collect(),
+            more,
+            full,
+        })
+    }
+
+    /// The communities she looked at that her node still holds something of,
+    /// the one she read most lately first.
+    pub async fn community_looks(&self) -> Result<Vec<CommunityLook>> {
+        let ClientResponse::CommunityVisits { visits } =
+            self.client.request(&ClientRequest::CommunityVisits).await?
+        else {
+            bail!("unexpected reply to CommunityVisits");
+        };
+        Ok(visits
+            .into_iter()
+            .map(|v| CommunityLook {
+                id: v.community.to_string(),
+                name: v.name,
+                from: v.from.to_string(),
+                bytes: v.bytes as i64,
+                until_ms: v.until_ms,
+            })
+            .collect())
+    }
+
+    /// Her node forgets what it read of a community she looked at.
+    pub async fn community_look_forget(&self, id: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityVisitForget {
+            community: id.parse()?,
+        })
+        .await
+    }
+
     async fn invite_for(&self, identity: &str) -> Result<FollowTicket> {
         let actor = identity.parse()?;
         match self
@@ -2196,12 +3082,10 @@ impl OspApp {
 fn report_to(sink: StreamSink<PostProgress>) -> impl Fn(osp_client::PostProgress) {
     move |p| {
         let report = match p {
-            osp_client::PostProgress::Sending { sent, total } if sent < total => {
+            osp_client::PostProgress::Sending { sent, total } => {
                 progress(PostStage::Sending, sent, total)
             }
-            osp_client::PostProgress::Sending { sent, total } => {
-                progress(PostStage::Processing, sent, total)
-            }
+            osp_client::PostProgress::Received => progress(PostStage::Processing, 0, 0),
             osp_client::PostProgress::Waiting => progress(PostStage::Waiting, 0, 0),
         };
         let _ = sink.add(report);
@@ -2459,6 +3343,7 @@ fn post(item: FeedItem) -> Post {
                 duration_ms: a.attachment.duration_ms.map(|d| d as u32),
                 thumbnail_blob: a.attachment.thumbnail.map(|t| t.blob.to_string()),
                 on_node: a.local,
+                still_on_node: a.still.then_some(true),
             })
             .collect(),
         reshared_by,
@@ -2471,6 +3356,10 @@ fn post(item: FeedItem) -> Post {
         reshared: item.reshared.map(|id| id.to_string()),
         opened: item.opened,
         regions: item.regions,
+        places: match item.places.is_empty() {
+            true => None,
+            false => Some(item.places.into_iter().map(Into::into).collect()),
+        },
     }
 }
 
@@ -2514,17 +3403,125 @@ pub fn is_follow_ticket(text: String) -> bool {
     text.trim().to_ascii_uppercase().starts_with("OSP1")
 }
 
-/// What an OSP code shares (ADR 0039 §4): a person, or a post and its
-/// author.
+/// What an OSP code shares (ADR 0039 §4): a person, a post and its author,
+/// or something in a community (Doc 46, R6).
 pub struct SharedCode {
     /// The code, written out in full.
     pub code: String,
-    /// The invite code inside it: the person's, or the post author's.
+    /// The invite code inside it: the person's, or the post author's. Empty
+    /// for a community, which is nobody's.
     pub invite: String,
-    /// The person, or the post's author.
+    /// The person, or the post's author. Empty for a community.
     pub actor: String,
     /// The post's ID, for a post code.
     pub post: Option<String>,
+    /// Instead of all those, for a community code.
+    pub community: Option<SharedCommunity>,
+}
+
+/// A community, or a thread or reply in it, and where to read it.
+pub struct SharedCommunity {
+    pub id: String,
+    pub post: Option<String>,
+    pub reply: Option<String>,
+    /// Nodes that carry it, by their media endpoints; at least one.
+    pub nodes: Vec<String>,
+}
+
+/// What of a link into a community her node carries is on it.
+pub enum LinkedIn {
+    /// All the link names.
+    Here,
+    /// The thread, and the reply came and is still being checked.
+    Checking,
+    /// The thread, and the reply was found and not kept: there's no room for
+    /// it, or it didn't pass her node's checks.
+    NotKept,
+    /// The thread, and not the reply: the nodes that answered don't give it.
+    NoReply,
+    /// The thread, and not the reply, and no node could be asked just now.
+    NotAsked,
+    /// Not even the post.
+    NoPost,
+}
+
+/// A community she looks at without subscribing, as one node shows it (Doc
+/// 46, R7).
+pub struct LookedAt {
+    /// From its founding record, which her node checked.
+    pub name: Option<String>,
+    /// The newest first.
+    pub posts: Vec<LookedAtPost>,
+    /// That node has more of them.
+    pub more: bool,
+    /// Her node has no more room for looking around, and read no further.
+    pub full: bool,
+}
+
+/// A post there. Nobody's name: a profile goes to a community's nodes only.
+pub struct LookedAtPost {
+    pub id: String,
+    pub author_identity: String,
+    pub placed_ms: i64,
+    /// Empty if it isn't shown, and `not_shown` says why.
+    pub text: String,
+    /// Photos and videos it has. Looking fetches none.
+    pub files: u32,
+    pub not_shown: Option<CommunityNotShown>,
+}
+
+/// A thread there, as far as it was read.
+pub struct LookedInThread {
+    pub replies: Vec<LookedAtReply>,
+    pub more: bool,
+    pub full: bool,
+}
+
+pub struct LookedAtReply {
+    pub id: String,
+    pub parent: Option<String>,
+    pub author_identity: String,
+    pub published_ms: i64,
+    pub text: Option<String>,
+    pub not_shown: Option<CommunityNotShown>,
+    pub checked: LookedAtStanding,
+}
+
+/// What a reply says its author is there, and whether her node could check
+/// it.
+pub enum LookedAtStanding {
+    /// Nothing: an emoji, which anyone may send.
+    NoneNamed,
+    /// A founding member, by the founding record.
+    Founding,
+    /// Somebody a member's node vouched for. Not checked.
+    Unchecked,
+}
+
+/// A community she looked at, and what her node still holds of it.
+pub struct CommunityLook {
+    pub id: String,
+    pub name: Option<String>,
+    /// The node it's read from.
+    pub from: String,
+    pub bytes: i64,
+    /// When it goes.
+    pub until_ms: i64,
+}
+
+/// A community and the nodes to reach it through, from a link or from its
+/// code (4.7's), which names nothing in it and may name no node.
+fn community_in(text: &str) -> Result<CommunityLink> {
+    if let Some(OspCode::Community(link)) = OspCode::find_in(text) {
+        return Ok(link);
+    }
+    let (community, from) = parse_code(text).map_err(|e| anyhow::anyhow!(e))?;
+    Ok(CommunityLink {
+        community,
+        post: None,
+        reply: None,
+        from,
+    })
 }
 
 /// Reads an OSP code, such as one pasted where an invite code goes. A
@@ -2544,11 +3541,20 @@ fn shared_code(code: OspCode) -> SharedCode {
     let ticket = code.ticket();
     SharedCode {
         code: code.to_string(),
-        invite: ticket.to_string(),
-        actor: ticket.actor.to_string(),
+        invite: ticket.map(ToString::to_string).unwrap_or_default(),
+        actor: ticket.map(|t| t.actor.to_string()).unwrap_or_default(),
         post: match &code {
             OspCode::Post { id, .. } => Some(id.to_string()),
-            OspCode::Person(_) => None,
+            OspCode::Person(_) | OspCode::Community(_) => None,
+        },
+        community: match &code {
+            OspCode::Community(c) => Some(SharedCommunity {
+                id: c.community.to_string(),
+                post: c.post.map(|id| id.to_string()),
+                reply: c.reply.map(|id| id.to_string()),
+                nodes: c.from.iter().map(ToString::to_string).collect(),
+            }),
+            OspCode::Person(_) | OspCode::Post { .. } => None,
         },
     }
 }
@@ -2756,7 +3762,8 @@ fn found_person(p: osp_client::osp_proto::rpc::PersonInfo) -> FoundPerson {
 pub struct BlockedThing {
     pub kind: String,
     pub id: String,
-    /// A person's name, if known when they were blocked.
+    /// A person's name, if known when they were blocked, or the start of
+    /// their ID.
     pub name: Option<String>,
     /// When, as RFC 3339.
     pub since: String,
@@ -2813,6 +3820,9 @@ pub enum CommunityConditionKind {
 pub struct CommunityCode {
     pub id: String,
     pub nodes: Vec<String>,
+    /// What a link names in it, if it's one.
+    pub post: Option<String>,
+    pub reply: Option<String>,
 }
 
 /// What a node asked for a community's founding record did so far (ADR
@@ -3021,6 +4031,549 @@ fn node_code(code: &str) -> Result<EndpointId> {
 }
 
 /// A community's ID, as the app holds it.
+/// Where a page of a community's posts ended, for the next one.
+pub struct CommunityPostPlace {
+    pub ms: i64,
+    pub community: String,
+    pub post: String,
+}
+
+/// Where a page of answers ended, for the next one.
+pub struct CommunityReplyPlace {
+    pub ms: i64,
+    pub reply: String,
+}
+
+pub struct CommunityPostsPage {
+    pub posts: Vec<CommunityPostItem>,
+    /// None after the last.
+    pub next: Option<CommunityPostPlace>,
+}
+
+/// Why something isn't shown where it stands.
+pub enum CommunityNotShown {
+    Deleted,
+    Withdrawn,
+    Unconfirmed,
+    Blocked,
+    Listed,
+    /// Something a newer node tells of.
+    Unknown,
+}
+
+impl From<rpc::NotShown> for CommunityNotShown {
+    fn from(why: rpc::NotShown) -> Self {
+        match why {
+            rpc::NotShown::Deleted => Self::Deleted,
+            rpc::NotShown::Withdrawn => Self::Withdrawn,
+            rpc::NotShown::Unconfirmed => Self::Unconfirmed,
+            rpc::NotShown::Blocked => Self::Blocked,
+            rpc::NotShown::Listed => Self::Listed,
+            rpc::NotShown::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// A post placed in a community, as the node shows it (Doc 46).
+pub struct CommunityPostItem {
+    pub community: String,
+    /// The community's name, or the start of its code.
+    pub community_name: String,
+    pub id: String,
+    pub author_identity: String,
+    /// The author's name, or the start of their ID.
+    pub author: String,
+    pub placed_ms: i64,
+    /// The post. None if it isn't shown, and `not_shown` says why.
+    pub post: Option<Post>,
+    pub not_shown: Option<CommunityNotShown>,
+    pub confirmed: bool,
+    /// The owner paused the community, so nothing new comes.
+    pub paused: bool,
+    /// Since when its thread takes no new replies. None while it's open.
+    pub closed_ms: Option<i64>,
+    /// Replies on the node, without reactions.
+    pub replies: u32,
+    /// Of those, the ones since the owner last looked. None if never.
+    pub new_replies: Option<u32>,
+    /// There may be more than the node holds: "24+ replies".
+    pub may_lack: bool,
+}
+
+pub struct CommunityReaction {
+    pub emoji: String,
+    pub count: u32,
+    /// The owner's own, to take back.
+    pub own: Option<String>,
+}
+
+pub struct CommunityReplyItem {
+    pub id: String,
+    pub parent: Option<String>,
+    pub author_identity: String,
+    /// Their name, or the start of their ID.
+    pub author: String,
+    pub author_picture: Option<String>,
+    pub own: bool,
+    pub published_ms: i64,
+    /// None if it isn't shown, and `not_shown` says why.
+    pub text: Option<String>,
+    pub not_shown: Option<CommunityNotShown>,
+    pub is_new: bool,
+    /// The owner's own, which no other node has read yet.
+    pub waiting: bool,
+    /// How deep it is in the page: 0 answers what the page is about.
+    pub depth: u32,
+    /// Answers under it, and of those the ones not in this page.
+    pub answers: u32,
+    pub answers_left: u32,
+    pub reactions: Vec<CommunityReaction>,
+    /// Reactions of more kinds than are listed.
+    pub other_reactions: u32,
+}
+
+/// What the node has of a thread (ADR 0049, 6.0h). None of it is a fault.
+pub struct CommunityThreadReading {
+    pub since_ms: Option<i64>,
+    pub missing: u32,
+    pub earlier: bool,
+    pub found: u32,
+    pub members_uncertain: bool,
+    pub newcomers_uncertain: bool,
+    /// Whether *Look for more* is offered.
+    pub look_for_more: bool,
+}
+
+impl From<rpc::ThreadReading> for CommunityThreadReading {
+    fn from(r: rpc::ThreadReading) -> Self {
+        Self {
+            look_for_more: r.look_for_more(),
+            since_ms: r.since_ms,
+            missing: r.missing,
+            earlier: r.earlier,
+            found: r.found,
+            members_uncertain: r.members_uncertain,
+            newcomers_uncertain: r.newcomers_uncertain,
+        }
+    }
+}
+
+/// A page of posts kept on the phone, and when it was read.
+pub struct SavedCommunityPosts {
+    pub page: CommunityPostsPage,
+    pub read_ms: i64,
+}
+
+/// A thread's first page kept on the phone, and when it was read.
+pub struct SavedCommunityThread {
+    pub view: CommunityThreadView,
+    pub read_ms: i64,
+}
+
+fn unix_ms(at: std::time::SystemTime) -> i64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+pub struct CommunityThreadView {
+    pub post: CommunityPostItem,
+    pub reactions: Vec<CommunityReaction>,
+    pub other_reactions: u32,
+    /// For a page under a reply: that reply, last, and what it answers,
+    /// from the top down.
+    pub above: Vec<CommunityReplyItem>,
+    pub above_more: bool,
+    /// Each after what it answers.
+    pub replies: Vec<CommunityReplyItem>,
+    pub next: Option<CommunityReplyPlace>,
+    pub reading: CommunityThreadReading,
+    /// For `community_thread_looked`.
+    pub upto: i64,
+    pub may: CommunityMayReply,
+}
+
+/// A community's name, or the start of its code.
+fn community_name(name: Option<String>, id: &osp_client::osp_proto::CommunityId) -> String {
+    name.unwrap_or_else(|| id.to_string().chars().take(10).collect())
+}
+
+/// A community the owner subscribes to, and whether they may post there.
+pub struct CommunityDestination {
+    pub id: String,
+    pub name: String,
+    pub may: CommunityMayPost,
+    /// Whether their profile goes there already. A post takes it along.
+    pub profile: CommunityShowsProfile,
+}
+
+pub enum CommunityMayPost {
+    Yes,
+    NeedsSponsor,
+    /// Not known there yet.
+    Settling,
+    Paused,
+    /// The post is there, or on its way.
+    There,
+    Unknown,
+}
+
+impl From<rpc::MayPost> for CommunityMayPost {
+    fn from(may: rpc::MayPost) -> Self {
+        match may {
+            rpc::MayPost::Yes => Self::Yes,
+            rpc::MayPost::NeedsSponsor => Self::NeedsSponsor,
+            rpc::MayPost::Settling => Self::Settling,
+            rpc::MayPost::Paused => Self::Paused,
+            rpc::MayPost::There => Self::There,
+            rpc::MayPost::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Where a post of the owner's stands in one community.
+pub struct PostInCommunity {
+    pub id: String,
+    pub name: String,
+    pub state: PostInState,
+    /// Why it isn't there yet, while it waits; of one that was there before,
+    /// `Sponsor` if it takes somebody to put it there again.
+    pub why: Option<PostWaitsFor>,
+    /// Until when one too few members' nodes saw in time is shown.
+    pub until_ms: Option<i64>,
+    /// The community is paused: what she does about it goes there later.
+    pub paused: bool,
+    /// Whom she asked last to sponsor it there.
+    pub ask: Option<SponsorAsk>,
+    /// Who sponsored it there, by name, if it never was there and it's for
+    /// her to say whether it's posted.
+    pub sponsored_by: Option<String>,
+}
+
+/// A request of hers for a sponsor (Doc 46, R5).
+pub struct SponsorAsk {
+    pub sponsor_identity: String,
+    /// Their name, or the start of their ID.
+    pub sponsor: String,
+    pub asked_ms: i64,
+    pub state: SponsorAskState,
+}
+
+pub enum SponsorAskState {
+    /// Their node hasn't said yet that it has it.
+    OnItsWay,
+    Asked,
+    Sponsored,
+    No,
+    /// They can't sponsor there.
+    Cant,
+    /// Another request of hers there is open with them.
+    OneOpen,
+    OutOfTime,
+    Unknown,
+}
+
+impl From<rpc::AskInfo> for SponsorAsk {
+    fn from(ask: rpc::AskInfo) -> Self {
+        use rpc::AskStanding as Standing;
+        Self {
+            sponsor_identity: ask.sponsor.identity.to_string(),
+            sponsor: named(&ask.sponsor),
+            asked_ms: ask.asked_ms,
+            state: match ask.state {
+                Standing::OnItsWay => SponsorAskState::OnItsWay,
+                Standing::Asked => SponsorAskState::Asked,
+                Standing::Sponsored => SponsorAskState::Sponsored,
+                Standing::No => SponsorAskState::No,
+                Standing::Cant => SponsorAskState::Cant,
+                Standing::OneOpen => SponsorAskState::OneOpen,
+                Standing::OutOfTime => SponsorAskState::OutOfTime,
+                Standing::Unknown => SponsorAskState::Unknown,
+            },
+        }
+    }
+}
+
+/// Somebody's name, or the start of their ID, as everywhere in a community.
+fn named(person: &rpc::NamedPerson) -> String {
+    person
+        .name
+        .clone()
+        .unwrap_or_else(|| no_name(&person.identity))
+}
+
+/// Somebody she can ask to sponsor a post.
+pub struct PossibleSponsor {
+    pub identity: String,
+    pub name: String,
+    pub picture: Option<String>,
+    pub followed: bool,
+}
+
+/// Somebody asks her to sponsor a post of theirs.
+pub struct SponsorRequest {
+    pub community: String,
+    pub community_name: String,
+    pub author_identity: String,
+    /// What they call themselves.
+    pub author: String,
+    /// She follows them.
+    pub followed: bool,
+    /// They're a member there.
+    pub member: bool,
+    pub post: String,
+    pub text: String,
+    /// Photos and videos it has.
+    pub files: u32,
+    /// What the post opens with, from its author's node.
+    pub code: String,
+    pub note: String,
+    pub asked_ms: i64,
+    /// When she can sponsor there again, if she can't now.
+    pub again_ms: Option<i64>,
+}
+
+/// What came of her yes to one.
+pub struct SponsorOutcome {
+    pub came: SponsorCame,
+    /// When she can sponsor there again, if that's why it wasn't signed.
+    pub again_ms: Option<i64>,
+}
+
+pub enum SponsorCame {
+    Sponsored,
+    /// 10 are open there, or were given in the last 14 days.
+    Limit,
+    /// She can't sponsor there now.
+    Cant,
+    /// It was answered or taken back already, or ran out.
+    Gone,
+    Unknown,
+}
+
+/// The sponsorships she gave in a community.
+pub struct SponsorshipsGiven {
+    pub given: Vec<SponsorshipGiven>,
+    /// When she can give one again, if she can't now.
+    pub again_ms: Option<i64>,
+}
+
+pub struct SponsorshipGiven {
+    pub id: String,
+    pub post: String,
+    pub author_identity: String,
+    pub author: String,
+    pub given_ms: i64,
+    pub state: SponsorshipState,
+}
+
+pub enum SponsorshipState {
+    Open,
+    Placed,
+    Withdrawn,
+    Over,
+    Unknown,
+}
+
+pub enum PostInState {
+    /// Nothing was asked for: `ask` or `sponsored_by` has what there is.
+    NotThere,
+    Waiting,
+    Unconfirmed,
+    Confirmed,
+    TooFew,
+    TakenOut,
+    Unknown,
+}
+
+pub enum PostWaitsFor {
+    /// Another node of the community.
+    AnotherNode,
+    /// The node's next round.
+    NextRound,
+    Paused,
+    Settling,
+    Sponsor,
+    /// Room on the node for the owner's own post there.
+    Room,
+    Unknown,
+}
+
+impl From<rpc::PlacedIn> for PostInCommunity {
+    fn from(p: rpc::PlacedIn) -> Self {
+        use rpc::{NotPlacedYet as Why, PlacedState as State};
+        Self {
+            id: p.community.to_string(),
+            name: community_name(p.name, &p.community),
+            state: match p.state {
+                State::NotThere => PostInState::NotThere,
+                State::Waiting => PostInState::Waiting,
+                State::Unconfirmed => PostInState::Unconfirmed,
+                State::Confirmed => PostInState::Confirmed,
+                State::TooFew => PostInState::TooFew,
+                State::TakenOut => PostInState::TakenOut,
+                State::Unknown => PostInState::Unknown,
+            },
+            why: p.why.map(|why| match why {
+                Why::NobodyRead => PostWaitsFor::AnotherNode,
+                Why::NextRound => PostWaitsFor::NextRound,
+                Why::Paused => PostWaitsFor::Paused,
+                Why::Settling => PostWaitsFor::Settling,
+                Why::NeedsSponsor => PostWaitsFor::Sponsor,
+                Why::NoRoom => PostWaitsFor::Room,
+                Why::TooSoon | Why::There | Why::Unknown => PostWaitsFor::Unknown,
+            }),
+            until_ms: p.until_ms,
+            paused: p.paused,
+            ask: p.ask.map(SponsorAsk::from),
+            sponsored_by: p.sponsored_by.as_ref().map(named),
+        }
+    }
+}
+
+/// What the owner may write in a thread now, as the node has it. The node
+/// checks again when they do.
+pub struct CommunityMayReply {
+    /// The subscription is active: a paused one sends nothing.
+    pub active: bool,
+    /// Text, or only emoji until a member's node has vouched for theirs.
+    pub text: bool,
+    /// Replies and reactions left today, and how many a day has.
+    pub left: u32,
+    pub a_day: u32,
+    pub day_ends_ms: i64,
+    /// They may close and reopen the thread.
+    pub close: bool,
+    pub profile: CommunityShowsProfile,
+}
+
+impl From<rpc::MayReply> for CommunityMayReply {
+    fn from(m: rpc::MayReply) -> Self {
+        Self {
+            active: m.active,
+            text: m.text,
+            left: m.left,
+            a_day: m.a_day,
+            day_ends_ms: m.day_ends_ms,
+            close: m.close,
+            profile: m.profile.into(),
+        }
+    }
+}
+
+/// Whether the owner's profile goes with what they write in a community.
+pub enum CommunityShowsProfile {
+    /// They weren't asked yet: it doesn't.
+    NotAsked,
+    Yes,
+    No,
+    /// They have a post there, which takes it along.
+    Posted,
+}
+
+impl From<rpc::ShowsProfile> for CommunityShowsProfile {
+    fn from(shows: rpc::ShowsProfile) -> Self {
+        match shows {
+            // What a newer node says isn't a yes: she's asked.
+            rpc::ShowsProfile::NotAsked | rpc::ShowsProfile::Unknown => Self::NotAsked,
+            rpc::ShowsProfile::Yes => Self::Yes,
+            rpc::ShowsProfile::No => Self::No,
+            rpc::ShowsProfile::Posted => Self::Posted,
+        }
+    }
+}
+
+/// What became of a reply.
+pub struct CommunityReplySent {
+    /// The reply, signed and on the node.
+    pub id: Option<String>,
+    /// Or why it wasn't.
+    pub why_not: Option<CommunityNoReply>,
+    /// For a day that's used up, when the next begins.
+    pub again_ms: Option<i64>,
+}
+
+pub enum CommunityNoReply {
+    NotActive,
+    NoPost,
+    NoParent,
+    Closed,
+    DayFull,
+    EmojiOnly,
+    Length,
+    NoRoom,
+    /// Something a newer node tells of.
+    Unknown,
+}
+
+impl From<rpc::NoReply> for CommunityNoReply {
+    fn from(why: rpc::NoReply) -> Self {
+        match why {
+            rpc::NoReply::NotActive => Self::NotActive,
+            rpc::NoReply::NoPost => Self::NoPost,
+            rpc::NoReply::NoParent => Self::NoParent,
+            rpc::NoReply::Closed => Self::Closed,
+            rpc::NoReply::DayFull => Self::DayFull,
+            rpc::NoReply::EmojiOnly => Self::EmojiOnly,
+            rpc::NoReply::Length => Self::Length,
+            rpc::NoReply::NoRoom => Self::NoRoom,
+            rpc::NoReply::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// What a look for more brought.
+pub struct CommunityLookedFor {
+    pub replies: u32,
+    /// Of those, the ones the node knew were missing.
+    pub recovered: u32,
+    pub not_kept: u32,
+    pub reading: CommunityThreadReading,
+}
+
+pub struct CommunityPersonView {
+    pub identity: String,
+    /// Their name, or the start of their ID.
+    pub name: String,
+}
+
+pub struct CommunityAboutView {
+    pub name: Option<String>,
+    pub founded_ms: Option<i64>,
+    pub founders: Vec<CommunityPersonView>,
+    pub rules: String,
+    /// The node keeps replies since then. None if it keeps them all, or
+    /// hasn't listed them yet.
+    pub replies_since_ms: Option<i64>,
+    /// A founder's node that keeps the whole discussion for others, and
+    /// can't any more.
+    pub no_longer_fits: bool,
+    pub profile: CommunityShowsProfile,
+}
+
+fn reactions(r: rpc::Reactions) -> (Vec<CommunityReaction>, u32) {
+    let kinds = r
+        .kinds
+        .into_iter()
+        .map(|k| CommunityReaction {
+            emoji: k.emoji,
+            count: k.count,
+            own: k.own.map(|id| id.to_string()),
+        })
+        .collect();
+    (kinds, r.others)
+}
+
+/// How somebody without a name here is shown.
+fn no_name(actor: &PublicKey) -> String {
+    format!("No name ({})", actor.fmt_short())
+}
+
+fn object_id(id: &str) -> Result<ObjectId> {
+    id.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("that isn't the ID of a post or a reply"))
+}
+
 fn community_id(id: &str) -> Result<CommunityId> {
     id.trim()
         .parse()
@@ -3084,6 +4637,7 @@ mod tests {
                         profile: String::new(),
                     },
                     local: false,
+                    still: false,
                 })
                 .collect(),
             reshared_by: None,
@@ -3097,6 +4651,7 @@ mod tests {
             opened: false,
             regions: vec![],
             actor_picture: None,
+            places: Vec::new(),
         }
     }
 

@@ -563,8 +563,8 @@ pub(super) fn stored(
     tx.prepare_cached(
         "INSERT INTO community_replies
          (id, community, thread, parent, author, day, published_ms, standing, salt, text,
-          part, bytes, text_bytes, opened, own)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+          part, bytes, text_bytes, opened, own, profile)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )?
     .execute(params![
         r.id.to_string(),
@@ -582,6 +582,7 @@ pub(super) fn stored(
         text.map_or(0, ReplyText::bytes) as i64,
         opened,
         own,
+        r.profile,
     ])?;
     if let Some(parent) = &r.parent
         && part == Part::Members
@@ -835,6 +836,17 @@ impl Db {
         Ok(held_that_day(&self.conn(), community, author, day)?.has_place(standing))
     }
 
+    /// What this node holds of `author`'s replies of the day of `at_ms`.
+    pub(crate) fn replies_that_day(
+        &self,
+        community: &CommunityId,
+        author: &iroh::PublicKey,
+        at_ms: i64,
+    ) -> Result<reply::DayHeld> {
+        let day = at_ms.div_euclid(osp_proto::standing::DAY_MS);
+        held_that_day(&self.conn(), community, author, day)
+    }
+
     /// Whether this node holds `id` as a reply.
     pub(crate) fn community_is_reply(&self, id: &ObjectId) -> Result<bool> {
         Ok(self
@@ -956,6 +968,7 @@ pub(in crate::db) mod tests {
             declaration: declaration.id(),
             basis,
             text: text.hash().unwrap(),
+            profile: false,
         });
         (sign_at(by, Some(t.w.c), body, at), text)
     }

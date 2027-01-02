@@ -94,6 +94,9 @@ pub enum Payload {
     Vouch(Vouch),
     Like(Like),
     Undo(Undo),
+    /// Whose endpoint one is (ADR 0048, 5.1, amended 2027-01-01): only in
+    /// the answer to `worker`.
+    Serves(Serves),
     /// A record in a community (ADR 0045): read only by community code.
     Community(CommunityRecord),
 }
@@ -111,6 +114,7 @@ impl Payload {
             Payload::Vouch(v) => v.actor,
             Payload::Like(l) => l.actor,
             Payload::Undo(u) => u.actor,
+            Payload::Serves(s) => s.actor,
             Payload::Community(c) => c.actor,
         }
     }
@@ -127,6 +131,7 @@ impl Payload {
             Payload::Vouch(_) => "Vouch",
             Payload::Like(_) => "Like",
             Payload::Undo(_) => "Undo",
+            Payload::Serves(_) => "Serves",
             Payload::Community(_) => "Community",
         }
     }
@@ -142,6 +147,7 @@ impl Payload {
             Payload::Vouch(v) => &v.published,
             Payload::Like(l) => &l.published,
             Payload::Undo(u) => &u.published,
+            Payload::Serves(s) => &s.published,
             Payload::Community(c) => &c.published,
         }
     }
@@ -218,7 +224,8 @@ impl Payload {
             | Payload::ForwardDelete(_)
             | Payload::Vouch(_)
             | Payload::Like(_)
-            | Payload::Undo(_) => {}
+            | Payload::Undo(_)
+            | Payload::Serves(_) => {}
         }
         Ok(())
     }
@@ -567,6 +574,18 @@ pub struct Undo {
     pub actor: PublicKey,
     /// The `Like`, by its ID.
     pub object: ObjectId,
+    pub published: String,
+}
+
+/// "This endpoint is my node's." Its signer says it to a node that's about
+/// to count a day's work of that endpoint for them (ADR 0048, 5.1, amended
+/// 2027-01-01). Their profile says the same, with their name, picture, text,
+/// links and home nodes, and those go to a community's nodes only if they
+/// agreed (ADR 0047, amended the same day). Not AS2, and kept by nobody.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Serves {
+    pub actor: PublicKey,
+    pub endpoint: EndpointId,
     pub published: String,
 }
 

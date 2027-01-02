@@ -13,8 +13,8 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
-    Announce, Attachment, BlobRef, Delete, FollowTicket, Note, ObjectId, Payload, Person,
-    SignedObject,
+    Announce, Attachment, BlobRef, CommunityId, Delete, FollowTicket, Note, ObjectId, Payload,
+    Person, SignedObject,
     framing::{UPDATE_YOUR_NODE, is_unknown_message, read_frame, write_frame},
     rpc::{
         AttachmentInfo, BlockTarget, ClientRequest, ClientResponse, DirectoryStatus,
@@ -33,11 +33,14 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    community_asking::Given,
+    community_replies::Unsigned,
     config::RelayChoice,
     db::{BlobClass, BlobHold, Choice, day_of, now_ms},
     directory, health, machine, media, network,
     node::{Core, check_addr, remember},
     social::FOLLOWER_SILENCE,
+    uploads::UploadKey,
 };
 
 /// Followers notified at once after a post.
@@ -205,6 +208,45 @@ impl Core {
             } => ClientResponse::Sponsored {
                 sponsorship: self.sponsor(&community, post, author)?,
             },
+            ClientRequest::CommunitySponsors { community } => ClientResponse::SponsorsToAsk {
+                people: self.sponsors_to_ask(&community).await?,
+            },
+            ClientRequest::CommunityAskSponsor {
+                community,
+                post,
+                sponsor,
+                note,
+            } => ClientResponse::SponsorAsk {
+                ask: self
+                    .ask_sponsor(
+                        &community,
+                        &post,
+                        sponsor,
+                        &note,
+                        crate::replying::reply_wait(local),
+                    )
+                    .await?,
+            },
+            ClientRequest::CommunityAskSponsorBack { community, post } => {
+                self.ask_sponsor_back(&community, &post)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::SponsorRequests => ClientResponse::SponsorRequests {
+                requests: self.sponsor_requests()?,
+            },
+            ClientRequest::SponsorAnswer {
+                community,
+                post,
+                yes,
+            } => match self.answer_sponsor_request(&community, &post, yes)? {
+                None => ClientResponse::Ok,
+                Some(Given::Sponsorship(sponsorship)) => ClientResponse::Sponsored { sponsorship },
+                Some(Given::Not(why, again_ms)) => ClientResponse::NotGiven { why, again_ms },
+            },
+            ClientRequest::CommunitySponsorships { community } => {
+                let (given, again_ms) = self.sponsorships_given(&community)?;
+                ClientResponse::SponsorshipsGiven { given, again_ms }
+            }
             ClientRequest::CommunityPlace { community, post } => {
                 match self.place(&community, post)? {
                     Some(placement) => ClientResponse::Placed { placement },
@@ -224,9 +266,22 @@ impl Core {
                 post,
                 parent,
                 text,
-            } => ClientResponse::Replied {
-                reply: self.community_reply(&community, post, parent, text)?,
+                named,
+                salt,
+            } => match self.community_reply(&community, post, parent, text, salt.as_deref()) {
+                Ok(reply) => ClientResponse::Replied { reply },
+                Err(e) => match e.downcast_ref::<Unsigned>() {
+                    Some(no) if named => ClientResponse::NotReplied {
+                        why: no.why,
+                        again_ms: no.again_ms,
+                    },
+                    _ => return Err(e),
+                },
             },
+            ClientRequest::CommunityShowProfile { community, show } => {
+                self.db.set_shows_profile(&community, show)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityReplyDelete { community, reply } => {
                 self.community_reply_delete(&community, reply)?;
                 ClientResponse::Ok
@@ -234,6 +289,38 @@ impl Core {
             ClientRequest::CommunityThread { community, post } => {
                 let (replies, reading) = self.community_thread(&community, &post)?;
                 ClientResponse::CommunityThread { replies, reading }
+            }
+            ClientRequest::CommunityPosts {
+                community,
+                order,
+                after,
+                limit,
+            } => {
+                let (posts, next) = self
+                    .community_posts(community.as_ref(), order, after, limit)
+                    .await?;
+                ClientResponse::CommunityPosts { posts, next }
+            }
+            ClientRequest::CommunityThreadPage {
+                community,
+                post,
+                under,
+                order,
+                after,
+            } => ClientResponse::CommunityThreadPage(Box::new(
+                self.community_thread_page(&community, &post, under, order, after)
+                    .await?,
+            )),
+            ClientRequest::CommunityThreadLooked {
+                community,
+                post,
+                upto,
+            } => {
+                self.community_thread_looked(&community, &post, upto)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityAbout { community } => {
+                ClientResponse::CommunityAbout(Box::new(self.community_about(&community)?))
             }
             ClientRequest::CommunityVisit { community, from } => {
                 let visited = self.visit_community(&community, from).await?;
@@ -259,6 +346,20 @@ impl Core {
             ClientRequest::CommunityVisitForget { community } => {
                 self.forget_visit(&community)?;
                 ClientResponse::Ok
+            }
+            ClientRequest::CommunityVisits => ClientResponse::CommunityVisits {
+                visits: self.visits()?,
+            },
+            ClientRequest::CommunityLinked {
+                community,
+                post,
+                reply,
+                from,
+            } => {
+                let (post, reply) = self
+                    .open_linked(&community, &post, reply.as_ref(), &from)
+                    .await?;
+                ClientResponse::CommunityLinked { post, reply }
             }
             ClientRequest::CommunityThreadOpen { community, post } => {
                 let page = self.open_thread(&community, &post).await?;
@@ -351,7 +452,31 @@ impl Core {
                     "uploads are only accepted over osp/client/0, without file paths"
                 );
                 ClientResponse::Posted {
-                    id: self.post(content, &attachments).await?,
+                    id: self.post(content, &attachments, &[]).await?,
+                }
+            }
+            ClientRequest::PostIn {
+                communities,
+                content,
+                attachments,
+                uploads,
+                upload: _,
+            } => {
+                ensure!(
+                    local || attachments.is_empty(),
+                    "file paths are only accepted from the local socket"
+                );
+                ensure!(
+                    uploads.is_empty(),
+                    "uploads are only accepted over osp/client/0, without file paths"
+                );
+                ClientResponse::Posted {
+                    id: self.post(content, &attachments, &communities).await?,
+                }
+            }
+            ClientRequest::CommunityDestinations { post } => {
+                ClientResponse::CommunityDestinations {
+                    communities: self.destinations(post.as_ref())?,
                 }
             }
             ClientRequest::Feed { limit } => {
@@ -434,6 +559,7 @@ impl Core {
                     let _ = core.send_waiting_replies(true).await;
                     let _ = core.send_waiting_likes(true).await;
                 });
+                self.tell_asks_soon(true);
                 ClientResponse::Synced { new_objects: 0 }
             }
             // A phone doesn't wait for prefetching: it can read media as soon as it's needed.
@@ -446,6 +572,9 @@ impl Core {
                 if let Err(e) = self.send_waiting_likes(true).await {
                     warn!("sending waiting likes failed: {e:#}");
                 }
+                // And what's asked of people who can sponsor a post (ADR
+                // 0048). Nobody waits for it: a stranger's node may be slow.
+                self.tell_asks_soon(true);
                 ClientResponse::Synced {
                     new_objects: self.sync_all(local).await?,
                 }
@@ -741,6 +870,7 @@ impl Core {
             ClientRequest::Pair { .. }
             | ClientRequest::ReadBlob { .. }
             | ClientRequest::ResumeUpload { .. }
+            | ClientRequest::ResumePostIn { .. }
             | ClientRequest::CancelUpload { .. }
             | ClientRequest::UploadStatus { .. } => {
                 bail!("this request is only accepted over osp/client/0")
@@ -905,6 +1035,9 @@ impl Core {
             ensure!(*actor != me, "you can't block yourself");
         }
         let dropped = self.db.block(target, &me)?;
+        if let BlockTarget::Account { actor } = target {
+            self.ask_back_from(actor)?;
+        }
         self.store.let_go(&dropped.files).await;
         info!(
             ?target,
@@ -969,14 +1102,16 @@ impl Core {
         self: &Arc<Self>,
         content: String,
         paths: &[PathBuf],
+        communities: &[CommunityId],
     ) -> Result<ObjectId> {
         check_post(&content, paths.len())?;
+        self.check_communities(communities)?;
         let _slot = if paths.is_empty() {
             None
         } else {
             Some(self.media_post_slot()?)
         };
-        self.publish_post(content, paths).await
+        self.publish_post(content, paths, communities, None).await
     }
 
     /// One of the `MAX_MEDIA_POSTS` places for posts with media, kept until
@@ -991,23 +1126,29 @@ impl Core {
 
     /// Transcodes the files and publishes the post. The caller has checked
     /// the post with `check_post` and, if it has files, holds a media slot.
+    /// It's to be placed in `communities` as well. The `upload` it came as,
+    /// if it did, is finished with it.
     pub(crate) async fn publish_post(
         self: &Arc<Self>,
         content: String,
         paths: &[PathBuf],
+        communities: &[CommunityId],
+        upload: Option<&UploadKey>,
     ) -> Result<ObjectId> {
         let mut attachment = Vec::new();
         for path in paths {
             attachment.push(self.prepare_media(path).await?);
         }
-        self.publish(Payload::Note(Note {
+        let note = Payload::Note(Note {
             actor: self.signer.identity(),
             content,
             published: osp_proto::now_rfc3339(),
             attachment,
             in_reply_to: None,
-        }))
-        .await
+        });
+        let (id, seq) = self.store_post(&note, communities, upload)?;
+        self.tell_followers(seq);
+        Ok(id)
     }
 
     /// Transcodes a file, once it's this post's turn, and stores the
@@ -1166,9 +1307,13 @@ impl Core {
         let obj = self.signer.sign(&payload)?;
         self.db.insert_object(&obj, &payload)?;
         let seq = self.db.append_outbox(&obj.id())?;
+        self.tell_followers(seq);
+        Ok(obj.id())
+    }
+
+    fn tell_followers(self: &Arc<Self>, seq: u64) {
         let core = self.clone();
         tokio::spawn(async move { core.notify_followers(seq).await });
-        Ok(obj.id())
     }
 
     fn forget_silent_followers(&self) {
@@ -1600,6 +1745,7 @@ impl Core {
             attachments.push(AttachmentInfo {
                 local: self.store.has(&a.blob).await?,
                 attachment: a,
+                still: false,
             });
         }
         let me = self.signer.identity();
@@ -1616,6 +1762,10 @@ impl Core {
             false => None,
         };
         let liked = self.db.sent_like(&id)?.is_some_and(|l| l.liked);
+        let places = match note.actor == me {
+            true => self.places_of(&id)?,
+            false => Vec::new(),
+        };
         let icon = self.db.icon_of(&note.actor)?.map(|(blob, _)| blob);
         let actor_picture = self.held_picture(icon).await?;
         Ok(Some(FeedItem {
@@ -1636,6 +1786,7 @@ impl Core {
             reshared: self.db.own_reshare_of(&me, &id)?,
             opened: self.db.opened_until(&id)?.is_some(),
             regions: Vec::new(),
+            places,
         }))
     }
 
@@ -1660,6 +1811,7 @@ impl Core {
             }
             Payload::Vouch(_) => bail!("{id} is a vouch, not a post"),
             Payload::Like(_) | Payload::Undo(_) => bail!("{id} is a like, not a post"),
+            Payload::Serves(_) => bail!("{id} says whose an endpoint is, and isn't a post"),
             Payload::Community(_) => bail!("{id} is a community record, not a post"),
         }
     }

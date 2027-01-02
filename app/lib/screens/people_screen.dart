@@ -193,11 +193,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
               margin: EdgeInsets.zero,
               child: ListTile(
                 leading: const Icon(Icons.content_paste),
-                title: Text(
-                  copied.post == null
-                      ? 'You copied an OSP code for someone.'
-                      : 'You copied an OSP code for a post.',
-                ),
+                title: Text(switch (copied) {
+                  SharedCode(community: _?) =>
+                    'You copied a link into a community.',
+                  SharedCode(post: null) =>
+                    'You copied an OSP code for someone.',
+                  _ => 'You copied an OSP code for a post.',
+                }),
                 subtitle: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [

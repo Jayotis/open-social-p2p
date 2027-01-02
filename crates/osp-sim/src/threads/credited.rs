@@ -984,8 +984,9 @@ mod tests {
     use iroh::{EndpointId, SecretKey};
     use osp_node::community::{CameAs, TakenAs};
     use osp_proto::{
-        Payload, Person, SignedObject,
+        Payload, SignedObject,
         standing::{DAY_MS, VOUCHER_VALID_MS},
+        types::Serves,
         work::DayAssignment,
     };
 
@@ -1498,26 +1499,19 @@ mod tests {
         ]
     }
 
-    /// Bob's endpoint named Bob for the day, with his profile, which
-    /// binds it.
+    /// Bob's endpoint named Bob for the day, with his word that it's his.
     fn named(at_ms: i64) -> Vec<StandingEvent> {
         let c: CommunityId = community().parse().unwrap();
-        let person = Person {
+        let theirs = Serves {
             actor: secret(2).public(),
-            name: "Bob".into(),
-            summary: None,
-            discoverable: false,
-            nodes: vec![bob_media()],
-            media_endpoints: vec![],
-            icon: None,
-            attachment: Vec::new(),
+            endpoint: bob_media(),
             published: "2026-12-01T12:00:00.000Z".into(),
         };
-        let profile = SignedObject::sign(&secret(2), &Payload::Person(person)).unwrap();
+        let word = SignedObject::sign(&secret(2), &Payload::Serves(theirs)).unwrap();
         vec![
             StandingEvent::Evidence {
-                id: profile.id(),
-                object: profile.clone(),
+                id: word.id(),
+                object: word.clone(),
             },
             StandingEvent::WorkerTaken {
                 community: c,
@@ -1527,7 +1521,7 @@ mod tests {
                 taken_as: TakenAs::Kept { credited: true },
                 limit: None,
                 assignment: DayAssignment::sign(&secret(12), c, DAY, secret(2).public()),
-                profile: profile.id(),
+                word: word.id(),
                 at_ms,
             },
         ]

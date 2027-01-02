@@ -1024,6 +1024,8 @@ impl World {
             post,
             parent,
             text,
+            named: false,
+            salt: None,
         };
         let what = if words.is_some() { "reply" } else { "react" };
         match call(&self.node(node), req).await {

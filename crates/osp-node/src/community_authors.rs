@@ -22,16 +22,35 @@
 //! endpoints after its peers (`SourceTier::Author`), under the same words
 //! against a source any peer is under. If an author's node can't be
 //! reached there, the peers are asked for a newer profile, once due.
+//!
+//! The peer it asks is the one that handed over what the first of those due
+//! wrote, if there's one (`ProfileLeads`): that one asked the node it had it
+//! from in its turn, back to the author's own, so as a rule it has the
+//! profile. One picked at random seldom does while a profile is new, and
+//! after an ask in vain the next is an hour away.
+//!
+//! **What Kim opened isn't told by it** (ADR 0049, 6.4). A look at an older
+//! thread, or for a reply a link names, goes from an endpoint that nobody
+//! can tie to her node, and this question comes from the one her public ID
+//! signed. Put to the node that just gave somebody unknown an old reply of
+//! Jimmy's, "who is Jimmy?" would tell it who that was. So a look leaves no
+//! lead, and for a day none of the peers it asked is asked about the authors
+//! of what it brought. And nobody is asked about somebody whose only words
+//! here are older than the node keeps by itself: it has them because she
+//! opened that thread, and any of its peers can tell so. They're shown by
+//! their ID, unless she knows them otherwise.
+
+use std::collections::HashMap;
 
 use anyhow::{Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use osp_proto::{
-    BlobHash, EndpointBinding, EndpointKind, Payload, SignedObject,
+    BlobHash, CommunityBody, CommunityRecord, EndpointBinding, EndpointKind, Payload, SignedObject,
     community::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, MAX_GET_PAGE_BYTES,
         MAX_PROFILES,
     },
-    rpc::BlockTarget,
+    rpc::{BlockTarget, ShowsProfile},
 };
 use tracing::debug;
 
@@ -42,7 +61,165 @@ use crate::{
     store::{Observed, Outcome},
 };
 
+/// Largest profile a node keeps for being passed on (provisional). One with
+/// all its links, nodes and endpoints takes a few thousand bytes. An object
+/// may be 128 KB, filled with what nobody reads, and identities are free.
+const MAX_PASSED_BYTES: usize = 16 * 1024;
+
+/// People whose hand-over is remembered at once, in all communities. Past
+/// it somebody is asked about at random, as without one.
+const MAX_LEADS: usize = 4_096;
+
+/// How long the peers that a look asked aren't asked about the authors of
+/// what it brought (the module's notes).
+const LOOKED_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whom to ask about somebody, and whom not. In memory: after a restart a
+/// peer is picked at random.
+#[derive(Default)]
+pub(crate) struct ProfileLeads(std::sync::Mutex<Leads>);
+
+#[derive(Default)]
+struct Leads {
+    /// Which peer handed over what somebody wrote that lets their profile
+    /// go, for those whose profile this node lacks. Kept until they're asked
+    /// about.
+    by: HashMap<(CommunityId, PublicKey), EndpointId>,
+    /// The peers a look asked that brought something of somebody's, and when
+    /// that was.
+    looked: HashMap<(CommunityId, PublicKey), (Vec<EndpointId>, i64)>,
+}
+
+/// What [`ProfileLeads`] has of a few people: whom to ask about each, and
+/// whom not.
+#[derive(Default)]
+struct WhoKnows {
+    leads: HashMap<PublicKey, EndpointId>,
+    not: HashMap<PublicKey, Vec<EndpointId>>,
+}
+
+impl WhoKnows {
+    fn may(&self, who: &PublicKey, peer: &EndpointId) -> bool {
+        self.not.get(who).is_none_or(|not| !not.contains(peer))
+    }
+}
+
+impl ProfileLeads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Leads> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn of(&self, community: &CommunityId, who: &[PublicKey], now: i64) -> WhoKnows {
+        let mut held = self.lock();
+        held.looked.retain(|_, (_, at)| *at + LOOKED_FOR_MS > now);
+        let mut found = WhoKnows::default();
+        for a in who {
+            let key = (*community, *a);
+            if let Some(lead) = held.by.get(&key) {
+                found.leads.insert(*a, *lead);
+            }
+            if let Some((not, _)) = held.looked.get(&key) {
+                found.not.insert(*a, not.clone());
+            }
+        }
+        found
+    }
+
+    fn forget(&self, community: &CommunityId, who: &[PublicKey]) {
+        let mut held = self.lock();
+        for a in who {
+            held.by.remove(&(*community, *a));
+        }
+    }
+
+    /// A look asked `peers` and brought something of `who`'s.
+    pub(crate) fn looked(
+        &self,
+        community: &CommunityId,
+        who: PublicKey,
+        peers: &[EndpointId],
+        now: i64,
+    ) {
+        let mut held = self.lock();
+        let key = (*community, who);
+        if held.looked.len() >= MAX_LEADS && !held.looked.contains_key(&key) {
+            // The one that has been longest ago makes way.
+            let oldest = held.looked.iter().min_by_key(|(_, (_, at))| *at);
+            if let Some(oldest) = oldest.map(|(key, _)| *key) {
+                held.looked.remove(&oldest);
+            }
+        }
+        let (not, at) = held.looked.entry(key).or_default();
+        *at = now;
+        not.extend(
+            peers
+                .iter()
+                .filter(|p| !not.contains(p))
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+/// Whether what `record` says lets its author's profile go: a post, or a
+/// reply that says yes.
+fn lets_a_profile_go(record: &CommunityRecord) -> bool {
+    match &record.body {
+        CommunityBody::Placement(_) => true,
+        CommunityBody::Reply(reply) => reply.profile,
+        #[cfg(feature = "community-fixtures")]
+        CommunityBody::FixtureNote(_) => true,
+        _ => false,
+    }
+}
+
+/// Which of `ready` to ask about `who`, who are in the order they matter:
+/// the one that handed over the first of them, or the first of `ready` if
+/// that isn't known or can't be reached. Not the one that handed over most:
+/// identities are free, and a node that brings new ones every round would
+/// be asked every time, and nobody ever about an author. Somebody that no
+/// peer there may be asked about is passed over.
+fn whom_to_ask(ready: &[EndpointId], who: &[PublicKey], known: &WhoKnows) -> Option<EndpointId> {
+    who.iter().find_map(|a| {
+        let lead = known.leads.get(a).filter(|lead| ready.contains(lead));
+        lead.into_iter()
+            .chain(ready)
+            .find(|p| known.may(a, p))
+            .copied()
+    })
+}
+
 impl Core {
+    /// `from` handed over `record`, which is stored: if it lets its
+    /// author's profile go and this node has none of them, `from` is whom
+    /// to ask about them.
+    pub(crate) fn note_profile_lead(
+        &self,
+        community: &CommunityId,
+        record: &CommunityRecord,
+        from: EndpointId,
+    ) -> Result<()> {
+        if !lets_a_profile_go(record)
+            || record.actor == self.signer.identity()
+            || self.db.newest_author_profile(&record.actor)?.is_some()
+        {
+            return Ok(());
+        }
+        let key = (*community, record.actor);
+        {
+            let mut held = self.profile_leads.lock();
+            // It came by itself now, as to everybody.
+            held.looked.remove(&key);
+            if held.by.len() >= MAX_LEADS && !held.by.contains_key(&key) {
+                return Ok(());
+            }
+            held.by.insert(key, from);
+        }
+        // An ask in vain was of somebody else, or before this came.
+        self.db.author_due_again(&record.actor)
+    }
+
     /// The answer to `profiles` from `asker`: the newest profile held of
     /// each of `authors` with a post in `community` here, this node's owner
     /// included, up to `MAX_GET_PAGE_BYTES`. None unless `from` binds
@@ -73,7 +250,18 @@ impl Core {
             let mut bytes = 0;
             let mut seen = Vec::new();
             for author in authors {
-                if seen.contains(author) || !self.db.is_community_author(community, author)? {
+                if seen.contains(author) || !self.db.profile_may_go(community, author)? {
+                    continue;
+                }
+                // The owner's own goes by what they say now, whatever a
+                // reply of theirs still says: after they turned it off, or
+                // left and came back and haven't been asked again.
+                if *author == own
+                    && !matches!(
+                        self.db.shows_profile(community, &own)?,
+                        ShowsProfile::Yes | ShowsProfile::Posted
+                    )
+                {
                     continue;
                 }
                 seen.push(*author);
@@ -98,9 +286,10 @@ impl Core {
     }
 
     /// After a round's pulls of `community`: asks one of its reachable
-    /// peers, at random among those not waited for as busy, about the
-    /// authors due, from this node's community media endpoint, and keeps
-    /// the profiles that check out. Nothing without a media endpoint.
+    /// peers not waited for as busy about the authors due, from this node's
+    /// community media endpoint, and keeps the profiles that check out. The
+    /// peer is the one that handed over what the first of them wrote, or one
+    /// at random. Nothing without a media endpoint.
     pub(crate) async fn ask_profiles(&self, community: &CommunityId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
@@ -111,18 +300,39 @@ impl Core {
             return Ok(());
         }
         let now = now_ms();
-        let authors =
-            self.db
-                .authors_to_ask(community, &self.signer.identity(), now, MAX_PROFILES)?;
+        let own = self.signer.identity();
+        let mut authors = self.db.authors_to_ask(community, &own, now, MAX_PROFILES)?;
+        // Authors first, whose nodes files are fetched from; then people who
+        // replied and said yes (ADR 0047, amended 2027-01-01).
+        for who in self
+            .db
+            .repliers_to_ask(community, &own, now, MAX_PROFILES - authors.len())?
+        {
+            if !authors.contains(&who) {
+                authors.push(who);
+            }
+        }
         if authors.is_empty() {
             return Ok(());
         }
         let mut ready = self.db.reachable_ready(community, now)?;
         ready.retain(|p| !self.busy.waiting(p, now));
-        let Some(peer) = crate::community::shuffled(ready).into_iter().next() else {
+        let ready = crate::community::shuffled(ready);
+        let known = self.profile_leads.of(community, &authors, now);
+        let Some(peer) = whom_to_ask(&ready, &authors, &known) else {
             return Ok(());
         };
+        // Those another ready peer handed over are asked about there, in a
+        // later round.
+        authors.retain(|a| {
+            known.may(a, &peer)
+                && known
+                    .leads
+                    .get(a)
+                    .is_none_or(|lead| *lead == peer || !ready.contains(lead))
+        });
         self.db.note_authors_asked(&authors, now)?;
+        self.profile_leads.forget(community, &authors);
         let diag = &self.community_diag;
         diag.profiles_asked(authors.len());
         let req = CommunityRequest::Profiles {
@@ -190,9 +400,14 @@ impl Core {
         // Who it claims to be, checked by `verify_received` below.
         let actor = obj.signer();
         ensure!(asked.contains(&actor), "not asked for");
+        let bytes = serde_json::to_vec(obj)?.len();
         ensure!(
-            self.db.is_community_author(community, &actor)?,
-            "not an author of a post here"
+            bytes <= MAX_PASSED_BYTES,
+            "it's {bytes} bytes, and {MAX_PASSED_BYTES} at most are kept"
+        );
+        ensure!(
+            self.db.profile_may_go(community, &actor)?,
+            "neither an author of a post here nor somebody who said yes in a reply"
         );
         let Payload::Person(person) = self.verify_received(obj)? else {
             bail!("not a profile");
@@ -355,5 +570,67 @@ impl Core {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::SecretKey;
+
+    use super::*;
+
+    /// The peer that handed over what the first of them wrote is asked, one
+    /// that isn't ready never, and without any the first of those picked at
+    /// random. One that brings a crowd every round isn't asked before.
+    #[test]
+    fn whoever_handed_over_what_the_first_wrote_is_asked() {
+        let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let [a, b, c, away] = [1, 2, 3, 4].map(key);
+        let gave = |of: &[(u8, PublicKey)]| WhoKnows {
+            leads: of.iter().map(|(n, p)| (key(*n), *p)).collect(),
+            not: HashMap::new(),
+        };
+        let who = [10, 11, 12].map(key);
+        let ready = [a, b, c];
+        let asked = |of: &[(u8, PublicKey)]| whom_to_ask(&ready, &who, &gave(of));
+        assert_eq!(asked(&[]), Some(a));
+        assert_eq!(asked(&[(10, b), (11, c), (12, c)]), Some(b));
+        assert_eq!(asked(&[(11, c), (12, c)]), Some(a));
+        assert_eq!(asked(&[(10, away), (11, c)]), Some(a));
+        assert_eq!(whom_to_ask(&ready, &[], &gave(&[(10, b)])), None);
+        assert_eq!(whom_to_ask(&[], &who, &gave(&[(10, a)])), None);
+    }
+
+    /// Peers that a look asked aren't asked about somebody it brought words
+    /// of, for a day, or until they come by themselves. Others may be, and
+    /// with none of those the next of the people is asked about.
+    #[test]
+    fn whoever_a_look_asked_is_not_asked_who_wrote_what_it_brought() {
+        let key = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let [a, b, c] = [1, 2, 3].map(key);
+        let (jimmy, kim) = (key(10), key(11));
+        let who = [jimmy, kim];
+        let gardeners = CommunityId::from_bytes([7; 32]);
+        let birds = CommunityId::from_bytes([8; 32]);
+        let leads = ProfileLeads::default();
+        let now = 1_000_000;
+        let asked = |ready: &[EndpointId], c: &CommunityId, at: i64| {
+            whom_to_ask(ready, &who, &leads.of(c, &who, at))
+        };
+        leads.looked(&gardeners, jimmy, &[a, b], now);
+        assert_eq!(asked(&[a, b, c], &gardeners, now), Some(c));
+        // With only those two there, it's about Kim that one is asked.
+        assert_eq!(asked(&[a, b], &gardeners, now), Some(a));
+        let known = leads.of(&gardeners, &who, now);
+        assert!(!known.may(&jimmy, &a) && known.may(&kim, &a));
+        assert_eq!(asked(&[a, b], &birds, now), Some(a));
+        assert!(leads.of(&birds, &who, now).may(&jimmy, &a));
+        // Another look asks another: all three are left out.
+        leads.looked(&gardeners, jimmy, &[c, a], now + 1);
+        assert_eq!(asked(&[a, b, c], &gardeners, now + 1), Some(a));
+        assert!(!leads.of(&gardeners, &who, now + 1).may(&jimmy, &b));
+        let over = now + 1 + LOOKED_FOR_MS;
+        assert!(!leads.of(&gardeners, &who, over - 1).may(&jimmy, &c));
+        assert!(leads.of(&gardeners, &who, over).may(&jimmy, &c));
     }
 }

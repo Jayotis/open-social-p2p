@@ -32,7 +32,7 @@ use osp_proto::{
 };
 
 use crate::{
-    activity::{Shown, name_in},
+    activity::Shown,
     db::{
         community_leads::TOLD_AFTER_MS, membership_outbox::Delivery, now_ms,
         subscriptions::Subscription,
@@ -185,7 +185,7 @@ impl Core {
                         community,
                         community_name,
                         recognition,
-                        moderator: self.community_person(offer.moderator)?,
+                        moderator: self.person_told(&community, offer.moderator)?,
                         open_until_ms: offer.open_until_ms,
                         accepted,
                     }),
@@ -204,7 +204,7 @@ impl Core {
                     Some(recognized) => Shown::Says(ActivityWhat::WriterSuggested {
                         community,
                         community_name,
-                        subject: self.community_person(subject)?,
+                        subject: self.person_told(&community, subject)?,
                         recognized,
                     }),
                     None => self.not_found(&community)?,
@@ -262,23 +262,13 @@ impl Core {
         Ok(leavings)
     }
 
-    /// The name `actor` gives themselves, from the newest profile this node
-    /// holds of them: one passed on in a community they posted in, or that
-    /// of someone the owner follows or found. None for anyone else: a
-    /// profile goes round a community only for those who post there (the
-    /// maintainer, 2026-12-10; ADR 0047 item 5). Not checked.
-    pub(crate) fn community_person_name(&self, actor: &PublicKey) -> Result<Option<String>> {
-        Ok(self
-            .db
-            .newest_author_profile(actor)?
-            .map(|(profile, _)| name_in(&profile))
-            .filter(|name| !name.is_empty()))
-    }
-
-    fn community_person(&self, actor: PublicKey) -> Result<ActivityPerson> {
+    /// `actor`, as they're named in `community`: without a name if nobody
+    /// passed theirs on there and the owner doesn't know them otherwise
+    /// (`Core::community_person`). Not checked.
+    fn person_told(&self, community: &CommunityId, actor: PublicKey) -> Result<ActivityPerson> {
         Ok(ActivityPerson {
             actor,
-            name: self.community_person_name(&actor)?.unwrap_or_default(),
+            name: (self.community_person_name(community, &actor)?).unwrap_or_default(),
         })
     }
 }

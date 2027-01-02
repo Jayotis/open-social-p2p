@@ -16,7 +16,10 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Db, drop_objects, forget_blob, now_ms, opened, remove_from_search, upsert_profile};
+use super::{
+    Db, community_authors, drop_objects, forget_blob, now_ms, opened, remove_from_search,
+    upsert_profile,
+};
 
 /// What a block dropped here.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -88,16 +91,22 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let (kind, hex) = key(target);
         // A person's profile is kept with the block, out of sight, for an
-        // unblock to put back.
+        // unblock to put back. Of somebody known only from a community the
+        // name alone is: what the owner blocked them by.
         let (name, profile): (Option<String>, Option<String>) = match target {
-            BlockTarget::Account { actor } => tx
-                .query_row(
-                    "SELECT name, signed FROM profiles WHERE actor = ?1",
-                    params![actor.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?
-                .unwrap_or_default(),
+            BlockTarget::Account { actor } => {
+                let known = tx
+                    .query_row(
+                        "SELECT name, signed FROM profiles WHERE actor = ?1",
+                        params![actor.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                match known {
+                    Some(known) => known,
+                    None => (community_authors::passed_on_name(&tx, actor)?, None),
+                }
+            }
             _ => (None, None),
         };
         tx.execute(

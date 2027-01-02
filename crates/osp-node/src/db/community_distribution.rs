@@ -485,9 +485,7 @@ impl Db {
     /// Notes that the owner opened `blob` of `community` at `now`: wanted
     /// until it's here, and used now if it is. Opened here, it counts as
     /// had now, so once it goes it's wanted again only if she opens it
-    /// again. Only tests and `osp-sim` open files until the app reads
-    /// communities (stage 6, 6.4 and 6.6).
-    #[cfg(any(test, feature = "community-fixtures"))]
+    /// again.
     pub(crate) fn note_community_opened(
         &self,
         community: &CommunityId,

@@ -85,6 +85,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCheckState dco_decode_box_autoadd_community_check_state(dynamic raw);
 
   @protected
+  CommunityNoReply dco_decode_box_autoadd_community_no_reply(dynamic raw);
+
+  @protected
+  CommunityNotShown dco_decode_box_autoadd_community_not_shown(dynamic raw);
+
+  @protected
+  CommunityPostPlace dco_decode_box_autoadd_community_post_place(dynamic raw);
+
+  @protected
+  CommunityReplyPlace dco_decode_box_autoadd_community_reply_place(dynamic raw);
+
+  @protected
   CommunityShortOfNodes dco_decode_box_autoadd_community_short_of_nodes(
     dynamic raw,
   );
@@ -102,10 +114,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NodeInfo dco_decode_box_autoadd_node_info(dynamic raw);
 
   @protected
+  Post dco_decode_box_autoadd_post(dynamic raw);
+
+  @protected
+  PostWaitsFor dco_decode_box_autoadd_post_waits_for(dynamic raw);
+
+  @protected
+  SavedCommunityPosts dco_decode_box_autoadd_saved_community_posts(dynamic raw);
+
+  @protected
+  SavedCommunityThread dco_decode_box_autoadd_saved_community_thread(
+    dynamic raw,
+  );
+
+  @protected
   SavedFeed dco_decode_box_autoadd_saved_feed(dynamic raw);
 
   @protected
   SharedCode dco_decode_box_autoadd_shared_code(dynamic raw);
+
+  @protected
+  SharedCommunity dco_decode_box_autoadd_shared_community(dynamic raw);
+
+  @protected
+  SponsorAsk dco_decode_box_autoadd_sponsor_ask(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -138,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CarrierState dco_decode_carrier_state(dynamic raw);
 
   @protected
+  CommunityAboutView dco_decode_community_about_view(dynamic raw);
+
+  @protected
   CommunityBudgetState dco_decode_community_budget_state(dynamic raw);
 
   @protected
@@ -162,13 +197,67 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityContactAnswer dco_decode_community_contact_answer(dynamic raw);
 
   @protected
+  CommunityDestination dco_decode_community_destination(dynamic raw);
+
+  @protected
+  CommunityLook dco_decode_community_look(dynamic raw);
+
+  @protected
+  CommunityLookedFor dco_decode_community_looked_for(dynamic raw);
+
+  @protected
+  CommunityMayPost dco_decode_community_may_post(dynamic raw);
+
+  @protected
+  CommunityMayReply dco_decode_community_may_reply(dynamic raw);
+
+  @protected
+  CommunityNoReply dco_decode_community_no_reply(dynamic raw);
+
+  @protected
+  CommunityNotShown dco_decode_community_not_shown(dynamic raw);
+
+  @protected
+  CommunityPersonView dco_decode_community_person_view(dynamic raw);
+
+  @protected
+  CommunityPostItem dco_decode_community_post_item(dynamic raw);
+
+  @protected
+  CommunityPostPlace dco_decode_community_post_place(dynamic raw);
+
+  @protected
+  CommunityPostsPage dco_decode_community_posts_page(dynamic raw);
+
+  @protected
+  CommunityReaction dco_decode_community_reaction(dynamic raw);
+
+  @protected
+  CommunityReplyItem dco_decode_community_reply_item(dynamic raw);
+
+  @protected
+  CommunityReplyPlace dco_decode_community_reply_place(dynamic raw);
+
+  @protected
+  CommunityReplySent dco_decode_community_reply_sent(dynamic raw);
+
+  @protected
   CommunityShortOfNodes dco_decode_community_short_of_nodes(dynamic raw);
+
+  @protected
+  CommunityShowsProfile dco_decode_community_shows_profile(dynamic raw);
 
   @protected
   CommunityState dco_decode_community_state(dynamic raw);
 
   @protected
   CommunitySub dco_decode_community_sub(dynamic raw);
+
+  @protected
+  CommunityThreadReading dco_decode_community_thread_reading(dynamic raw);
+
+  @protected
+  CommunityThreadView dco_decode_community_thread_view(dynamic raw);
 
   @protected
   ConnectedPerson dco_decode_connected_person(dynamic raw);
@@ -231,6 +320,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LineKind dco_decode_line_kind(dynamic raw);
 
   @protected
+  LinkedIn dco_decode_linked_in(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -255,6 +347,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CommunityContact> dco_decode_list_community_contact(dynamic raw);
+
+  @protected
+  List<CommunityDestination> dco_decode_list_community_destination(dynamic raw);
+
+  @protected
+  List<CommunityLook> dco_decode_list_community_look(dynamic raw);
+
+  @protected
+  List<CommunityPersonView> dco_decode_list_community_person_view(dynamic raw);
+
+  @protected
+  List<CommunityPostItem> dco_decode_list_community_post_item(dynamic raw);
+
+  @protected
+  List<CommunityReaction> dco_decode_list_community_reaction(dynamic raw);
+
+  @protected
+  List<CommunityReplyItem> dco_decode_list_community_reply_item(dynamic raw);
 
   @protected
   List<CommunitySub> dco_decode_list_community_sub(dynamic raw);
@@ -284,13 +394,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Liker> dco_decode_list_liker(dynamic raw);
 
   @protected
+  List<LookedAtPost> dco_decode_list_looked_at_post(dynamic raw);
+
+  @protected
+  List<LookedAtReply> dco_decode_list_looked_at_reply(dynamic raw);
+
+  @protected
   List<Media> dco_decode_list_media(dynamic raw);
 
   @protected
   List<PathHop> dco_decode_list_path_hop(dynamic raw);
 
   @protected
+  List<PossibleSponsor> dco_decode_list_possible_sponsor(dynamic raw);
+
+  @protected
   List<Post> dco_decode_list_post(dynamic raw);
+
+  @protected
+  List<PostInCommunity> dco_decode_list_post_in_community(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -306,6 +428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SkyCell> dco_decode_list_sky_cell(dynamic raw);
+
+  @protected
+  List<SponsorRequest> dco_decode_list_sponsor_request(dynamic raw);
+
+  @protected
+  List<SponsorshipGiven> dco_decode_list_sponsorship_given(dynamic raw);
 
   @protected
   List<TrustEntry> dco_decode_list_trust_entry(dynamic raw);
@@ -327,6 +455,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UnsentFile> dco_decode_list_unsent_file(dynamic raw);
+
+  @protected
+  LookedAt dco_decode_looked_at(dynamic raw);
+
+  @protected
+  LookedAtPost dco_decode_looked_at_post(dynamic raw);
+
+  @protected
+  LookedAtReply dco_decode_looked_at_reply(dynamic raw);
+
+  @protected
+  LookedAtStanding dco_decode_looked_at_standing(dynamic raw);
+
+  @protected
+  LookedInThread dco_decode_looked_in_thread(dynamic raw);
 
   @protected
   MachineState dco_decode_machine_state(dynamic raw);
@@ -369,6 +512,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityNoReply? dco_decode_opt_box_autoadd_community_no_reply(dynamic raw);
+
+  @protected
+  CommunityNotShown? dco_decode_opt_box_autoadd_community_not_shown(
+    dynamic raw,
+  );
+
+  @protected
+  CommunityPostPlace? dco_decode_opt_box_autoadd_community_post_place(
+    dynamic raw,
+  );
+
+  @protected
+  CommunityReplyPlace? dco_decode_opt_box_autoadd_community_reply_place(
+    dynamic raw,
+  );
+
+  @protected
   CommunityShortOfNodes? dco_decode_opt_box_autoadd_community_short_of_nodes(
     dynamic raw,
   );
@@ -386,10 +547,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NodeInfo? dco_decode_opt_box_autoadd_node_info(dynamic raw);
 
   @protected
+  Post? dco_decode_opt_box_autoadd_post(dynamic raw);
+
+  @protected
+  PostWaitsFor? dco_decode_opt_box_autoadd_post_waits_for(dynamic raw);
+
+  @protected
+  SavedCommunityPosts? dco_decode_opt_box_autoadd_saved_community_posts(
+    dynamic raw,
+  );
+
+  @protected
+  SavedCommunityThread? dco_decode_opt_box_autoadd_saved_community_thread(
+    dynamic raw,
+  );
+
+  @protected
   SavedFeed? dco_decode_opt_box_autoadd_saved_feed(dynamic raw);
 
   @protected
   SharedCode? dco_decode_opt_box_autoadd_shared_code(dynamic raw);
+
+  @protected
+  SharedCommunity? dco_decode_opt_box_autoadd_shared_community(dynamic raw);
+
+  @protected
+  SponsorAsk? dco_decode_opt_box_autoadd_sponsor_ask(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -413,16 +596,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UnsentStatus? dco_decode_opt_box_autoadd_unsent_status(dynamic raw);
 
   @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<PostInCommunity>? dco_decode_opt_list_post_in_community(dynamic raw);
+
+  @protected
   PathHop dco_decode_path_hop(dynamic raw);
 
   @protected
+  PossibleSponsor dco_decode_possible_sponsor(dynamic raw);
+
+  @protected
   Post dco_decode_post(dynamic raw);
+
+  @protected
+  PostInCommunity dco_decode_post_in_community(dynamic raw);
+
+  @protected
+  PostInState dco_decode_post_in_state(dynamic raw);
 
   @protected
   PostProgress dco_decode_post_progress(dynamic raw);
 
   @protected
   PostStage dco_decode_post_stage(dynamic raw);
+
+  @protected
+  PostWaitsFor dco_decode_post_waits_for(dynamic raw);
 
   @protected
   Profile dco_decode_profile(dynamic raw);
@@ -437,6 +638,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Reply dco_decode_reply(dynamic raw);
 
   @protected
+  SavedCommunityPosts dco_decode_saved_community_posts(dynamic raw);
+
+  @protected
+  SavedCommunityThread dco_decode_saved_community_thread(dynamic raw);
+
+  @protected
   SavedFeed dco_decode_saved_feed(dynamic raw);
 
   @protected
@@ -449,10 +656,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedCode dco_decode_shared_code(dynamic raw);
 
   @protected
+  SharedCommunity dco_decode_shared_community(dynamic raw);
+
+  @protected
   SideFrom dco_decode_side_from(dynamic raw);
 
   @protected
   SkyCell dco_decode_sky_cell(dynamic raw);
+
+  @protected
+  SponsorAsk dco_decode_sponsor_ask(dynamic raw);
+
+  @protected
+  SponsorAskState dco_decode_sponsor_ask_state(dynamic raw);
+
+  @protected
+  SponsorCame dco_decode_sponsor_came(dynamic raw);
+
+  @protected
+  SponsorOutcome dco_decode_sponsor_outcome(dynamic raw);
+
+  @protected
+  SponsorRequest dco_decode_sponsor_request(dynamic raw);
+
+  @protected
+  SponsorshipGiven dco_decode_sponsorship_given(dynamic raw);
+
+  @protected
+  SponsorshipState dco_decode_sponsorship_state(dynamic raw);
+
+  @protected
+  SponsorshipsGiven dco_decode_sponsorships_given(dynamic raw);
 
   @protected
   Thread dco_decode_thread(dynamic raw);
@@ -585,6 +819,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityNoReply sse_decode_box_autoadd_community_no_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityNotShown sse_decode_box_autoadd_community_not_shown(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPostPlace sse_decode_box_autoadd_community_post_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityReplyPlace sse_decode_box_autoadd_community_reply_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityShortOfNodes sse_decode_box_autoadd_community_short_of_nodes(
     SseDeserializer deserializer,
   );
@@ -604,10 +858,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NodeInfo sse_decode_box_autoadd_node_info(SseDeserializer deserializer);
 
   @protected
+  Post sse_decode_box_autoadd_post(SseDeserializer deserializer);
+
+  @protected
+  PostWaitsFor sse_decode_box_autoadd_post_waits_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityPosts sse_decode_box_autoadd_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread sse_decode_box_autoadd_saved_community_thread(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed sse_decode_box_autoadd_saved_feed(SseDeserializer deserializer);
 
   @protected
   SharedCode sse_decode_box_autoadd_shared_code(SseDeserializer deserializer);
+
+  @protected
+  SharedCommunity sse_decode_box_autoadd_shared_community(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SponsorAsk sse_decode_box_autoadd_sponsor_ask(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -646,6 +926,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CarrierState sse_decode_carrier_state(SseDeserializer deserializer);
 
   @protected
+  CommunityAboutView sse_decode_community_about_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityBudgetState sse_decode_community_budget_state(
     SseDeserializer deserializer,
   );
@@ -680,7 +965,79 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityDestination sse_decode_community_destination(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityLook sse_decode_community_look(SseDeserializer deserializer);
+
+  @protected
+  CommunityLookedFor sse_decode_community_looked_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityMayPost sse_decode_community_may_post(SseDeserializer deserializer);
+
+  @protected
+  CommunityMayReply sse_decode_community_may_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityNoReply sse_decode_community_no_reply(SseDeserializer deserializer);
+
+  @protected
+  CommunityNotShown sse_decode_community_not_shown(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPersonView sse_decode_community_person_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPostItem sse_decode_community_post_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPostPlace sse_decode_community_post_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPostsPage sse_decode_community_posts_page(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityReaction sse_decode_community_reaction(SseDeserializer deserializer);
+
+  @protected
+  CommunityReplyItem sse_decode_community_reply_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityReplyPlace sse_decode_community_reply_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityReplySent sse_decode_community_reply_sent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityShortOfNodes sse_decode_community_short_of_nodes(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityShowsProfile sse_decode_community_shows_profile(
     SseDeserializer deserializer,
   );
 
@@ -689,6 +1046,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunitySub sse_decode_community_sub(SseDeserializer deserializer);
+
+  @protected
+  CommunityThreadReading sse_decode_community_thread_reading(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityThreadView sse_decode_community_thread_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ConnectedPerson sse_decode_connected_person(SseDeserializer deserializer);
@@ -753,6 +1120,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LineKind sse_decode_line_kind(SseDeserializer deserializer);
 
   @protected
+  LinkedIn sse_decode_linked_in(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -783,6 +1153,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CommunityContact> sse_decode_list_community_contact(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityDestination> sse_decode_list_community_destination(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityLook> sse_decode_list_community_look(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityPersonView> sse_decode_list_community_person_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityPostItem> sse_decode_list_community_post_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityReaction> sse_decode_list_community_reaction(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityReplyItem> sse_decode_list_community_reply_item(
     SseDeserializer deserializer,
   );
 
@@ -826,13 +1226,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Liker> sse_decode_list_liker(SseDeserializer deserializer);
 
   @protected
+  List<LookedAtPost> sse_decode_list_looked_at_post(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<LookedAtReply> sse_decode_list_looked_at_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<Media> sse_decode_list_media(SseDeserializer deserializer);
 
   @protected
   List<PathHop> sse_decode_list_path_hop(SseDeserializer deserializer);
 
   @protected
+  List<PossibleSponsor> sse_decode_list_possible_sponsor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<Post> sse_decode_list_post(SseDeserializer deserializer);
+
+  @protected
+  List<PostInCommunity> sse_decode_list_post_in_community(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -850,6 +1270,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SkyCell> sse_decode_list_sky_cell(SseDeserializer deserializer);
+
+  @protected
+  List<SponsorRequest> sse_decode_list_sponsor_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SponsorshipGiven> sse_decode_list_sponsorship_given(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<TrustEntry> sse_decode_list_trust_entry(SseDeserializer deserializer);
@@ -881,6 +1311,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UnsentFile> sse_decode_list_unsent_file(SseDeserializer deserializer);
+
+  @protected
+  LookedAt sse_decode_looked_at(SseDeserializer deserializer);
+
+  @protected
+  LookedAtPost sse_decode_looked_at_post(SseDeserializer deserializer);
+
+  @protected
+  LookedAtReply sse_decode_looked_at_reply(SseDeserializer deserializer);
+
+  @protected
+  LookedAtStanding sse_decode_looked_at_standing(SseDeserializer deserializer);
+
+  @protected
+  LookedInThread sse_decode_looked_in_thread(SseDeserializer deserializer);
 
   @protected
   MachineState sse_decode_machine_state(SseDeserializer deserializer);
@@ -927,6 +1372,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityNoReply? sse_decode_opt_box_autoadd_community_no_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityNotShown? sse_decode_opt_box_autoadd_community_not_shown(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityPostPlace? sse_decode_opt_box_autoadd_community_post_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityReplyPlace? sse_decode_opt_box_autoadd_community_reply_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityShortOfNodes? sse_decode_opt_box_autoadd_community_short_of_nodes(
     SseDeserializer deserializer,
   );
@@ -948,12 +1413,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NodeInfo? sse_decode_opt_box_autoadd_node_info(SseDeserializer deserializer);
 
   @protected
+  Post? sse_decode_opt_box_autoadd_post(SseDeserializer deserializer);
+
+  @protected
+  PostWaitsFor? sse_decode_opt_box_autoadd_post_waits_for(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityPosts? sse_decode_opt_box_autoadd_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread? sse_decode_opt_box_autoadd_saved_community_thread(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed? sse_decode_opt_box_autoadd_saved_feed(
     SseDeserializer deserializer,
   );
 
   @protected
   SharedCode? sse_decode_opt_box_autoadd_shared_code(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SharedCommunity? sse_decode_opt_box_autoadd_shared_community(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SponsorAsk? sse_decode_opt_box_autoadd_sponsor_ask(
     SseDeserializer deserializer,
   );
 
@@ -987,16 +1480,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<PostInCommunity>? sse_decode_opt_list_post_in_community(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PathHop sse_decode_path_hop(SseDeserializer deserializer);
 
   @protected
+  PossibleSponsor sse_decode_possible_sponsor(SseDeserializer deserializer);
+
+  @protected
   Post sse_decode_post(SseDeserializer deserializer);
+
+  @protected
+  PostInCommunity sse_decode_post_in_community(SseDeserializer deserializer);
+
+  @protected
+  PostInState sse_decode_post_in_state(SseDeserializer deserializer);
 
   @protected
   PostProgress sse_decode_post_progress(SseDeserializer deserializer);
 
   @protected
   PostStage sse_decode_post_stage(SseDeserializer deserializer);
+
+  @protected
+  PostWaitsFor sse_decode_post_waits_for(SseDeserializer deserializer);
 
   @protected
   Profile sse_decode_profile(SseDeserializer deserializer);
@@ -1011,6 +1524,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Reply sse_decode_reply(SseDeserializer deserializer);
 
   @protected
+  SavedCommunityPosts sse_decode_saved_community_posts(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SavedCommunityThread sse_decode_saved_community_thread(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedFeed sse_decode_saved_feed(SseDeserializer deserializer);
 
   @protected
@@ -1023,10 +1546,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedCode sse_decode_shared_code(SseDeserializer deserializer);
 
   @protected
+  SharedCommunity sse_decode_shared_community(SseDeserializer deserializer);
+
+  @protected
   SideFrom sse_decode_side_from(SseDeserializer deserializer);
 
   @protected
   SkyCell sse_decode_sky_cell(SseDeserializer deserializer);
+
+  @protected
+  SponsorAsk sse_decode_sponsor_ask(SseDeserializer deserializer);
+
+  @protected
+  SponsorAskState sse_decode_sponsor_ask_state(SseDeserializer deserializer);
+
+  @protected
+  SponsorCame sse_decode_sponsor_came(SseDeserializer deserializer);
+
+  @protected
+  SponsorOutcome sse_decode_sponsor_outcome(SseDeserializer deserializer);
+
+  @protected
+  SponsorRequest sse_decode_sponsor_request(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipGiven sse_decode_sponsorship_given(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipState sse_decode_sponsorship_state(SseDeserializer deserializer);
+
+  @protected
+  SponsorshipsGiven sse_decode_sponsorships_given(SseDeserializer deserializer);
 
   @protected
   Thread sse_decode_thread(SseDeserializer deserializer);
@@ -1170,6 +1720,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_community_no_reply(
+    CommunityNoReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_community_not_shown(
+    CommunityNotShown self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_community_post_place(
+    CommunityPostPlace self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_community_reply_place(
+    CommunityReplyPlace self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_community_short_of_nodes(
     CommunityShortOfNodes self,
     SseSerializer serializer,
@@ -1200,6 +1774,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_post(Post self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_post_waits_for(
+    PostWaitsFor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_saved_community_posts(
+    SavedCommunityPosts self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_saved_community_thread(
+    SavedCommunityThread self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_saved_feed(
     SavedFeed self,
     SseSerializer serializer,
@@ -1208,6 +1803,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_shared_code(
     SharedCode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_shared_community(
+    SharedCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sponsor_ask(
+    SponsorAsk self,
     SseSerializer serializer,
   );
 
@@ -1252,6 +1859,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_carrier_state(CarrierState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_community_about_view(
+    CommunityAboutView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_community_budget_state(
@@ -1299,8 +1912,101 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_community_destination(
+    CommunityDestination self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_look(CommunityLook self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_community_looked_for(
+    CommunityLookedFor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_may_post(
+    CommunityMayPost self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_may_reply(
+    CommunityMayReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_no_reply(
+    CommunityNoReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_not_shown(
+    CommunityNotShown self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_person_view(
+    CommunityPersonView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_post_item(
+    CommunityPostItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_post_place(
+    CommunityPostPlace self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_posts_page(
+    CommunityPostsPage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_reaction(
+    CommunityReaction self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_reply_item(
+    CommunityReplyItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_reply_place(
+    CommunityReplyPlace self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_reply_sent(
+    CommunityReplySent self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_community_short_of_nodes(
     CommunityShortOfNodes self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_shows_profile(
+    CommunityShowsProfile self,
     SseSerializer serializer,
   );
 
@@ -1312,6 +2018,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_community_sub(CommunitySub self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_community_thread_reading(
+    CommunityThreadReading self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_thread_view(
+    CommunityThreadView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_connected_person(
@@ -1386,6 +2104,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_line_kind(LineKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_linked_in(LinkedIn self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -1424,6 +2145,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_community_contact(
     List<CommunityContact> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_destination(
+    List<CommunityDestination> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_look(
+    List<CommunityLook> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_person_view(
+    List<CommunityPersonView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_post_item(
+    List<CommunityPostItem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_reaction(
+    List<CommunityReaction> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_reply_item(
+    List<CommunityReplyItem> self,
     SseSerializer serializer,
   );
 
@@ -1476,13 +2233,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_liker(List<Liker> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_looked_at_post(
+    List<LookedAtPost> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_looked_at_reply(
+    List<LookedAtReply> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_media(List<Media> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_path_hop(List<PathHop> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_possible_sponsor(
+    List<PossibleSponsor> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_post(List<Post> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_post_in_community(
+    List<PostInCommunity> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_strict(
@@ -1507,6 +2288,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_sky_cell(List<SkyCell> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_sponsor_request(
+    List<SponsorRequest> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_sponsorship_given(
+    List<SponsorshipGiven> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_trust_entry(
@@ -1547,6 +2340,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_unsent_file(
     List<UnsentFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_looked_at(LookedAt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_looked_at_post(LookedAtPost self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_looked_at_reply(LookedAtReply self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_looked_at_standing(
+    LookedAtStanding self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_looked_in_thread(
+    LookedInThread self,
     SseSerializer serializer,
   );
 
@@ -1599,6 +2413,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_community_no_reply(
+    CommunityNoReply? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_not_shown(
+    CommunityNotShown? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_post_place(
+    CommunityPostPlace? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_reply_place(
+    CommunityReplyPlace? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_community_short_of_nodes(
     CommunityShortOfNodes? self,
     SseSerializer serializer,
@@ -1629,6 +2467,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_post(Post? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_post_waits_for(
+    PostWaitsFor? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_saved_community_posts(
+    SavedCommunityPosts? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_saved_community_thread(
+    SavedCommunityThread? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_saved_feed(
     SavedFeed? self,
     SseSerializer serializer,
@@ -1637,6 +2496,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_shared_code(
     SharedCode? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_shared_community(
+    SharedCommunity? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_sponsor_ask(
+    SponsorAsk? self,
     SseSerializer serializer,
   );
 
@@ -1674,16 +2545,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_post_in_community(
+    List<PostInCommunity>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_path_hop(PathHop self, SseSerializer serializer);
 
   @protected
+  void sse_encode_possible_sponsor(
+    PossibleSponsor self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_post(Post self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_post_in_community(
+    PostInCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_post_in_state(PostInState self, SseSerializer serializer);
 
   @protected
   void sse_encode_post_progress(PostProgress self, SseSerializer serializer);
 
   @protected
   void sse_encode_post_stage(PostStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_post_waits_for(PostWaitsFor self, SseSerializer serializer);
 
   @protected
   void sse_encode_profile(Profile self, SseSerializer serializer);
@@ -1701,6 +2599,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_reply(Reply self, SseSerializer serializer);
 
   @protected
+  void sse_encode_saved_community_posts(
+    SavedCommunityPosts self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_saved_community_thread(
+    SavedCommunityThread self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_saved_feed(SavedFeed self, SseSerializer serializer);
 
   @protected
@@ -1713,10 +2623,58 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_shared_code(SharedCode self, SseSerializer serializer);
 
   @protected
+  void sse_encode_shared_community(
+    SharedCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_side_from(SideFrom self, SseSerializer serializer);
 
   @protected
   void sse_encode_sky_cell(SkyCell self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_ask(SponsorAsk self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_ask_state(
+    SponsorAskState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsor_came(SponsorCame self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sponsor_outcome(
+    SponsorOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsor_request(
+    SponsorRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorship_given(
+    SponsorshipGiven self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorship_state(
+    SponsorshipState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sponsorships_given(
+    SponsorshipsGiven self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_thread(Thread self, SseSerializer serializer);

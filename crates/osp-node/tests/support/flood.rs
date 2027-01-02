@@ -159,6 +159,7 @@ impl Flood {
             declaration: by.declaration,
             basis,
             text: text.hash().unwrap(),
+            profile: false,
         });
         let reply = sign(&by.key, Some(community), body, at);
         let id = reply.id();

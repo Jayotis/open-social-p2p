@@ -3,11 +3,12 @@
 //!
 //! The Android app calls this through flutter_rust_bridge. Tests and desktop
 //! tools can use it directly. Everything the client keeps lives in one
-//! directory: the pairing, the last feed it saw, a post still on its way to
-//! the node, and its device key, unless the app keeps that in the phone's
+//! directory: the pairing, the last feed it saw, what was read last in
+//! communities, a post still on its way to the node, and its device key, unless the app keeps that in the phone's
 //! secure storage (`open_with_key`).
 
 mod media;
+mod read_lately;
 mod relays;
 
 use std::{
@@ -30,8 +31,8 @@ use iroh::{
     },
 };
 use osp_proto::{
-    BlobHash, CLIENT_ALPN, CODE_TURNED_DOWN, NOT_ALLOWED, NOT_PAIRED, ObjectId, PairingRelays,
-    PairingTicket, connected,
+    BlobHash, CLIENT_ALPN, CODE_TURNED_DOWN, CommunityId, NOT_ALLOWED, NOT_PAIRED, ObjectId,
+    PairingRelays, PairingTicket, connected,
     framing::{read_frame, write_frame},
     rpc::{
         ClientRequest, ClientResponse, DismissedGroup, EmergingGroup, FeedItem, GroupAnswer,
@@ -46,12 +47,16 @@ use tracing::{debug, info};
 
 pub use iroh::SecretKey;
 pub use osp_proto;
+pub use read_lately::{LastRead, ReadLately};
 
 use crate::media::MediaServer;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long to wait for an ordinary reply.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait where the node asks a community's other nodes first. It
+/// gives itself a minute for that.
+const ASKING_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long to wait for a post with media: the node transcodes before replying.
 const POST_REPLY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long to wait for a blob the node may first have to fetch, and for
@@ -212,6 +217,13 @@ pub struct PendingPost {
     pub files: Vec<PendingFile>,
     /// When the post was started (RFC 3339).
     pub started: String,
+    /// The communities it goes to as well (Doc 46, R4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub communities: Vec<CommunityId>,
+    /// The node said why it didn't take it: tried again, one it couldn't
+    /// publish starts over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 /// A file of a pending post, with what it looked like when the post began.
@@ -224,7 +236,7 @@ pub struct PendingFile {
 }
 
 impl PendingPost {
-    fn new(content: String, files: &[PathBuf]) -> Result<Self> {
+    fn new(content: String, files: &[PathBuf], communities: Vec<CommunityId>) -> Result<Self> {
         let mut id = [0u8; 32];
         getrandom::fill(&mut id)
             .map_err(|e| anyhow::anyhow!("no secure random numbers available: {e}"))?;
@@ -236,6 +248,8 @@ impl PendingPost {
                 .map(|path| PendingFile::read(path))
                 .collect::<Result<_>>()?,
             started: osp_proto::now_rfc3339(),
+            communities,
+            refused: false,
         })
     }
 
@@ -301,9 +315,11 @@ impl PendingFile {
 /// How a post is getting on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostProgress {
-    /// `sent` of `total` bytes have gone to the home node. Once all have,
-    /// the node is preparing the post.
+    /// `sent` of `total` bytes are on their way to the home node.
     Sending { sent: u64, total: u64 },
+    /// The node has all of it, and publishes the post whether or not this
+    /// device is there.
+    Received,
     /// Lost contact with the home node; trying again.
     Waiting,
 }
@@ -530,7 +546,12 @@ impl Client {
                 _ => {}
             }
         }
-        Ok(())
+        self.read_lately().forget()
+    }
+
+    /// What the owner read last in her communities, kept on this device.
+    pub fn read_lately(&self) -> ReadLately {
+        ReadLately::in_dir(self.dir.join("communities-read"))
     }
 
     /// Sends one request to the home node and waits for its reply. A reply
@@ -581,6 +602,10 @@ impl Client {
                 BLOB_REPLY_TIMEOUT
             }
             ClientRequest::HowConnected { .. } => CONNECTED_REPLY_TIMEOUT,
+            ClientRequest::CommunityThreadOpen { .. }
+            | ClientRequest::CommunityLinked { .. }
+            | ClientRequest::CommunityVisit { .. }
+            | ClientRequest::CommunityVisitThread { .. } => ASKING_REPLY_TIMEOUT,
             _ => REPLY_TIMEOUT,
         };
         let replied = async {
@@ -904,7 +929,19 @@ impl Client {
         files: &[PathBuf],
         progress: impl Fn(PostProgress),
     ) -> Result<ObjectId> {
-        let pending = PendingPost::new(content, files)?;
+        self.post_in(content, files, Vec::new(), progress).await
+    }
+
+    /// `post_with`, for a post that goes to `communities` as well. They're
+    /// kept with it, and go to the node with it.
+    pub async fn post_in(
+        &self,
+        content: String,
+        files: &[PathBuf],
+        communities: Vec<CommunityId>,
+        progress: impl Fn(PostProgress),
+    ) -> Result<ObjectId> {
+        let pending = PendingPost::new(content, files, communities)?;
         write_json(&self.dir.join(PENDING_POST), &pending)?;
         self.send_post(&pending, true, progress).await
     }
@@ -948,12 +985,13 @@ impl Client {
     }
 
     /// Forgets the pending post on this device, and asks the home node to
-    /// drop what it has of it if the node answers within `DISCARD_WAIT`
-    /// (otherwise the node drops it within a day). Fails with the node's
-    /// reason if the post is already being prepared or was published.
-    pub async fn discard_post(&self) -> Result<()> {
+    /// drop what it has of it and take nothing more of it. Whether the node
+    /// said so within `DISCARD_WAIT`. If not, one it has all of is published
+    /// all the same, and it drops the rest within a day. Fails with the
+    /// node's reason if the post is already being prepared or was published.
+    pub async fn discard_post(&self) -> Result<bool> {
         let Some(pending) = self.pending_post() else {
-            return Ok(());
+            return Ok(true);
         };
         let req = ClientRequest::CancelUpload {
             upload: pending.upload,
@@ -968,10 +1006,10 @@ impl Client {
         std::fs::remove_file(self.dir.join(PENDING_POST))?;
         match reply {
             Ok(ClientResponse::Error { message }) => bail!(message),
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(e) => {
                 debug!("couldn't tell the home node to drop the post: {e:#}");
-                Ok(())
+                Ok(false)
             }
         }
     }
@@ -1003,7 +1041,16 @@ impl Client {
                     std::fs::remove_file(self.dir.join(PENDING_POST)).ok();
                     return Ok(id);
                 }
-                Ok(Attempt::Refused(message)) => bail!(message),
+                Ok(Attempt::Refused(message)) => {
+                    let refused = PendingPost {
+                        refused: true,
+                        ..pending.clone()
+                    };
+                    if let Err(e) = write_json(&self.dir.join(PENDING_POST), &refused) {
+                        debug!("couldn't note that the node refused a post: {e:#}");
+                    }
+                    bail!(message)
+                }
                 Err(e) => e,
             };
             debug!("post interrupted, trying again: {e:#}");
@@ -1031,19 +1078,35 @@ impl Client {
         progress: &impl Fn(PostProgress),
         contact: &mut bool,
     ) -> Result<Attempt> {
-        let req = if first {
-            ClientRequest::Post {
-                content: pending.content.clone(),
+        let content = pending.content.clone();
+        let (uploads, communities) = (pending.uploads(), pending.communities.clone());
+        let req = match (first, communities.is_empty()) {
+            (true, true) => ClientRequest::Post {
+                content,
                 attachments: Vec::new(),
-                uploads: pending.uploads(),
+                uploads,
                 upload: Some(pending.upload),
-            }
-        } else {
-            ClientRequest::ResumeUpload {
+            },
+            (true, false) => ClientRequest::PostIn {
+                communities,
+                content,
+                attachments: Vec::new(),
+                uploads,
+                upload: Some(pending.upload),
+            },
+            (false, true) => ClientRequest::ResumeUpload {
                 upload: pending.upload,
-                content: pending.content.clone(),
-                uploads: pending.uploads(),
-            }
+                content,
+                uploads,
+                again: pending.refused,
+            },
+            (false, false) => ClientRequest::ResumePostIn {
+                communities,
+                upload: pending.upload,
+                content,
+                uploads,
+                again: pending.refused,
+            },
         };
         let (mut send, mut recv) = self.send_request(&req).await?;
         let from = if first {
@@ -1065,6 +1128,11 @@ impl Client {
             sent: from,
             total: pending.total(),
         });
+        // The node said that it has every byte there is.
+        let mut received = !first && from == pending.total();
+        if received {
+            progress(PostProgress::Received);
+        }
         let sent = send_files(pending, from, &mut send, progress, contact).await;
         // If the node refuses the post part way, it stops reading and its
         // reply says why, so read the reply even when sending failed.
@@ -1073,7 +1141,25 @@ impl Client {
         } else {
             REFUSAL_WAIT
         };
-        match (sent, read_reply(&mut recv, wait).await) {
+        let answer = {
+            let answer = read_reply(&mut recv, wait);
+            tokio::pin!(answer);
+            loop {
+                tokio::select! {
+                    answer = &mut answer => break answer,
+                    // What was written is only in this device's buffers
+                    // until the other side has said that it came.
+                    got = send.stopped(), if sent.is_ok() && !received => {
+                        received = true;
+                        if matches!(got, Ok(None)) {
+                            *contact = true;
+                            progress(PostProgress::Received);
+                        }
+                    }
+                }
+            }
+        };
+        match (sent, answer) {
             (_, Ok(ClientResponse::Posted { id })) => Ok(Attempt::Posted(id)),
             (_, Ok(ClientResponse::Error { message })) => Ok(Attempt::Refused(message)),
             (Err(e), _) => Err(e.context("sending files to the home node")),
@@ -1087,11 +1173,22 @@ impl Client {
     /// A URL on 127.0.0.1 that serves a blob from the home node, for the
     /// video player and image widgets. Supports range requests.
     pub async fn media_url(self: &Arc<Self>, blob: &BlobHash, media_type: &str) -> Result<String> {
+        self.media_url_in(None, blob, media_type).await
+    }
+
+    /// `media_url`, for a blob opened in a post of `community`: one the node
+    /// lacks comes from that community's nodes, and nobody else hears of it.
+    pub async fn media_url_in(
+        self: &Arc<Self>,
+        community: Option<&CommunityId>,
+        blob: &BlobHash,
+        media_type: &str,
+    ) -> Result<String> {
         let server = self
             .media
             .get_or_try_init(|| MediaServer::start(Arc::downgrade(self)))
             .await?;
-        Ok(server.url(blob, media_type))
+        Ok(server.url(community, blob, media_type))
     }
 
     /// Waits until the home node has the start of a blob, fetching it if
@@ -1099,7 +1196,16 @@ impl Client {
     /// with the node's reason if it can't get it. A node from before
     /// streaming answers only once it has the whole blob.
     pub async fn wait_for_media(&self, blob: &BlobHash) -> Result<()> {
-        self.read_blob(blob, 0, Some(1)).await?;
+        self.wait_for_media_in(None, blob).await
+    }
+
+    /// `wait_for_media`, for a blob opened in a post of `community`.
+    pub async fn wait_for_media_in(
+        &self,
+        community: Option<CommunityId>,
+        blob: &BlobHash,
+    ) -> Result<()> {
+        self.read_blob(community, blob, 0, Some(1)).await?;
         Ok(())
     }
 
@@ -1107,6 +1213,7 @@ impl Client {
     /// `len` bytes (or up to the end) from `offset`.
     pub(crate) async fn read_blob(
         &self,
+        community: Option<CommunityId>,
         blob: &BlobHash,
         offset: u64,
         len: Option<u64>,
@@ -1115,6 +1222,7 @@ impl Client {
             blob: *blob,
             offset,
             len,
+            community,
         };
         let (mut send, mut recv) = self.send_request(&req).await?;
         send.finish()?;
@@ -1410,6 +1518,14 @@ pub fn new_device_key() -> String {
     device_key_to_hex(&SecretKey::generate())
 }
 
+/// Random bytes for a reply in a community, in hexadecimal: its salt, by
+/// which the home node knows the same reply when it's sent again.
+pub fn new_reply_salt() -> Result<String> {
+    let mut salt = [0u8; osp_proto::reply::SALT_BYTES];
+    getrandom::fill(&mut salt).map_err(|e| anyhow!("no secure random numbers available: {e}"))?;
+    Ok(data_encoding::HEXLOWER.encode(&salt))
+}
+
 /// Reads a device key written as 64 hex digits.
 pub fn device_key_from_hex(text: &str) -> Result<SecretKey> {
     let bytes = data_encoding::HEXLOWER
@@ -1454,11 +1570,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     }
 }
 
-/// Writes through a temporary file, so a crash never leaves half a file.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_bytes(path, &serde_json::to_vec(value)?)
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file.
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value)?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }

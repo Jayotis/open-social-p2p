@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_code`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `named`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -72,6 +72,15 @@ abstract class OspApp implements RustOpaqueInterface {
   /// a fault of the app's own, which says nothing of the node.
   Future<NodeAnswer> checkNode();
 
+  /// A link to a community, to a thread in it, or to a reply in that (Doc
+  /// 46, R6), with this node as where to read it: whoever gets it learns
+  /// that this node carries the community.
+  Future<String> codeForCommunity({
+    required String id,
+    String? post,
+    String? reply,
+  });
+
   /// An OSP code for someone (ADR 0039 §4): the owner, or anyone whose
   /// profile the node holds.
   Future<String> codeForPerson({required String identity});
@@ -79,12 +88,31 @@ abstract class OspApp implements RustOpaqueInterface {
   /// An OSP code for a post, with its author's invite code in it.
   Future<String> codeForPost({required String postId, required String author});
 
+  /// What a community says of itself (Doc 46, R2).
+  Future<CommunityAboutView> communityAbout({required String id});
+
   /// A node to reach a subscribed community through, by its media
   /// endpoint. The node tries it soon and keeps it among the community's
   /// contacts. With 8 kept already it tries it and doesn't keep it.
   Future<void> communityAddContact({
     required String id,
     required String endpoint,
+  });
+
+  /// Asks somebody to sponsor her post there: their node gets the post, her
+  /// profile and the note, and nobody else's does. While that's open, a
+  /// sponsorship of the post posts it there by itself.
+  Future<SponsorAsk> communityAskSponsor({
+    required String id,
+    required String post,
+    required String sponsor,
+    required String note,
+  });
+
+  /// She takes that back: nothing comes of it by itself any more.
+  Future<void> communityAskSponsorBack({
+    required String id,
+    required String post,
   });
 
   /// The community budget and what's counted against it (Doc 44, R3).
@@ -100,12 +128,105 @@ abstract class OspApp implements RustOpaqueInterface {
   /// knows of no check. An older node refuses the question.
   Future<CommunityCheckState?> communityCheck({required String id});
 
+  /// Closes a thread to new replies, as a founder, or opens it again.
+  Future<void> communityCloseThread({
+    required String id,
+    required String post,
+    required bool closed,
+  });
+
   /// Reads a community's code: its ID, then the media endpoints of up to 8
   /// nodes to reach it through, apart by spaces, one named twice counted
-  /// once. Nothing is sent. It fails with what's wrong with the code.
+  /// once. Or a link to it, or to something in it (Doc 46, R6). Nothing is
+  /// sent. It fails with what's wrong with the code.
   Future<CommunityCode> communityCode({required String code});
 
+  /// Takes back a reply or a reaction of the owner's.
+  Future<void> communityDeleteReply({
+    required String id,
+    required String reply,
+  });
+
+  /// Where the owner may post: for a new post, or for their `post` that's
+  /// out already. Fails on a node from before this question.
+  Future<List<CommunityDestination>> communityDestinations({String? post});
+
+  /// Takes back what was asked and isn't there yet. Fails if the node has
+  /// placed it meanwhile.
+  Future<void> communityDontPlace({required String id, required String post});
+
+  /// Whether `text` may go as a reply before text is open to the owner:
+  /// emoji and spacing, by the table every node uses, and not too much of
+  /// it. Nobody is asked.
+  bool communityEmojiReply({required String text});
+
+  /// She opened a link into a community her node carries: what of it is on
+  /// the node. A reply the node lacks is asked for first, with what it
+  /// answers, of its peers and then of the link's `nodes`, which takes a
+  /// minute at most.
+  Future<LinkedIn> communityLinked({
+    required String id,
+    required String post,
+    String? reply,
+    required List<String> nodes,
+  });
+
+  /// Looks at a community without subscribing, as the node `from` shows it
+  /// (Doc 46, R7), or reads on in it: what her node holds of it then.
+  Future<LookedAt> communityLook({required String id, required String from});
+
+  /// *Look for more*: the node asks others for replies of the thread it
+  /// doesn't hold, once (ADR 0049, 6.4). It can take a minute.
+  Future<CommunityLookedFor> communityLookForMore({
+    required String id,
+    required String post,
+  });
+
+  /// Her node forgets what it read of a community she looked at.
+  Future<void> communityLookForget({required String id});
+
+  /// Opens a thread of a community she looks at, or reads on in it: its
+  /// next 100 replies, from the same node. All of it that her node holds
+  /// then, the oldest first.
+  Future<LookedInThread> communityLookIn({
+    required String id,
+    required String post,
+    required String from,
+  });
+
+  /// The communities she looked at that her node still holds something of,
+  /// the one she read most lately first.
+  Future<List<CommunityLook>> communityLooks();
+
+  /// `media_url`, for a file of a post in a community: the node gets one
+  /// it lacks from that community's nodes, and nobody else hears of it.
+  Future<String> communityMediaUrl({
+    required String id,
+    required String blob,
+    required String mediaType,
+  });
+
+  /// A new salt for `community_reply`.
+  String communityNewSalt();
+
+  /// Whether `text` is one emoji, which is drawn as a reaction.
+  bool communityOneEmoji({required String text});
+
   Future<void> communityPause({required String id});
+
+  /// Asks for the owner's `post` to be placed in a community, or put back
+  /// there.
+  Future<void> communityPlace({required String id, required String post});
+
+  /// A page of the posts of a community, or of every community subscribed
+  /// to, as the node shows them (Doc 46, R1). `after` is the last page's
+  /// `next`.
+  Future<CommunityPostsPage> communityPosts({
+    String? id,
+    required bool newest,
+    CommunityPostPlace? after,
+    required int limit,
+  });
 
   /// Takes a node off a community's contacts. One the community is pulled
   /// from stays in use, and one this node worked with in the last 90 days
@@ -114,6 +235,19 @@ abstract class OspApp implements RustOpaqueInterface {
   Future<void> communityRemoveContact({
     required String id,
     required String endpoint,
+  });
+
+  /// Writes a reply, or a reaction, in a community's thread: to the post,
+  /// or to the reply `parent`. Refused, the answer says why by name, and
+  /// nothing was signed. With a `salt` used before for the same words, as
+  /// after an answer that was lost, it's the same reply and isn't signed
+  /// twice.
+  Future<CommunityReplySent> communityReply({
+    required String id,
+    required String post,
+    String? parent,
+    required String text,
+    required String salt,
   });
 
   Future<void> communityResume({required String id});
@@ -125,6 +259,18 @@ abstract class OspApp implements RustOpaqueInterface {
   /// The owner's cap on one community, in megabytes; none takes it away.
   Future<void> communitySetLimit({required String id, int? mb});
 
+  /// The owner's answer to whether their profile goes to this community's
+  /// nodes with what they write there, given after they were told what it
+  /// holds.
+  Future<void> communityShowProfile({required String id, required bool shown});
+
+  /// Whom she can ask to sponsor a post in a community, those she follows
+  /// first (Doc 46, R5).
+  Future<List<PossibleSponsor>> communitySponsors({required String id});
+
+  /// The sponsorships she gave there, the newest first.
+  Future<SponsorshipsGiven> communitySponsorships({required String id});
+
   /// Subscribes from a community's code, as `community_code` reads it. The
   /// node asks the nodes it names for the founding record in that order.
   /// The answer is the subscription as it is once each has been asked, or
@@ -135,12 +281,39 @@ abstract class OspApp implements RustOpaqueInterface {
   /// (Doc 44, R2).
   Future<List<CommunitySub>> communitySubscriptions();
 
+  /// Takes the owner's post out of a community. The thread stays there.
+  Future<void> communityTakeOut({required String id, required String post});
+
+  /// A page of the thread a post starts in a community (Doc 46, R3): the
+  /// answers to the post, or to the reply `under`. `after` is the last
+  /// page's `next`, or the last answer shown there. `keep` it on the phone
+  /// if it's what the thread's screen opens with.
+  Future<CommunityThreadView> communityThread({
+    required String id,
+    required String post,
+    String? under,
+    required bool newest,
+    CommunityReplyPlace? after,
+    required bool keep,
+  });
+
+  /// The owner looked at the thread as it was when a page said `upto`:
+  /// what comes after is new the next time.
+  Future<void> communityThreadLooked({
+    required String id,
+    required String post,
+    required PlatformInt64 upto,
+  });
+
   /// Ends a subscription at once. As a recognized member, the node signs
   /// a public withdrawal: the app says so before it asks.
   Future<void> communityUnsubscribe({required String id});
 
   /// Carries on sending the pending post where it stopped.
   Stream<PostProgress> continuePost();
+
+  /// She says no to one. Whoever asked is told so, and not why.
+  Future<void> declineSponsoring({required String id, required String post});
 
   /// Deletes one of the owner's posts or reshares, by `Post::deletable`
   /// (ADR 0019). It can't be undone: the app waits before calling this.
@@ -149,9 +322,10 @@ abstract class OspApp implements RustOpaqueInterface {
   String deviceId();
 
   /// Stops the post being sent, if any, and discards the pending post on
-  /// the phone and the node. Fails with the node's reason if it's too
-  /// late: the node is preparing the post, or published it.
-  Future<void> discardPost();
+  /// the phone and the node. Whether the node answered: if it didn't, and
+  /// has all of the post, it publishes it. Fails with the node's reason if
+  /// it's too late: the node is preparing the post, or published it.
+  Future<bool> discardPost();
 
   /// Closes the connection while the app is in the background.
   Future<void> disconnect();
@@ -260,6 +434,19 @@ abstract class OspApp implements RustOpaqueInterface {
     required List<String> files,
   });
 
+  /// `post`, for a post that goes to `communities` as well (Doc 46, R4).
+  /// They go to the node with it, and it says how each goes with the post
+  /// (`Post.places`).
+  Stream<PostProgress> postInCommunities({
+    required String text,
+    required List<String> files,
+    required List<String> communities,
+  });
+
+  /// Where the owner's `post` stands now in each community it was to go
+  /// to.
+  Future<List<PostInCommunity>> postPlaces({required String post});
+
   /// One person's profile, the owner's own too, and what the node holds
   /// of them. Nothing leaves the node.
   Future<Profile> profile({required String identity});
@@ -295,6 +482,17 @@ abstract class OspApp implements RustOpaqueInterface {
   /// Call when the app comes back to the foreground. The network may have
   /// changed meanwhile, and iOS may have taken back the app's sockets.
   Future<void> resumed();
+
+  /// The first page of Joined as it was last read, for when the node can't
+  /// be reached (Doc 46, R9).
+  Future<SavedCommunityPosts?> savedCommunityPosts();
+
+  /// The first page of a thread as it was last read, for when the node
+  /// can't be reached. None if it isn't among those read most lately.
+  Future<SavedCommunityThread?> savedCommunityThread({
+    required String id,
+    required String post,
+  });
 
   SavedFeed? savedFeed();
 
@@ -357,6 +555,17 @@ abstract class OspApp implements RustOpaqueInterface {
   /// One post, or the post a reshare shares, as the node has it.
   Future<Post> showPost({required String id});
 
+  /// She sponsors the post of a request. Her name is on that for everybody
+  /// in the community.
+  Future<SponsorOutcome> sponsorPost({
+    required String id,
+    required String post,
+  });
+
+  /// What others ask her to sponsor: people she knows first, and the newest
+  /// first.
+  Future<List<SponsorRequest>> sponsorRequests();
+
   Future<NodeStatus> status();
 
   /// Asks the node to sync everyone it follows now. Returns how many new
@@ -410,10 +619,22 @@ abstract class OspApp implements RustOpaqueInterface {
   /// Stops trusting someone, on every node they were trusted on.
   Future<void> untrust({required String identity});
 
+  /// `wait_for_media`, for a file of a post in a community.
+  Future<void> waitForCommunityMedia({
+    required String id,
+    required String blob,
+  });
+
   /// Waits until the node has the start of a blob, asking it to fetch
   /// the blob if it hasn't, so a player can start on it. The rest
   /// reaches the player as it arrives.
   Future<void> waitForMedia({required String blob});
+
+  /// She withdraws one: a post that's still to come there doesn't any more.
+  Future<void> withdrawSponsorship({
+    required String id,
+    required String sponsorship,
+  });
 }
 
 /// Recent machine-protocol interaction with the node, in bands.
@@ -778,6 +999,55 @@ class CarrierState {
           probation == other.probation;
 }
 
+class CommunityAboutView {
+  final String? name;
+  final PlatformInt64? foundedMs;
+  final List<CommunityPersonView> founders;
+  final String rules;
+
+  /// The node keeps replies since then. None if it keeps them all, or
+  /// hasn't listed them yet.
+  final PlatformInt64? repliesSinceMs;
+
+  /// A founder's node that keeps the whole discussion for others, and
+  /// can't any more.
+  final bool noLongerFits;
+  final CommunityShowsProfile profile;
+
+  const CommunityAboutView({
+    this.name,
+    this.foundedMs,
+    required this.founders,
+    required this.rules,
+    this.repliesSinceMs,
+    required this.noLongerFits,
+    required this.profile,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      foundedMs.hashCode ^
+      founders.hashCode ^
+      rules.hashCode ^
+      repliesSinceMs.hashCode ^
+      noLongerFits.hashCode ^
+      profile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityAboutView &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          foundedMs == other.foundedMs &&
+          founders == other.founders &&
+          rules == other.rules &&
+          repliesSinceMs == other.repliesSinceMs &&
+          noLongerFits == other.noLongerFits &&
+          profile == other.profile;
+}
+
 /// The community budget (Doc 44, R3): counted figures, not disk use.
 class CommunityBudgetState {
   final int budgetMb;
@@ -879,10 +1149,20 @@ class CommunityCode {
   final String id;
   final List<String> nodes;
 
-  const CommunityCode({required this.id, required this.nodes});
+  /// What a link names in it, if it's one.
+  final String? post;
+  final String? reply;
+
+  const CommunityCode({
+    required this.id,
+    required this.nodes,
+    this.post,
+    this.reply,
+  });
 
   @override
-  int get hashCode => id.hashCode ^ nodes.hashCode;
+  int get hashCode =>
+      id.hashCode ^ nodes.hashCode ^ post.hashCode ^ reply.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -890,7 +1170,9 @@ class CommunityCode {
       other is CommunityCode &&
           runtimeType == other.runtimeType &&
           id == other.id &&
-          nodes == other.nodes;
+          nodes == other.nodes &&
+          post == other.post &&
+          reply == other.reply;
 }
 
 /// Something the owner should know about a subscription, as the node names
@@ -959,6 +1241,514 @@ enum CommunityContactAnswer {
   served,
 }
 
+/// A community the owner subscribes to, and whether they may post there.
+class CommunityDestination {
+  final String id;
+  final String name;
+  final CommunityMayPost may;
+
+  /// Whether their profile goes there already. A post takes it along.
+  final CommunityShowsProfile profile;
+
+  const CommunityDestination({
+    required this.id,
+    required this.name,
+    required this.may,
+    required this.profile,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ may.hashCode ^ profile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityDestination &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          may == other.may &&
+          profile == other.profile;
+}
+
+/// A community she looked at, and what her node still holds of it.
+class CommunityLook {
+  final String id;
+  final String? name;
+
+  /// The node it's read from.
+  final String from;
+  final PlatformInt64 bytes;
+
+  /// When it goes.
+  final PlatformInt64 untilMs;
+
+  const CommunityLook({
+    required this.id,
+    this.name,
+    required this.from,
+    required this.bytes,
+    required this.untilMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      from.hashCode ^
+      bytes.hashCode ^
+      untilMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityLook &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          from == other.from &&
+          bytes == other.bytes &&
+          untilMs == other.untilMs;
+}
+
+/// What a look for more brought.
+class CommunityLookedFor {
+  final int replies;
+
+  /// Of those, the ones the node knew were missing.
+  final int recovered;
+  final int notKept;
+  final CommunityThreadReading reading;
+
+  const CommunityLookedFor({
+    required this.replies,
+    required this.recovered,
+    required this.notKept,
+    required this.reading,
+  });
+
+  @override
+  int get hashCode =>
+      replies.hashCode ^
+      recovered.hashCode ^
+      notKept.hashCode ^
+      reading.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityLookedFor &&
+          runtimeType == other.runtimeType &&
+          replies == other.replies &&
+          recovered == other.recovered &&
+          notKept == other.notKept &&
+          reading == other.reading;
+}
+
+enum CommunityMayPost {
+  yes,
+  needsSponsor,
+
+  /// Not known there yet.
+  settling,
+  paused,
+
+  /// The post is there, or on its way.
+  there,
+  unknown,
+}
+
+/// What the owner may write in a thread now, as the node has it. The node
+/// checks again when they do.
+class CommunityMayReply {
+  /// The subscription is active: a paused one sends nothing.
+  final bool active;
+
+  /// Text, or only emoji until a member's node has vouched for theirs.
+  final bool text;
+
+  /// Replies and reactions left today, and how many a day has.
+  final int left;
+  final int aDay;
+  final PlatformInt64 dayEndsMs;
+
+  /// They may close and reopen the thread.
+  final bool close;
+  final CommunityShowsProfile profile;
+
+  const CommunityMayReply({
+    required this.active,
+    required this.text,
+    required this.left,
+    required this.aDay,
+    required this.dayEndsMs,
+    required this.close,
+    required this.profile,
+  });
+
+  @override
+  int get hashCode =>
+      active.hashCode ^
+      text.hashCode ^
+      left.hashCode ^
+      aDay.hashCode ^
+      dayEndsMs.hashCode ^
+      close.hashCode ^
+      profile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityMayReply &&
+          runtimeType == other.runtimeType &&
+          active == other.active &&
+          text == other.text &&
+          left == other.left &&
+          aDay == other.aDay &&
+          dayEndsMs == other.dayEndsMs &&
+          close == other.close &&
+          profile == other.profile;
+}
+
+enum CommunityNoReply {
+  notActive,
+  noPost,
+  noParent,
+  closed,
+  dayFull,
+  emojiOnly,
+  length,
+  noRoom,
+
+  /// Something a newer node tells of.
+  unknown,
+}
+
+/// Why something isn't shown where it stands.
+enum CommunityNotShown {
+  deleted,
+  withdrawn,
+  unconfirmed,
+  blocked,
+  listed,
+
+  /// Something a newer node tells of.
+  unknown,
+}
+
+class CommunityPersonView {
+  final String identity;
+
+  /// Their name, or the start of their ID.
+  final String name;
+
+  const CommunityPersonView({required this.identity, required this.name});
+
+  @override
+  int get hashCode => identity.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityPersonView &&
+          runtimeType == other.runtimeType &&
+          identity == other.identity &&
+          name == other.name;
+}
+
+/// A post placed in a community, as the node shows it (Doc 46).
+class CommunityPostItem {
+  final String community;
+
+  /// The community's name, or the start of its code.
+  final String communityName;
+  final String id;
+  final String authorIdentity;
+
+  /// The author's name, or the start of their ID.
+  final String author;
+  final PlatformInt64 placedMs;
+
+  /// The post. None if it isn't shown, and `not_shown` says why.
+  final Post? post;
+  final CommunityNotShown? notShown;
+  final bool confirmed;
+
+  /// The owner paused the community, so nothing new comes.
+  final bool paused;
+
+  /// Since when its thread takes no new replies. None while it's open.
+  final PlatformInt64? closedMs;
+
+  /// Replies on the node, without reactions.
+  final int replies;
+
+  /// Of those, the ones since the owner last looked. None if never.
+  final int? newReplies;
+
+  /// There may be more than the node holds: "24+ replies".
+  final bool mayLack;
+
+  const CommunityPostItem({
+    required this.community,
+    required this.communityName,
+    required this.id,
+    required this.authorIdentity,
+    required this.author,
+    required this.placedMs,
+    this.post,
+    this.notShown,
+    required this.confirmed,
+    required this.paused,
+    this.closedMs,
+    required this.replies,
+    this.newReplies,
+    required this.mayLack,
+  });
+
+  @override
+  int get hashCode =>
+      community.hashCode ^
+      communityName.hashCode ^
+      id.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      placedMs.hashCode ^
+      post.hashCode ^
+      notShown.hashCode ^
+      confirmed.hashCode ^
+      paused.hashCode ^
+      closedMs.hashCode ^
+      replies.hashCode ^
+      newReplies.hashCode ^
+      mayLack.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityPostItem &&
+          runtimeType == other.runtimeType &&
+          community == other.community &&
+          communityName == other.communityName &&
+          id == other.id &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          placedMs == other.placedMs &&
+          post == other.post &&
+          notShown == other.notShown &&
+          confirmed == other.confirmed &&
+          paused == other.paused &&
+          closedMs == other.closedMs &&
+          replies == other.replies &&
+          newReplies == other.newReplies &&
+          mayLack == other.mayLack;
+}
+
+/// A community's ID, as the app holds it.
+/// Where a page of a community's posts ended, for the next one.
+class CommunityPostPlace {
+  final PlatformInt64 ms;
+  final String community;
+  final String post;
+
+  const CommunityPostPlace({
+    required this.ms,
+    required this.community,
+    required this.post,
+  });
+
+  @override
+  int get hashCode => ms.hashCode ^ community.hashCode ^ post.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityPostPlace &&
+          runtimeType == other.runtimeType &&
+          ms == other.ms &&
+          community == other.community &&
+          post == other.post;
+}
+
+class CommunityPostsPage {
+  final List<CommunityPostItem> posts;
+
+  /// None after the last.
+  final CommunityPostPlace? next;
+
+  const CommunityPostsPage({required this.posts, this.next});
+
+  @override
+  int get hashCode => posts.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityPostsPage &&
+          runtimeType == other.runtimeType &&
+          posts == other.posts &&
+          next == other.next;
+}
+
+class CommunityReaction {
+  final String emoji;
+  final int count;
+
+  /// The owner's own, to take back.
+  final String? own;
+
+  const CommunityReaction({required this.emoji, required this.count, this.own});
+
+  @override
+  int get hashCode => emoji.hashCode ^ count.hashCode ^ own.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityReaction &&
+          runtimeType == other.runtimeType &&
+          emoji == other.emoji &&
+          count == other.count &&
+          own == other.own;
+}
+
+class CommunityReplyItem {
+  final String id;
+  final String? parent;
+  final String authorIdentity;
+
+  /// Their name, or the start of their ID.
+  final String author;
+  final String? authorPicture;
+  final bool own;
+  final PlatformInt64 publishedMs;
+
+  /// None if it isn't shown, and `not_shown` says why.
+  final String? text;
+  final CommunityNotShown? notShown;
+  final bool isNew;
+
+  /// The owner's own, which no other node has read yet.
+  final bool waiting;
+
+  /// How deep it is in the page: 0 answers what the page is about.
+  final int depth;
+
+  /// Answers under it, and of those the ones not in this page.
+  final int answers;
+  final int answersLeft;
+  final List<CommunityReaction> reactions;
+
+  /// Reactions of more kinds than are listed.
+  final int otherReactions;
+
+  const CommunityReplyItem({
+    required this.id,
+    this.parent,
+    required this.authorIdentity,
+    required this.author,
+    this.authorPicture,
+    required this.own,
+    required this.publishedMs,
+    this.text,
+    this.notShown,
+    required this.isNew,
+    required this.waiting,
+    required this.depth,
+    required this.answers,
+    required this.answersLeft,
+    required this.reactions,
+    required this.otherReactions,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      parent.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      authorPicture.hashCode ^
+      own.hashCode ^
+      publishedMs.hashCode ^
+      text.hashCode ^
+      notShown.hashCode ^
+      isNew.hashCode ^
+      waiting.hashCode ^
+      depth.hashCode ^
+      answers.hashCode ^
+      answersLeft.hashCode ^
+      reactions.hashCode ^
+      otherReactions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityReplyItem &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          parent == other.parent &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          authorPicture == other.authorPicture &&
+          own == other.own &&
+          publishedMs == other.publishedMs &&
+          text == other.text &&
+          notShown == other.notShown &&
+          isNew == other.isNew &&
+          waiting == other.waiting &&
+          depth == other.depth &&
+          answers == other.answers &&
+          answersLeft == other.answersLeft &&
+          reactions == other.reactions &&
+          otherReactions == other.otherReactions;
+}
+
+/// Where a page of answers ended, for the next one.
+class CommunityReplyPlace {
+  final PlatformInt64 ms;
+  final String reply;
+
+  const CommunityReplyPlace({required this.ms, required this.reply});
+
+  @override
+  int get hashCode => ms.hashCode ^ reply.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityReplyPlace &&
+          runtimeType == other.runtimeType &&
+          ms == other.ms &&
+          reply == other.reply;
+}
+
+/// What became of a reply.
+class CommunityReplySent {
+  /// The reply, signed and on the node.
+  final String? id;
+
+  /// Or why it wasn't.
+  final CommunityNoReply? whyNot;
+
+  /// For a day that's used up, when the next begins.
+  final PlatformInt64? againMs;
+
+  const CommunityReplySent({this.id, this.whyNot, this.againMs});
+
+  @override
+  int get hashCode => id.hashCode ^ whyNot.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityReplySent &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          whyNot == other.whyNot &&
+          againMs == other.againMs;
+}
+
 /// What a node with no node to pull a community from, or one, saw. How many
 /// nodes, never which.
 class CommunityShortOfNodes {
@@ -989,6 +1779,17 @@ class CommunityShortOfNodes {
           nodes == other.nodes &&
           forMs == other.forMs &&
           tried == other.tried;
+}
+
+/// Whether the owner's profile goes with what they write in a community.
+enum CommunityShowsProfile {
+  /// They weren't asked yet: it doesn't.
+  notAsked,
+  yes,
+  no,
+
+  /// They have a post there, which takes it along.
+  posted,
 }
 
 /// What a subscription's node does for its community (ADR 0047 §4.1).
@@ -1085,6 +1886,114 @@ class CommunitySub {
           check == other.check &&
           contacts == other.contacts &&
           shortOfNodes == other.shortOfNodes;
+}
+
+/// What the node has of a thread (ADR 0049, 6.0h). None of it is a fault.
+class CommunityThreadReading {
+  final PlatformInt64? sinceMs;
+  final int missing;
+  final bool earlier;
+  final int found;
+  final bool membersUncertain;
+  final bool newcomersUncertain;
+
+  /// Whether *Look for more* is offered.
+  final bool lookForMore;
+
+  const CommunityThreadReading({
+    this.sinceMs,
+    required this.missing,
+    required this.earlier,
+    required this.found,
+    required this.membersUncertain,
+    required this.newcomersUncertain,
+    required this.lookForMore,
+  });
+
+  @override
+  int get hashCode =>
+      sinceMs.hashCode ^
+      missing.hashCode ^
+      earlier.hashCode ^
+      found.hashCode ^
+      membersUncertain.hashCode ^
+      newcomersUncertain.hashCode ^
+      lookForMore.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityThreadReading &&
+          runtimeType == other.runtimeType &&
+          sinceMs == other.sinceMs &&
+          missing == other.missing &&
+          earlier == other.earlier &&
+          found == other.found &&
+          membersUncertain == other.membersUncertain &&
+          newcomersUncertain == other.newcomersUncertain &&
+          lookForMore == other.lookForMore;
+}
+
+class CommunityThreadView {
+  final CommunityPostItem post;
+  final List<CommunityReaction> reactions;
+  final int otherReactions;
+
+  /// For a page under a reply: that reply, last, and what it answers,
+  /// from the top down.
+  final List<CommunityReplyItem> above;
+  final bool aboveMore;
+
+  /// Each after what it answers.
+  final List<CommunityReplyItem> replies;
+  final CommunityReplyPlace? next;
+  final CommunityThreadReading reading;
+
+  /// For `community_thread_looked`.
+  final PlatformInt64 upto;
+  final CommunityMayReply may;
+
+  const CommunityThreadView({
+    required this.post,
+    required this.reactions,
+    required this.otherReactions,
+    required this.above,
+    required this.aboveMore,
+    required this.replies,
+    this.next,
+    required this.reading,
+    required this.upto,
+    required this.may,
+  });
+
+  @override
+  int get hashCode =>
+      post.hashCode ^
+      reactions.hashCode ^
+      otherReactions.hashCode ^
+      above.hashCode ^
+      aboveMore.hashCode ^
+      replies.hashCode ^
+      next.hashCode ^
+      reading.hashCode ^
+      upto.hashCode ^
+      may.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityThreadView &&
+          runtimeType == other.runtimeType &&
+          post == other.post &&
+          reactions == other.reactions &&
+          otherReactions == other.otherReactions &&
+          above == other.above &&
+          aboveMore == other.aboveMore &&
+          replies == other.replies &&
+          next == other.next &&
+          reading == other.reading &&
+          upto == other.upto &&
+          may == other.may;
 }
 
 class ConnectedPerson {
@@ -1554,6 +2463,190 @@ enum LineKind {
   creditedEarly,
 }
 
+/// What of a link into a community her node carries is on it.
+enum LinkedIn {
+  /// All the link names.
+  here,
+
+  /// The thread, and the reply came and is still being checked.
+  checking,
+
+  /// The thread, and the reply was found and not kept: there's no room for
+  /// it, or it didn't pass her node's checks.
+  notKept,
+
+  /// The thread, and not the reply: the nodes that answered don't give it.
+  noReply,
+
+  /// The thread, and not the reply, and no node could be asked just now.
+  notAsked,
+
+  /// Not even the post.
+  noPost,
+}
+
+/// A community she looks at without subscribing, as one node shows it (Doc
+/// 46, R7).
+class LookedAt {
+  /// From its founding record, which her node checked.
+  final String? name;
+
+  /// The newest first.
+  final List<LookedAtPost> posts;
+
+  /// That node has more of them.
+  final bool more;
+
+  /// Her node has no more room for looking around, and read no further.
+  final bool full;
+
+  const LookedAt({
+    this.name,
+    required this.posts,
+    required this.more,
+    required this.full,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ posts.hashCode ^ more.hashCode ^ full.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAt &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          posts == other.posts &&
+          more == other.more &&
+          full == other.full;
+}
+
+/// A post there. Nobody's name: a profile goes to a community's nodes only.
+class LookedAtPost {
+  final String id;
+  final String authorIdentity;
+  final PlatformInt64 placedMs;
+
+  /// Empty if it isn't shown, and `not_shown` says why.
+  final String text;
+
+  /// Photos and videos it has. Looking fetches none.
+  final int files;
+  final CommunityNotShown? notShown;
+
+  const LookedAtPost({
+    required this.id,
+    required this.authorIdentity,
+    required this.placedMs,
+    required this.text,
+    required this.files,
+    this.notShown,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      authorIdentity.hashCode ^
+      placedMs.hashCode ^
+      text.hashCode ^
+      files.hashCode ^
+      notShown.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAtPost &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          authorIdentity == other.authorIdentity &&
+          placedMs == other.placedMs &&
+          text == other.text &&
+          files == other.files &&
+          notShown == other.notShown;
+}
+
+class LookedAtReply {
+  final String id;
+  final String? parent;
+  final String authorIdentity;
+  final PlatformInt64 publishedMs;
+  final String? text;
+  final CommunityNotShown? notShown;
+  final LookedAtStanding checked;
+
+  const LookedAtReply({
+    required this.id,
+    this.parent,
+    required this.authorIdentity,
+    required this.publishedMs,
+    this.text,
+    this.notShown,
+    required this.checked,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      parent.hashCode ^
+      authorIdentity.hashCode ^
+      publishedMs.hashCode ^
+      text.hashCode ^
+      notShown.hashCode ^
+      checked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedAtReply &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          parent == other.parent &&
+          authorIdentity == other.authorIdentity &&
+          publishedMs == other.publishedMs &&
+          text == other.text &&
+          notShown == other.notShown &&
+          checked == other.checked;
+}
+
+/// What a reply says its author is there, and whether her node could check
+/// it.
+enum LookedAtStanding {
+  /// Nothing: an emoji, which anyone may send.
+  noneNamed,
+
+  /// A founding member, by the founding record.
+  founding,
+
+  /// Somebody a member's node vouched for. Not checked.
+  unchecked,
+}
+
+/// A thread there, as far as it was read.
+class LookedInThread {
+  final List<LookedAtReply> replies;
+  final bool more;
+  final bool full;
+
+  const LookedInThread({
+    required this.replies,
+    required this.more,
+    required this.full,
+  });
+
+  @override
+  int get hashCode => replies.hashCode ^ more.hashCode ^ full.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LookedInThread &&
+          runtimeType == other.runtimeType &&
+          replies == other.replies &&
+          more == other.more &&
+          full == other.full;
+}
+
 enum MachineState { heardOf, met, answeredLately, faded }
 
 class Media {
@@ -1569,6 +2662,10 @@ class Media {
   /// Whether the home node already has it, so playback can start at once.
   final bool onNode;
 
+  /// Whether it has the still image, for a community's post. The lists
+  /// show it then, and ask for nothing.
+  final bool? stillOnNode;
+
   const Media({
     required this.isVideo,
     required this.blob,
@@ -1579,6 +2676,7 @@ class Media {
     this.durationMs,
     this.thumbnailBlob,
     required this.onNode,
+    this.stillOnNode,
   });
 
   @override
@@ -1591,7 +2689,8 @@ class Media {
       height.hashCode ^
       durationMs.hashCode ^
       thumbnailBlob.hashCode ^
-      onNode.hashCode;
+      onNode.hashCode ^
+      stillOnNode.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1606,7 +2705,8 @@ class Media {
           height == other.height &&
           durationMs == other.durationMs &&
           thumbnailBlob == other.thumbnailBlob &&
-          onNode == other.onNode;
+          onNode == other.onNode &&
+          stillOnNode == other.stillOnNode;
 }
 
 /// The owner's own totals.
@@ -1837,6 +2937,35 @@ class PathHop {
           steps == other.steps;
 }
 
+/// Somebody she can ask to sponsor a post.
+class PossibleSponsor {
+  final String identity;
+  final String name;
+  final String? picture;
+  final bool followed;
+
+  const PossibleSponsor({
+    required this.identity,
+    required this.name,
+    this.picture,
+    required this.followed,
+  });
+
+  @override
+  int get hashCode =>
+      identity.hashCode ^ name.hashCode ^ picture.hashCode ^ followed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PossibleSponsor &&
+          runtimeType == other.runtimeType &&
+          identity == other.identity &&
+          name == other.name &&
+          picture == other.picture &&
+          followed == other.followed;
+}
+
 class Post {
   final String id;
   final String author;
@@ -1889,6 +3018,10 @@ class Post {
   /// Search only: where its author is on the map, as for a person.
   final List<String> regions;
 
+  /// For one of the owner's own, the communities it was to go to, and
+  /// where it stands in each. None if it was to go to none.
+  final List<PostInCommunity>? places;
+
   const Post({
     required this.id,
     required this.author,
@@ -1907,6 +3040,7 @@ class Post {
     this.reshared,
     required this.opened,
     required this.regions,
+    this.places,
   });
 
   @override
@@ -1927,7 +3061,8 @@ class Post {
       liked.hashCode ^
       reshared.hashCode ^
       opened.hashCode ^
-      regions.hashCode;
+      regions.hashCode ^
+      places.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1950,7 +3085,79 @@ class Post {
           liked == other.liked &&
           reshared == other.reshared &&
           opened == other.opened &&
-          regions == other.regions;
+          regions == other.regions &&
+          places == other.places;
+}
+
+/// Where a post of the owner's stands in one community.
+class PostInCommunity {
+  final String id;
+  final String name;
+  final PostInState state;
+
+  /// Why it isn't there yet, while it waits; of one that was there before,
+  /// `Sponsor` if it takes somebody to put it there again.
+  final PostWaitsFor? why;
+
+  /// Until when one too few members' nodes saw in time is shown.
+  final PlatformInt64? untilMs;
+
+  /// The community is paused: what she does about it goes there later.
+  final bool paused;
+
+  /// Whom she asked last to sponsor it there.
+  final SponsorAsk? ask;
+
+  /// Who sponsored it there, by name, if it never was there and it's for
+  /// her to say whether it's posted.
+  final String? sponsoredBy;
+
+  const PostInCommunity({
+    required this.id,
+    required this.name,
+    required this.state,
+    this.why,
+    this.untilMs,
+    required this.paused,
+    this.ask,
+    this.sponsoredBy,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      state.hashCode ^
+      why.hashCode ^
+      untilMs.hashCode ^
+      paused.hashCode ^
+      ask.hashCode ^
+      sponsoredBy.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PostInCommunity &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          state == other.state &&
+          why == other.why &&
+          untilMs == other.untilMs &&
+          paused == other.paused &&
+          ask == other.ask &&
+          sponsoredBy == other.sponsoredBy;
+}
+
+enum PostInState {
+  /// Nothing was asked for: `ask` or `sponsored_by` has what there is.
+  notThere,
+  waiting,
+  unconfirmed,
+  confirmed,
+  tooFew,
+  takenOut,
+  unknown,
 }
 
 class PostProgress {
@@ -2011,6 +3218,21 @@ enum PostStage {
   processing,
   done,
   failed,
+}
+
+enum PostWaitsFor {
+  /// Another node of the community.
+  anotherNode,
+
+  /// The node's next round.
+  nextRound,
+  paused,
+  settling,
+  sponsor,
+
+  /// Room on the node for the owner's own post there.
+  room,
+  unknown,
 }
 
 /// A person's profile (ADR 0032), as the node holds it.
@@ -2203,6 +3425,44 @@ class Reply {
           seq == other.seq;
 }
 
+/// A page of posts kept on the phone, and when it was read.
+class SavedCommunityPosts {
+  final CommunityPostsPage page;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityPosts({required this.page, required this.readMs});
+
+  @override
+  int get hashCode => page.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityPosts &&
+          runtimeType == other.runtimeType &&
+          page == other.page &&
+          readMs == other.readMs;
+}
+
+/// A thread's first page kept on the phone, and when it was read.
+class SavedCommunityThread {
+  final CommunityThreadView view;
+  final PlatformInt64 readMs;
+
+  const SavedCommunityThread({required this.view, required this.readMs});
+
+  @override
+  int get hashCode => view.hashCode ^ readMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedCommunityThread &&
+          runtimeType == other.runtimeType &&
+          view == other.view &&
+          readMs == other.readMs;
+}
+
 /// The feed as last fetched, for when the node can't be reached.
 class SavedFeed {
   final List<Post> posts;
@@ -2329,31 +3589,40 @@ class ShareCard {
           lines == other.lines;
 }
 
-/// What an OSP code shares (ADR 0039 §4): a person, or a post and its
-/// author.
+/// What an OSP code shares (ADR 0039 §4): a person, a post and its author,
+/// or something in a community (Doc 46, R6).
 class SharedCode {
   /// The code, written out in full.
   final String code;
 
-  /// The invite code inside it: the person's, or the post author's.
+  /// The invite code inside it: the person's, or the post author's. Empty
+  /// for a community, which is nobody's.
   final String invite;
 
-  /// The person, or the post's author.
+  /// The person, or the post's author. Empty for a community.
   final String actor;
 
   /// The post's ID, for a post code.
   final String? post;
+
+  /// Instead of all those, for a community code.
+  final SharedCommunity? community;
 
   const SharedCode({
     required this.code,
     required this.invite,
     required this.actor,
     this.post,
+    this.community,
   });
 
   @override
   int get hashCode =>
-      code.hashCode ^ invite.hashCode ^ actor.hashCode ^ post.hashCode;
+      code.hashCode ^
+      invite.hashCode ^
+      actor.hashCode ^
+      post.hashCode ^
+      community.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2363,7 +3632,39 @@ class SharedCode {
           code == other.code &&
           invite == other.invite &&
           actor == other.actor &&
-          post == other.post;
+          post == other.post &&
+          community == other.community;
+}
+
+/// A community, or a thread or reply in it, and where to read it.
+class SharedCommunity {
+  final String id;
+  final String? post;
+  final String? reply;
+
+  /// Nodes that carry it, by their media endpoints; at least one.
+  final List<String> nodes;
+
+  const SharedCommunity({
+    required this.id,
+    this.post,
+    this.reply,
+    required this.nodes,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ post.hashCode ^ reply.hashCode ^ nodes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SharedCommunity &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          post == other.post &&
+          reply == other.reply &&
+          nodes == other.nodes;
 }
 
 /// Where the paths through someone's side came from.
@@ -2434,6 +3735,233 @@ class SkyCell {
           lit == other.lit &&
           atX == other.atX &&
           atY == other.atY;
+}
+
+/// A request of hers for a sponsor (Doc 46, R5).
+class SponsorAsk {
+  final String sponsorIdentity;
+
+  /// Their name, or the start of their ID.
+  final String sponsor;
+  final PlatformInt64 askedMs;
+  final SponsorAskState state;
+
+  const SponsorAsk({
+    required this.sponsorIdentity,
+    required this.sponsor,
+    required this.askedMs,
+    required this.state,
+  });
+
+  @override
+  int get hashCode =>
+      sponsorIdentity.hashCode ^
+      sponsor.hashCode ^
+      askedMs.hashCode ^
+      state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorAsk &&
+          runtimeType == other.runtimeType &&
+          sponsorIdentity == other.sponsorIdentity &&
+          sponsor == other.sponsor &&
+          askedMs == other.askedMs &&
+          state == other.state;
+}
+
+enum SponsorAskState {
+  /// Their node hasn't said yet that it has it.
+  onItsWay,
+  asked,
+  sponsored,
+  no,
+
+  /// They can't sponsor there.
+  cant,
+
+  /// Another request of hers there is open with them.
+  oneOpen,
+  outOfTime,
+  unknown,
+}
+
+enum SponsorCame {
+  sponsored,
+
+  /// 10 are open there, or were given in the last 14 days.
+  limit,
+
+  /// She can't sponsor there now.
+  cant,
+
+  /// It was answered or taken back already, or ran out.
+  gone,
+  unknown,
+}
+
+/// What came of her yes to one.
+class SponsorOutcome {
+  final SponsorCame came;
+
+  /// When she can sponsor there again, if that's why it wasn't signed.
+  final PlatformInt64? againMs;
+
+  const SponsorOutcome({required this.came, this.againMs});
+
+  @override
+  int get hashCode => came.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorOutcome &&
+          runtimeType == other.runtimeType &&
+          came == other.came &&
+          againMs == other.againMs;
+}
+
+/// Somebody asks her to sponsor a post of theirs.
+class SponsorRequest {
+  final String community;
+  final String communityName;
+  final String authorIdentity;
+
+  /// What they call themselves.
+  final String author;
+
+  /// She follows them.
+  final bool followed;
+
+  /// They're a member there.
+  final bool member;
+  final String post;
+  final String text;
+
+  /// Photos and videos it has.
+  final int files;
+
+  /// What the post opens with, from its author's node.
+  final String code;
+  final String note;
+  final PlatformInt64 askedMs;
+
+  /// When she can sponsor there again, if she can't now.
+  final PlatformInt64? againMs;
+
+  const SponsorRequest({
+    required this.community,
+    required this.communityName,
+    required this.authorIdentity,
+    required this.author,
+    required this.followed,
+    required this.member,
+    required this.post,
+    required this.text,
+    required this.files,
+    required this.code,
+    required this.note,
+    required this.askedMs,
+    this.againMs,
+  });
+
+  @override
+  int get hashCode =>
+      community.hashCode ^
+      communityName.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      followed.hashCode ^
+      member.hashCode ^
+      post.hashCode ^
+      text.hashCode ^
+      files.hashCode ^
+      code.hashCode ^
+      note.hashCode ^
+      askedMs.hashCode ^
+      againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorRequest &&
+          runtimeType == other.runtimeType &&
+          community == other.community &&
+          communityName == other.communityName &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          followed == other.followed &&
+          member == other.member &&
+          post == other.post &&
+          text == other.text &&
+          files == other.files &&
+          code == other.code &&
+          note == other.note &&
+          askedMs == other.askedMs &&
+          againMs == other.againMs;
+}
+
+class SponsorshipGiven {
+  final String id;
+  final String post;
+  final String authorIdentity;
+  final String author;
+  final PlatformInt64 givenMs;
+  final SponsorshipState state;
+
+  const SponsorshipGiven({
+    required this.id,
+    required this.post,
+    required this.authorIdentity,
+    required this.author,
+    required this.givenMs,
+    required this.state,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      post.hashCode ^
+      authorIdentity.hashCode ^
+      author.hashCode ^
+      givenMs.hashCode ^
+      state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorshipGiven &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          post == other.post &&
+          authorIdentity == other.authorIdentity &&
+          author == other.author &&
+          givenMs == other.givenMs &&
+          state == other.state;
+}
+
+enum SponsorshipState { open, placed, withdrawn, over, unknown }
+
+/// The sponsorships she gave in a community.
+class SponsorshipsGiven {
+  final List<SponsorshipGiven> given;
+
+  /// When she can give one again, if she can't now.
+  final PlatformInt64? againMs;
+
+  const SponsorshipsGiven({required this.given, this.againMs});
+
+  @override
+  int get hashCode => given.hashCode ^ againMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SponsorshipsGiven &&
+          runtimeType == other.runtimeType &&
+          given == other.given &&
+          againMs == other.againMs;
 }
 
 /// A post's replies, a page at a time.
@@ -3023,14 +4551,19 @@ class UnsentPost {
   /// When it was started (RFC 3339).
   final String started;
 
+  /// The communities it goes to as well.
+  final List<String>? communities;
+
   const UnsentPost({
     required this.text,
     required this.files,
     required this.started,
+    this.communities,
   });
 
   @override
-  int get hashCode => text.hashCode ^ files.hashCode ^ started.hashCode;
+  int get hashCode =>
+      text.hashCode ^ files.hashCode ^ started.hashCode ^ communities.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3039,7 +4572,8 @@ class UnsentPost {
           runtimeType == other.runtimeType &&
           text == other.text &&
           files == other.files &&
-          started == other.started;
+          started == other.started &&
+          communities == other.communities;
 }
 
 enum UnsentStage {

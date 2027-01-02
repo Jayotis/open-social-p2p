@@ -110,7 +110,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         before: listed.next,
         limit: _page,
       );
-      listed.posts.addAll(page.posts);
+      listed.posts.addAll(_node.readNow(page.posts));
       listed.next = page.next;
       listed.done = page.next == null;
     } catch (e) {

@@ -66,6 +66,7 @@
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{
+    ObjectId,
     community::{CommunityId, ThreadId},
     reply::ReplyFacts,
 };
@@ -531,7 +532,7 @@ pub(super) fn forget(tx: &Transaction, community: &str) -> Result<()> {
         "DELETE FROM community_threads_read WHERE community = ?1",
         params![community],
     )?;
-    Ok(())
+    super::community_lists::forget(tx, community)
 }
 
 /// The threads of `community` that hold replies counted as opened, the
@@ -855,6 +856,46 @@ impl Db {
             .query_row(params![community.to_string(), thread.to_string()], |r| {
                 r.get(0)
             })?)
+    }
+
+    /// Whether this node holds `reply` in `thread`, taken back by its author
+    /// or not.
+    pub(crate) fn reply_in(&self, thread: &ThreadId, reply: &ObjectId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM community_replies WHERE id = ?1 AND thread = ?2)",
+            )?
+            .query_row(params![reply.to_string(), thread.to_string()], |r| r.get(0))?)
+    }
+
+    /// Whether `reply`, one of `thread`, came and waits for what it names to
+    /// be checked.
+    pub(crate) fn reply_waits_in(&self, thread: &ThreadId, reply: &ObjectId) -> Result<bool> {
+        Ok(self
+            .waiting_reply(reply)?
+            .is_some_and(|facts| facts.thread == *thread))
+    }
+
+    /// Who wrote `reply`, if it's stored here or waits.
+    pub(crate) fn community_author_of(&self, reply: &ObjectId) -> Result<Option<iroh::PublicKey>> {
+        Ok(match self.community_record_actor(reply)? {
+            Some(author) => Some(author),
+            None => self.waiting_reply(reply)?.map(|facts| facts.author),
+        })
+    }
+
+    fn waiting_reply(&self, reply: &ObjectId) -> Result<Option<ReplyFacts>> {
+        let signed: Option<String> = self
+            .conn()
+            .prepare_cached("SELECT signed FROM community_pending WHERE id = ?1")?
+            .query_row(params![reply.to_string()], |r| r.get(0))
+            .optional()?;
+        let Some(signed) = signed else {
+            return Ok(None);
+        };
+        let record = super::community_writer::parsed(&signed)?;
+        Ok(ReplyFacts::of(*reply, &record))
     }
 
     /// `community`'s horizon, if this node has listed its discussion:
@@ -2202,5 +2243,35 @@ pub(in crate::db) mod tests {
         assert!(counts_as_opened(&db.conn(), &c, &thread, at(3)).unwrap());
         assert!(counts_as_opened(&db.conn(), &c, &thread, at(30)).unwrap());
         assert!(!counts_as_opened(&db.conn(), &c, &thread, at(30) + 1).unwrap());
+    }
+
+    /// A reply that came and waits, here for its author's declaration: it's
+    /// told apart from one that isn't here, in its own thread only, and its
+    /// author is known. Once what it waits for comes, it's held.
+    #[test]
+    fn a_reply_that_waits_is_told_from_one_that_is_not_here() {
+        let t = talk();
+        let (_dir, db) = listening(&t);
+        let beans = another(&t, &db, "Beans");
+        let now = at(5);
+        let declared = declare(&t.w.kim, &t, at(1));
+        let basis = Some(osp_proto::standing::IssuerBasis::Founding);
+        let said = say(&t.w.kim, &t, None, &declared, basis, "Mine too", now);
+        let id = said.0.id();
+        let (waits, whose) = (
+            |thread| db.reply_waits_in(thread, &id).unwrap(),
+            || db.community_author_of(&id).unwrap(),
+        );
+        assert!(!waits(&t.thread) && whose().is_none());
+        hear(&db, &said, now).unwrap();
+        assert!(!held(&db, &said.0));
+        assert!(waits(&t.thread) && !waits(&beans.thread));
+        assert!(!db.reply_in(&t.thread, &id).unwrap());
+        assert_eq!(whose(), Some(t.w.kim.public()));
+        from_peer(&db, &declared, now).unwrap();
+        assert!(!waits(&t.thread));
+        assert!(db.reply_in(&t.thread, &id).unwrap());
+        assert!(!db.reply_in(&beans.thread, &id).unwrap());
+        assert_eq!(whose(), Some(t.w.kim.public()));
     }
 }

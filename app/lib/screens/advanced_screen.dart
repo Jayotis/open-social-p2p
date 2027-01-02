@@ -194,8 +194,9 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
               SwitchListTile(
                 title: const Text('Show the Front Page'),
                 subtitle: const Text(
-                  'Unfinished: for now it shows only groups your node '
-                  'notices forming around @- tags.',
+                  'Unfinished. Posts and talk in the communities you '
+                  'subscribe to, and groups your node notices forming around '
+                  '@- tags.',
                 ),
                 value: node.frontPage,
                 onChanged: (on) => setState(() => node.setFrontPage(on)),

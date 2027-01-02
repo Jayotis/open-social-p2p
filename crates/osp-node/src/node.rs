@@ -571,6 +571,11 @@ pub(crate) struct Core {
     /// Held while subscribed communities are pulled, so two rounds never
     /// move the same cursor (ADR 0045 §2.4).
     pub pulling_communities: tokio::sync::Mutex<()>,
+    /// Held while communities' files to fetch are picked, and not while
+    /// they come: a round's, and one the owner waits for.
+    pub(crate) picking_files: tokio::sync::Mutex<()>,
+    /// Communities' files that were picked and aren't here yet.
+    pub(crate) on_the_way: crate::community_distribution::OnTheWay,
     /// Held while a subscription changes state and its declaration is
     /// signed, so an unsubscription never misses the declaration it
     /// withdraws (ADR 0047 §4.1); while its check opens or ends or takes
@@ -587,6 +592,9 @@ pub(crate) struct Core {
     /// never both: a round chooses the requests to sign and signs them in
     /// one turn, and the owner's cancel waits for it.
     pub(crate) placing: std::sync::Mutex<()>,
+    /// Whom to ask about people whose profiles this node lacks (ADR 0047,
+    /// amended 2027-01-01).
+    pub(crate) profile_leads: crate::community_authors::ProfileLeads,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -618,6 +626,8 @@ pub(crate) struct Core {
     pub no_node_since: std::sync::Mutex<HashMap<osp_proto::CommunityId, i64>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
+    /// The same for requests for a sponsor, by their post.
+    pub trying_asks: crate::replying::InFlight,
     pub sim: SimSettings,
     /// With `SimSettings::tor_delay`: when the Tor-like circuits to each
     /// node are, or will be, ready.
@@ -643,6 +653,10 @@ pub(crate) struct Core {
     /// owner's own: set only by `osp-sim`, for a shared node (ADR 0048
     /// §5.6). Empty: the owner alone.
     pub day_worker_candidates: Mutex<HashMap<osp_proto::CommunityId, Vec<iroh::PublicKey>>>,
+    /// The words of those identities that this node's endpoint is theirs,
+    /// by who gave each (ADR 0048, 5.1). The owner's own isn't here: it's
+    /// signed as it's asked for.
+    pub day_worker_words: Mutex<HashMap<iroh::PublicKey, osp_proto::SignedObject>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -1065,9 +1079,12 @@ impl Node {
             viewing: Viewing::new(sim.viewing_reuse, viewing::MAX_LIFE).counting(viewing_traffic),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
+            picking_files: tokio::sync::Mutex::new(()),
+            on_the_way: Default::default(),
             subscribing: std::sync::Mutex::new(()),
             checks: Default::default(),
             placing: std::sync::Mutex::new(()),
+            profile_leads: Default::default(),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
@@ -1076,6 +1093,7 @@ impl Node {
             author_turns: Default::default(),
             no_node_since: Default::default(),
             trying_replies: Default::default(),
+            trying_asks: Default::default(),
             sim,
             #[cfg(feature = "sim")]
             tor_ready: Mutex::new(HashMap::new()),
@@ -1088,6 +1106,7 @@ impl Node {
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
             day_worker_candidates: Default::default(),
+            day_worker_words: Default::default(),
             atlas: Default::default(),
         });
 
@@ -1217,6 +1236,7 @@ impl Node {
         let checks = tokio::spawn(crate::community_checks::checks_loop(core.clone()));
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
+        let asks = tokio::spawn(crate::community_asking::tell_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
         let side = tokio::spawn({
             let core = core.clone();
@@ -1240,6 +1260,7 @@ impl Node {
             reshares,
             resharers,
             replies,
+            asks,
             vouches,
             side,
             opened,
@@ -1673,6 +1694,15 @@ impl Node {
         self.core
             .ensure_blob(hash, BlobClass::Cache, declared)
             .await
+    }
+
+    /// `open_blob`, for one opened in a post of `community`.
+    pub async fn open_blob_in(
+        &self,
+        community: &osp_proto::CommunityId,
+        hash: &BlobHash,
+    ) -> Result<u64> {
+        self.core.open_community_file(community, hash).await
     }
 
     /// Downloads a blob of at most `size` bytes from specific nodes into

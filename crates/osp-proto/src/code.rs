@@ -1,33 +1,59 @@
-//! OSP codes (ADR 0039 §4): a profile or a post as one copyable string.
+//! OSP codes (ADR 0039 §4): a profile, a post, or something in a community
+//! as one copyable string.
 //!
 //! - A profile: `osp:person/<invite code>`, the follow ticket with a prefix.
 //! - A post: `osp:post/<post ID>?by=<invite code>`, the post's ID and its
 //!   author's follow ticket.
+//! - A community, a thread in it, or a reply (Doc 46, R6):
+//!   `osp:community/<community ID>[/<post ID>[/<reply ID>]]?from=<nodes>`,
+//!   with the media endpoints of up to [`MAX_CODE_NODES`] nodes that carry
+//!   it, apart by commas.
 //!
-//! A code holds the prefix, an invite code and a post ID, and nothing else.
+//! A code holds those parts and nothing else.
 //! Parsing is strict: a code with parts this version doesn't know is refused,
 //! with a message in plain words, rather than read in part.
 
 use std::{fmt, str::FromStr};
 
-use crate::{object::ObjectId, ticket::FollowTicket};
+use crate::{
+    EndpointId,
+    community::{CommunityId, MAX_CODE_NODES},
+    object::ObjectId,
+    ticket::FollowTicket,
+};
 
 const SCHEME: &str = "osp:";
 const PERSON: &str = "person/";
 const POST: &str = "post/";
 const BY: &str = "by=";
+const COMMUNITY: &str = "community/";
+const FROM: &str = "from=";
 
 /// Longest code `find_in` looks at. A real one is a few hundred characters;
 /// this only stops a huge paste from being decoded.
 const MAX_CODE_LEN: usize = 4096;
 
-/// A shared profile or post.
+/// What's shared: a profile, a post, or something in a community.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OspCode {
     /// Someone's profile: what's needed to follow them.
     Person(FollowTicket),
     /// A post, and how to reach its author to fetch it.
     Post { id: ObjectId, by: FollowTicket },
+    /// A community, and where to read it.
+    Community(CommunityLink),
+}
+
+/// A community, a thread in it or a reply under that, and the nodes it can
+/// be read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityLink {
+    pub community: CommunityId,
+    pub post: Option<ObjectId>,
+    /// Only with a post: the reply in its thread.
+    pub reply: Option<ObjectId>,
+    /// Their media endpoints, at least one.
+    pub from: Vec<EndpointId>,
 }
 
 /// Why a string isn't an OSP code, in words the app can show as they are.
@@ -35,7 +61,7 @@ pub enum OspCode {
 pub enum CodeError {
     /// Doesn't start with `osp:`.
     NotACode,
-    /// `osp:` followed by something other than `person/` or `post/`.
+    /// `osp:` followed by a kind this version doesn't know.
     UnknownKind,
     /// The invite code part doesn't decode.
     BadInvite,
@@ -43,6 +69,11 @@ pub enum CodeError {
     BadPostId,
     /// A post code without `?by=`.
     MissingAuthor,
+    /// The community, or the post or reply in it, isn't 64 hex digits.
+    BadCommunityPart,
+    /// A community code without `?from=`, or with a node in it that isn't
+    /// one.
+    MissingNode,
     /// Anything after the parts a code has: unknown options, a second `?`.
     ExtraParts,
 }
@@ -65,6 +96,14 @@ impl fmt::Display for CodeError {
             }
             Self::MissingAuthor => {
                 "This post code doesn't say who wrote the post, so it can't be fetched. \
+                 Ask for it again."
+            }
+            Self::BadCommunityPart => {
+                "This community code is damaged. \
+                 Check it was copied whole, or ask for it again."
+            }
+            Self::MissingNode => {
+                "This community code doesn't say where to read the community. \
                  Ask for it again."
             }
             Self::ExtraParts => {
@@ -100,11 +139,13 @@ impl OspCode {
         None
     }
 
-    /// Whose code it is: the profile's, or the post's author.
-    pub fn ticket(&self) -> &FollowTicket {
+    /// Whose code it is: the profile's, or the post's author. A community is
+    /// nobody's.
+    pub fn ticket(&self) -> Option<&FollowTicket> {
         match self {
-            Self::Person(ticket) => ticket,
-            Self::Post { by, .. } => by,
+            Self::Person(ticket) => Some(ticket),
+            Self::Post { by, .. } => Some(by),
+            Self::Community(_) => None,
         }
     }
 }
@@ -114,6 +155,17 @@ impl fmt::Display for OspCode {
         match self {
             Self::Person(ticket) => write!(f, "{SCHEME}{PERSON}{ticket}"),
             Self::Post { id, by } => write!(f, "{SCHEME}{POST}{id}?{BY}{by}"),
+            Self::Community(code) => {
+                write!(f, "{SCHEME}{COMMUNITY}{}", code.community)?;
+                if let Some(post) = &code.post {
+                    write!(f, "/{post}")?;
+                    if let Some(reply) = &code.reply {
+                        write!(f, "/{reply}")?;
+                    }
+                }
+                let from: Vec<String> = code.from.iter().map(ToString::to_string).collect();
+                write!(f, "?{FROM}{}", from.join(","))
+            }
         }
     }
 }
@@ -151,8 +203,50 @@ impl FromStr for OspCode {
                 by: parse_invite(invite)?,
             });
         }
+        if let Some(code) = strip_prefix_ci(rest, COMMUNITY) {
+            return parse_community(code).map(Self::Community);
+        }
         Err(CodeError::UnknownKind)
     }
+}
+
+fn parse_community(code: &str) -> Result<CommunityLink, CodeError> {
+    let (path, query) = code.split_once('?').ok_or(CodeError::MissingNode)?;
+    if path.contains('#') || query.contains(['?', '&', '/', '#']) {
+        return Err(CodeError::ExtraParts);
+    }
+    let mut parts = path.split('/');
+    let damaged = |_| CodeError::BadCommunityPart;
+    let community = parts.next().unwrap_or_default().parse().map_err(damaged)?;
+    let post = parts.next().map(str::parse).transpose().map_err(damaged)?;
+    let reply = parts.next().map(str::parse).transpose().map_err(damaged)?;
+    if parts.next().is_some() {
+        return Err(CodeError::ExtraParts);
+    }
+    let nodes = strip_prefix_ci(query, FROM).ok_or(if query.contains('=') {
+        CodeError::ExtraParts
+    } else {
+        CodeError::MissingNode
+    })?;
+    let mut from: Vec<EndpointId> = Vec::new();
+    for node in nodes.split(',') {
+        let node = node
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(|_| CodeError::MissingNode)?;
+        if !from.contains(&node) {
+            from.push(node);
+        }
+    }
+    if from.len() > MAX_CODE_NODES {
+        return Err(CodeError::ExtraParts);
+    }
+    Ok(CommunityLink {
+        community,
+        post,
+        reply,
+        from,
+    })
 }
 
 fn parse_invite(s: &str) -> Result<FollowTicket, CodeError> {
@@ -197,6 +291,81 @@ mod tests {
         assert_eq!(shouted.parse::<OspCode>(), Ok(post.clone()));
         let slashed = post.to_string().replacen("osp:", "osp://", 1);
         assert_eq!(slashed.parse::<OspCode>(), Ok(post));
+    }
+
+    fn community(post: bool, reply: bool, nodes: usize) -> OspCode {
+        OspCode::Community(CommunityLink {
+            community: CommunityId::from_bytes([7; 32]),
+            post: post.then(post_id),
+            reply: reply.then(|| ObjectId::of(b"a reply")),
+            from: (0..nodes).map(|_| SecretKey::generate().public()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_community_a_thread_and_a_reply_round_trip() {
+        for code in [
+            community(false, false, 1),
+            community(true, false, 2),
+            community(true, true, MAX_CODE_NODES),
+        ] {
+            assert_eq!(code.to_string().parse::<OspCode>(), Ok(code.clone()));
+            let shouted = code.to_string().to_uppercase();
+            assert_eq!(shouted.parse::<OspCode>(), Ok(code.clone()));
+            let link = format!("Look: https://osp2p.com/o#{code}.");
+            assert_eq!(OspCode::find_in(&link), Some(code));
+        }
+    }
+
+    /// A community's code holds IDs and where to read it, and is refused
+    /// whole if any part isn't what it has to be.
+    #[test]
+    fn a_damaged_community_code_is_refused_in_plain_words() {
+        let id = CommunityId::from_bytes([7; 32]);
+        let (post, node) = (post_id(), SecretKey::generate().public());
+        let many = vec![node.to_string(); 2].join(",");
+        let too_many = (0..=MAX_CODE_NODES)
+            .map(|_| SecretKey::generate().public().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        // The same node twice is one.
+        let twice: OspCode = format!("osp:community/{id}?from={many}").parse().unwrap();
+        assert_eq!(twice.to_string(), format!("osp:community/{id}?from={node}"));
+        let cases = [
+            (format!("osp:community/{id}"), CodeError::MissingNode),
+            (format!("osp:community/{id}?"), CodeError::MissingNode),
+            (format!("osp:community/{id}?from="), CodeError::MissingNode),
+            (format!("osp:community/{id}?from=x"), CodeError::MissingNode),
+            (
+                format!("osp:community/abc?from={node}"),
+                CodeError::BadCommunityPart,
+            ),
+            (
+                format!("osp:community/{id}/abc?from={node}"),
+                CodeError::BadCommunityPart,
+            ),
+            (
+                format!("osp:community/{id}/?from={node}"),
+                CodeError::BadCommunityPart,
+            ),
+            (
+                format!("osp:community/{id}/{post}/{post}/{post}?from={node}"),
+                CodeError::ExtraParts,
+            ),
+            (
+                format!("osp:community/{id}?from={node}&x=1"),
+                CodeError::ExtraParts,
+            ),
+            (format!("osp:community/{id}?x=1"), CodeError::ExtraParts),
+            (
+                format!("osp:community/{id}?from={too_many}"),
+                CodeError::ExtraParts,
+            ),
+        ];
+        for (code, want) in cases {
+            assert_eq!(code.parse::<OspCode>(), Err(want), "{code}");
+            assert!(want.to_string().ends_with('.'), "{want}");
+        }
     }
 
     /// Gate (ADR 0039): a code holds only the prefix, an invite code and a

@@ -34,7 +34,12 @@
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, PublicKey};
-use osp_proto::{ObjectId, SignedObject, community::CommunityId, reply::ReplyText};
+use osp_proto::{
+    ObjectId, SignedObject,
+    community::CommunityId,
+    reply::ReplyText,
+    rpc::{NotShown, VisitInfo},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
@@ -614,6 +619,39 @@ impl Db {
         })
     }
 
+    /// Why the owner isn't shown a reply read on a visit: they blocked who
+    /// wrote it, or the project's hide list holds it.
+    pub(crate) fn visited_not_shown(&self, reply: &Visited) -> Result<Option<NotShown>> {
+        let obj: SignedObject =
+            serde_json::from_str(&reply.signed).context("corrupt cached record")?;
+        self.post_not_shown(&obj)
+    }
+
+    /// The communities with a cache, the one read most lately first, each
+    /// with when it goes, `keeps_ms` after it was begun. Their names are in
+    /// their founding records.
+    pub(crate) fn visits(&self, keeps_ms: i64) -> Result<Vec<VisitInfo>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT community, source, bytes, began_ms FROM visited_communities
+             ORDER BY read_ms DESC, community",
+        )?;
+        let rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(community, source, bytes, began_ms)| {
+                Ok(VisitInfo {
+                    community: community.parse().context("a stored community")?,
+                    name: None,
+                    from: source.parse().context("a stored endpoint")?,
+                    bytes: bytes.max(0) as u64,
+                    until_ms: began_ms + keeps_ms,
+                })
+            })
+            .collect()
+    }
+
     /// Everything a visit of `community` cached goes.
     pub(crate) fn forget_visit(&self, community: &CommunityId) -> Result<()> {
         let conn = self.conn();
@@ -623,14 +661,18 @@ impl Db {
         Ok(())
     }
 
-    /// The caches begun more than `keeps_ms` before `now` go, whole.
-    /// Returns how many communities' caches went.
+    /// The caches begun more than `keeps_ms` before `now` go, whole, and so
+    /// do those of communities the owner subscribes to by now: they're read
+    /// from the node's own store. Returns how many communities' caches went.
     pub(crate) fn expire_visits(&self, keeps_ms: i64, now: i64) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let past: Vec<String> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT community FROM visited_communities WHERE began_ms + ?1 <= ?2",
+                "SELECT community FROM visited_communities
+                 WHERE began_ms + ?1 <= ?2
+                    OR community IN (SELECT community FROM community_subscriptions
+                                     WHERE state <> 'checking')",
             )?;
             stmt.query_map(params![keeps_ms, now], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
@@ -647,7 +689,7 @@ impl Db {
 mod tests {
     use super::*;
     use crate::db::community_placements::tests::{HOUR, World, at, place, post, world, writer};
-    use crate::db::community_walk::tests::key;
+    use crate::db::community_walk::tests::{key, subscribed};
 
     const DAY: i64 = 24 * HOUR;
     /// Room nothing here comes near.
@@ -983,5 +1025,23 @@ mod tests {
         assert!(db.visited(&bread.id()).unwrap().is_some(), "an hour left");
         assert_eq!(db.expire_visits(DAY, began + DAY + HOUR).unwrap(), 1);
         assert_eq!(db.visit_cache().unwrap(), Default::default());
+    }
+
+    /// Lee looks at Gardeners and subscribes: what the visit read goes, and
+    /// what he read of another community stays its day.
+    #[test]
+    fn a_visits_cache_goes_once_he_subscribes() {
+        let w = world();
+        let (_dir, db) = open();
+        let (gardeners, bakers) = (w.c, CommunityId::from_bytes([9; 32]));
+        let (from, began) = (key(98).public(), at(3));
+        for c in [gardeners, bakers] {
+            assert!(db.visit_began(&c, &w.found, from, began, ROOMY).unwrap());
+        }
+        assert_eq!(db.expire_visits(DAY, began).unwrap(), 0);
+        subscribed(&db, &w.found, &gardeners);
+        assert_eq!(db.expire_visits(DAY, began).unwrap(), 1);
+        assert!(db.visit_source(&gardeners).unwrap().is_none());
+        assert!(db.visit_source(&bakers).unwrap().is_some());
     }
 }

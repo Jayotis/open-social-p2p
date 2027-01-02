@@ -630,23 +630,44 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
-            if from.is_some() {
+            if let Some(from) = from {
                 // Someone suggested as a Writer, for a moderator to look at
                 // (ADR 0048 §5.7).
                 self.tell_nomination(obj.id(), &record.community_of(obj.id()), &record)?;
-                self.author_heard(obj)?;
+                self.author_heard(obj, from, looked_for)?;
             }
+        } else if let (true, Some(from)) = (looked_for, from)
+            && let Ok(Payload::Community(record)) = obj.stored_payload()
+        {
+            // It may be stored later, by itself: `from` isn't asked about
+            // its author then either.
+            let community = record.community_of(obj.id());
+            (self.profile_leads).looked(&community, record.actor, &[from], now_ms());
         }
         Ok(received)
     }
 
-    /// The record `obj` of an author's came from a peer and is stored:
-    /// she's back (part F).
-    pub(crate) fn author_heard(&self, obj: &SignedObject) -> Result<()> {
-        if let Ok(Payload::Community(record)) = obj.stored_payload()
-            && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
-        {
-            self.author_back(&record.actor, back)?;
+    /// The record `obj` of an author's came from the peer `from` and is
+    /// stored: she's back (part F), and `from` is whom to ask about her if
+    /// this node lacks her profile. If it came because this node's owner
+    /// looked for it, `from` is whom not to ask (`community_authors`).
+    pub(crate) fn author_heard(
+        &self,
+        obj: &SignedObject,
+        from: EndpointId,
+        looks: bool,
+    ) -> Result<()> {
+        if let Ok(Payload::Community(record)) = obj.stored_payload() {
+            let community = record.community_of(obj.id());
+            match looks {
+                true => self
+                    .profile_leads
+                    .looked(&community, record.actor, &[from], now_ms()),
+                false => self.note_profile_lead(&community, &record, from)?,
+            }
+            if let Some(back) = osp_proto::parse_rfc3339_ms(&record.published) {
+                self.author_back(&record.actor, back)?;
+            }
         }
         Ok(())
     }
@@ -895,6 +916,15 @@ impl Core {
                 )?;
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
+                // How far some node was given this one's list of replies:
+                // the owner is told that a new one waits until then (Doc
+                // 46, R3). Nothing of who asked, or when.
+                if *scope == Scope::Discussion
+                    && let Some(last) = records.last()
+                    && let Err(e) = self.db.talk_read(community, last.seq)
+                {
+                    debug!("noting a read of the list of replies: {e:#}");
+                }
                 // Some node has read this one's list of the community's
                 // posts to its end: an author's node signs a placement
                 // only where a witness could see it (ADR 0049, 6.1). The
@@ -1523,10 +1553,23 @@ impl Core {
     /// (amended 2026-12-13, second, part 2), and is checked against its
     /// hash; if the subscription is paused or ended meanwhile,
     /// the fetch is cancelled.
-    async fn fetch_community_files(
+    pub(crate) async fn fetch_community_files(
         &self,
         community: &CommunityId,
         budget: &mut crate::community_copies::Budget,
+    ) -> Result<()> {
+        self.fetch_files(community, budget, None).await
+    }
+
+    /// `fetch_community_files`, or with `only` that one file, which the
+    /// owner opened and waits for. That one comes beside a round: files are
+    /// picked one pick at a time, and then each goes its own way, so a round
+    /// never waits for the owner's file, nor the owner for a round's.
+    pub(crate) async fn fetch_files(
+        &self,
+        community: &CommunityId,
+        budget: &mut crate::community_copies::Budget,
+        only: Option<&osp_proto::BlobHash>,
     ) -> Result<()> {
         if !self.db.subscription_active(community)? {
             return Ok(());
@@ -1534,8 +1577,14 @@ impl Core {
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
+        let picking = self.picking_files.lock().await;
         for (f, room_for) in self
-            .files_to_distribute(community, budget, MAX_FILES_AT_ONCE)
+            .files_to_distribute(
+                community,
+                budget,
+                only.map_or(MAX_FILES_AT_ONCE, |_| 1),
+                only,
+            )
             .await?
         {
             let (blob, size) = (f.blob, f.size);
@@ -1656,7 +1705,9 @@ impl Core {
             // Copies go for it only as its checked bytes come (ADR 0047,
             // amended 2026-12-11: when copies go).
             let making = room_for.map(std::sync::Mutex::new);
+            let coming = self.on_the_way.begins(community, &blob, size);
             fetches.push(async move {
+                let _coming = coming;
                 let watch = |added: u64| {
                     making.as_ref().is_none_or(|m| {
                         let mut room = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1766,6 +1817,7 @@ impl Core {
                 }
             });
         }
+        drop(picking);
         n0_future::join_all(fetches).await;
         // What went for the fetches' room, off the disk now.
         let freed = std::mem::take(
@@ -3828,6 +3880,50 @@ impl Pull<'_> {
             stored,
             unkept,
         })
+    }
+
+    /// The one reply `reply`, for an owner who opened a link to it (Doc 46,
+    /// R6): itself and the path above it, checked and taken as what an
+    /// opened thread's page brings is. Whether the peer sent it.
+    pub(crate) async fn one_reply(&self, reply: ObjectId, pulled: &mut Pulled) -> Result<bool> {
+        let record = HeldRecord::bare(0, reply, "reply");
+        let mut left = Unsettled::default();
+        let mut path_pages = MAX_PATH_PAGES;
+        let fetched = self
+            .fetch_talk(
+                AskedAs::Thread,
+                &[&record],
+                &HashMap::new(),
+                pulled,
+                &mut left,
+            )
+            .await;
+        // By now it's known whose it is and when it was written, as a list's
+        // entry would say.
+        let record = match left.hand.of(&reply) {
+            Some(obj) => HeldRecord {
+                author: Some(obj.signer()),
+                published_ms: match obj.stored_payload() {
+                    Ok(Payload::Community(r)) => osp_proto::parse_rfc3339_ms(&r.published),
+                    _ => None,
+                },
+                ..record
+            },
+            None => record,
+        };
+        let completed = match fetched {
+            Ok(()) => {
+                let asked = std::slice::from_ref(&record);
+                self.complete(asked, |_| false, &mut path_pages, pulled, &mut left)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = completed {
+            self.stopped(left);
+            return Err(e);
+        }
+        Ok(pulled.fetched > 0)
     }
 
     /// Fetches the signed deletes this peer listed of records this node

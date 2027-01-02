@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../blocking.dart';
+import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
 import '../osp_codes.dart';
 import '../report.dart';
+import '../screens/ask_sponsor_screen.dart';
 import '../screens/image_screen.dart';
 import '../screens/player_screen.dart';
 import '../screens/profile_screen.dart';
@@ -15,6 +17,8 @@ import 'delete_bar.dart';
 import 'like_button.dart';
 import 'person_avatar.dart';
 import 'post_action.dart';
+import 'post_places.dart';
+import 'where_to_post.dart';
 
 /// One post in the feed: author, text, photos and videos, and reshare.
 class PostCard extends StatelessWidget {
@@ -67,6 +71,49 @@ class PostCard extends StatelessWidget {
     }
   }
 
+  /// Her post goes to a community as well: its line under it says how it
+  /// stands there.
+  Future<void> _postIn(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final to = await pickCommunity(context, node, post: post.id);
+    if (to == null) return;
+    if (to.may == CommunityMayPost.needsSponsor) {
+      if (!context.mounted) return;
+      final ask = await askSponsor(
+        context,
+        node,
+        community: to.id,
+        name: to.name,
+        post: post,
+      );
+      // Without one she may have gone back while it was on its way.
+      if (ask != null) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(askedNowWords(ask, to.name))),
+        );
+      }
+    } else {
+      try {
+        await node.app.communityPlace(id: to.id, post: post.id);
+      } catch (e) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              "Couldn't post it in ${to.name}: ${describeError(e)}",
+            ),
+          ),
+        );
+        return;
+      }
+    }
+    try {
+      await node.readPlaces(post.id);
+    } catch (e) {
+      // It's asked for. The next look at her posts says how it stands.
+      debugPrint("Couldn't ask where a post stands: $e");
+    }
+  }
+
   /// Deletes the owner's post or reshare [id] after a minute, with an undo
   /// meanwhile, saying first what deleting does (ADR 0019).
   Future<void> _delete(BuildContext context, String id) async {
@@ -74,25 +121,27 @@ class PostCard extends StatelessWidget {
     final what = reshare ? 'your reshare' : 'your post';
     final sure = await showModalBottomSheet<bool>(
       context: context,
+      // With large letters, and a post in communities, it's a long text.
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: Text('Delete $what'),
-              subtitle: Text(
-                reshare
-                    ? 'It goes from the feeds of those who follow you, and '
-                          "your node stops hosting the post's media."
-                    : 'Nodes running this software drop it, and its photos '
-                          'and videos, as they hear: within minutes for those '
-                          "online. Copies people saved stay. It can't be "
-                          'undone once sent.',
-              ),
-              onTap: () => Navigator.pop(context, true),
+        child: SingleChildScrollView(
+          child: ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: Text('Delete $what'),
+            subtitle: Text(
+              reshare
+                  ? 'It goes from the feeds of those who follow you, and '
+                        "your node stops hosting the post's media."
+                  : [
+                      'Nodes running this software drop it, and its photos '
+                          'and videos, as they hear: within minutes for '
+                          'those online. Copies people saved stay. It '
+                          "can't be undone once sent.",
+                      ?deleteTakesOutWords(node.placesOf(post)),
+                    ].join(' '),
             ),
-          ],
+            onTap: () => Navigator.pop(context, true),
+          ),
         ),
       ),
     );
@@ -199,6 +248,7 @@ class PostCard extends StatelessWidget {
                   icon: Icon(Icons.more_horiz, color: quiet?.color),
                   onSelected: (choice) => switch (choice) {
                     'delete' => _delete(context, post.deletable!),
+                    'place' => _postIn(context),
                     'report' => openReport(reportUri(post: post.id)),
                     'hide' => blockPost(context, node, post.id),
                     'block' => blockPerson(
@@ -219,6 +269,17 @@ class PostCard extends StatelessWidget {
                         contentPadding: EdgeInsets.zero,
                       ),
                     ),
+                    if (node.frontPage &&
+                        post.authorIdentity == node.paired?.identity)
+                      PopupMenuItem(
+                        value: 'place',
+                        enabled: online,
+                        child: const ListTile(
+                          leading: Icon(Icons.groups_outlined),
+                          title: Text('Post in a community'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
                     if (post.deletable != null)
                       PopupMenuItem(
                         value: 'delete',
@@ -278,7 +339,10 @@ class PostCard extends StatelessWidget {
               ),
             ),
           for (final media in post.media)
-            _MediaTile(node: node, post: post, media: media),
+            MediaTile(node: node, post: post, media: media),
+          // With the Front Page switched off nothing of communities shows.
+          if (node.frontPage && post.authorIdentity == node.paired?.identity)
+            PostPlaces(node: node, post: post),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.xs, 0, Space.xs, Space.xs),
             child: Row(
@@ -313,21 +377,33 @@ class PostCard extends StatelessWidget {
   }
 }
 
-class _MediaTile extends StatelessWidget {
-  const _MediaTile({
+/// A photo, or a video's still, as large as the screen is wide. It opens
+/// whole. Shown, it's fetched by the node if it isn't there yet.
+class MediaTile extends StatelessWidget {
+  const MediaTile({
+    super.key,
     required this.node,
     required this.post,
     required this.media,
+    this.community,
   });
 
   final HomeNode node;
   final Post post;
   final Media media;
 
+  /// The community the post is shown in, whose nodes its files come from.
+  final String? community;
+
   void _open(BuildContext context) {
     final screen = media.isVideo
-        ? PlayerScreen(node: node, post: post, media: media)
-        : ImageScreen(node: node, media: media);
+        ? PlayerScreen(
+            node: node,
+            post: post,
+            media: media,
+            community: community,
+          )
+        : ImageScreen(node: node, media: media, community: community);
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
   }
 
@@ -361,7 +437,11 @@ class _MediaTile extends StatelessWidget {
                 ),
                 if (thumb != null)
                   FutureBuilder<String>(
-                    future: node.mediaUrl(thumb, 'image/webp'),
+                    future: node.mediaUrl(
+                      thumb,
+                      'image/webp',
+                      community: community,
+                    ),
                     builder: (context, url) => url.hasData
                         ? Image.network(
                             url.data!,

@@ -37,11 +37,15 @@ class FakeApp implements OspApp {
     required List<String> files,
   }) => continuePost();
 
+  /// Whether the node answers when a post is discarded.
+  bool hears = true;
+
   @override
-  Future<void> discardPost() async {
+  Future<bool> discardPost() async {
     discards++;
     pending = null;
     if (discardError case final e?) throw e;
+    return hears;
   }
 
   /// What the node says of the unsent post.
@@ -181,7 +185,7 @@ void main() {
 
     app.pending = null;
     app.sending.add(progress(PostStage.done, message: 'post-id'));
-    await settle(tester, files: true);
+    await settle(tester, until: shown(find.text('Posted.')));
     expect(find.text('Posted.'), findsOneWidget);
     expect(find.byType(ComposeScreen), findsNothing);
     expect(
@@ -239,12 +243,28 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await settle(tester);
     await tester.tap(find.text('Discard'));
-    await settle(tester, files: true);
+    await settle(tester, until: shown(find.text('Post discarded.')));
     expect(app.discards, 1);
     expect(find.text('Post discarded.'), findsOneWidget);
     expect(background.last.method, 'stop');
     expect(background.last.arguments, {'sent': false});
     expect(find.byType(ComposeScreen), findsNothing);
+  });
+
+  testWidgets('one the node never answered for is not said to be unpublished', (
+    tester,
+  ) async {
+    app.hears = false;
+    await openUnsent(tester);
+    app.sending.add(progress(PostStage.waiting));
+    await settle(tester);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(find.text(discardWords(heard: false)), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await settle(tester, until: shown(find.text(discardedUnheardWords)));
+    expect(find.text(discardedUnheardWords), findsOneWidget);
+    expect(find.text('Post discarded.'), findsNothing);
   });
 
   testWidgets('a post finishing while "Discard?" is open closes both', (
@@ -276,8 +296,9 @@ void main() {
     await tester.tap(find.text('Discard'));
     await settle(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Discard'));
-    await settle(tester, files: true);
-    expect(find.textContaining('Too late to discard'), findsOneWidget);
+    final late = find.textContaining('Too late to discard');
+    await settle(tester, until: shown(late));
+    expect(late, findsOneWidget);
     expect(find.byType(ComposeScreen), findsNothing);
   });
 
@@ -312,7 +333,7 @@ void main() {
 
     app.pending = null;
     app.sending.add(progress(PostStage.done, message: 'post-id'));
-    await settle(tester, files: true);
+    await settle(tester, until: () => node.unsentPublished);
     expect(node.unsent, isNull);
     expect(node.unsentPublished, isTrue);
     expect(find.text('Posted.'), findsNothing);
@@ -554,12 +575,19 @@ Future<void> waitForPicked(WidgetTester tester) async {
   fail('still adding what was picked');
 }
 
+/// Whether [what] is on the screen, for `settle`.
+bool Function() shown(Finder what) =>
+    () => what.evaluate().isNotEmpty;
+
 /// Lets screens and dialogs come and go. (Progress bars that never stop
-/// moving rule out `pumpAndSettle`.) With [files], first lets file work
-/// finish, which takes real time.
-Future<void> settle(WidgetTester tester, {bool files = false}) async {
-  if (files) {
-    await tester.runAsync(() => Future.delayed(Duration(milliseconds: 100)));
+/// moving rule out `pumpAndSettle`.) What needs files first takes real time,
+/// and more of it on a busy machine: that's waited for [until] it's so.
+Future<void> settle(WidgetTester tester, {bool Function()? until}) async {
+  for (var i = 0; until != null && !until() && i < 250; i++) {
+    await tester.runAsync(
+      () => Future.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
   }
   for (var i = 0; i < 5; i++) {
     await tester.pump(const Duration(milliseconds: 200));

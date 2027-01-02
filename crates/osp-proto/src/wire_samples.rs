@@ -40,13 +40,13 @@ use crate::{
     reply::{Reply, ReplyText},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
-        SocialRequest, SocialResponse,
+        SocialRequest, SocialResponse, SponsorAnswer,
     },
     sponsorship::{Sponsorship, SponsorshipWithdrawal, WriterBasis},
     standing::{IssuerBasis, MembershipReactivation, MembershipVoucher, MembershipWithdrawal},
     types::{
         Announce, Attachment, BlobRef, Delete, EarlierKeys, ForwardDelete, Key, Like, MediaKind,
-        Note, Person, ProfileLink, Undo, Vouch, VouchKind,
+        Note, Person, ProfileLink, Serves, Undo, Vouch, VouchKind,
     },
     work::DayAssignment,
     writer::{ModeratorBasis, Nomination, WriterAcceptance, WriterRecognition, WriterResignation},
@@ -161,6 +161,19 @@ fn kim_profile() -> SignedObject {
             icon: None,
             attachment: Vec::new(),
             published: at(0),
+        }),
+    )
+}
+
+fn kim_note() -> SignedObject {
+    sign(
+        KIM,
+        Payload::Note(Note {
+            actor: key(KIM).public(),
+            content: "Tomatoes are in".into(),
+            published: at(3),
+            attachment: Vec::new(),
+            in_reply_to: None,
         }),
     )
 }
@@ -325,6 +338,18 @@ fn signed_samples() -> Vec<Sample> {
                     actor: kim,
                     object: id(6),
                     published: at(8),
+                }),
+            )
+            .unwrap(),
+        ),
+        signed(
+            "Serves",
+            &SignedObject::sign(
+                &key(KIM),
+                &Payload::Serves(Serves {
+                    actor: kim,
+                    endpoint: key(12).public(),
+                    published: at(3),
                 }),
             )
             .unwrap(),
@@ -618,6 +643,7 @@ fn community_samples() -> Vec<Sample> {
                 declaration: id(33),
                 basis: None,
                 text: ReplyText::new([7; 16], "\u{1F44D}").hash().unwrap(),
+                profile: false,
             }),
         ),
         // A text reply under another, by an author one member's node
@@ -635,6 +661,21 @@ fn community_samples() -> Vec<Sample> {
                 text: ReplyText::new([7; 16], "It looks like blight.")
                     .hash()
                     .unwrap(),
+                profile: false,
+            }),
+        ),
+        // Stage 6.6 (ADR 0047, amended 2027-01-01): its author agreed that
+        // their profile goes with it here.
+        (
+            "Reply with its author's yes",
+            KIM,
+            CommunityBody::Reply(Reply {
+                thread: ThreadId::from_bytes([55; 32]),
+                parent: None,
+                declaration: id(33),
+                basis: Some(IssuerBasis::Founding),
+                text: ReplyText::new([7; 16], "Mine too").hash().unwrap(),
+                profile: true,
             }),
         ),
         // Stage 6.3 (ADR 0049): a post taken out of a community, a
@@ -828,6 +869,30 @@ fn message_samples() -> Vec<Sample> {
             },
         ),
         sent(
+            "Social AskSponsor",
+            &Sq::AskSponsor {
+                community: c,
+                post: kim_note(),
+                profile: profile(),
+                note: "Could you have a look?".into(),
+                open_ms: 1_209_600_000,
+            },
+        ),
+        sent(
+            "Social AskSponsorBack",
+            &Sq::AskSponsorBack {
+                community: c,
+                post: id(4),
+            },
+        ),
+        sent(
+            "Social NotSponsored",
+            &Sq::NotSponsored {
+                community: c,
+                post: id(4),
+            },
+        ),
+        sent(
             "Social Endpoints",
             &Sq::Endpoints {
                 direct: Some(bound(EndpointKind::Direct, 13)),
@@ -962,6 +1027,18 @@ fn message_samples() -> Vec<Sample> {
                     vouch: vouch.clone(),
                     profile: profile(),
                 }],
+            },
+        ),
+        sent(
+            "Social answer SponsorAsked",
+            &Sr::SponsorAsked {
+                answer: SponsorAnswer::Asked,
+            },
+        ),
+        sent(
+            "Social answer SponsorAsked, one is open",
+            &Sr::SponsorAsked {
+                answer: SponsorAnswer::OneOpen,
             },
         ),
         sent(
@@ -1231,7 +1308,14 @@ fn message_samples() -> Vec<Sample> {
             "Community answer Worker",
             &Cr::Worker {
                 assignment: DayAssignment::sign(&key(12), c, 20_797, kim),
-                profile: profile(),
+                word: sign(
+                    KIM,
+                    Payload::Serves(Serves {
+                        actor: kim,
+                        endpoint: key(12).public(),
+                        published: at(3),
+                    }),
+                ),
             },
         ),
         sent(

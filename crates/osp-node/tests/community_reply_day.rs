@@ -72,11 +72,12 @@ async fn a_days_two_counts_hold_when_its_author_becomes_a_member_and_when_she_la
         .unwrap();
     hears(&jo, community, &[&alice, &alice]).await;
 
-    // Ten before she's a member: three emoji, then Alice's node vouches
+    // Ten before she's a member: three in emoji (two in each, as one alone
+    // would be the same reaction each time), then Alice's node vouches
     // for hers, and seven in words.
     let mut first_day = Vec::new();
     for _ in 0..3 {
-        first_day.push(reply(&jo, community, tomatoes, None, "🌱").await);
+        first_day.push(reply(&jo, community, tomatoes, None, "🌱🌱").await);
     }
     // A voucher waits on its signer's node for its subject's declaration,
     // which comes with her first reply: Alice's node hears Jo's first, and
@@ -96,7 +97,7 @@ async fn a_days_two_counts_hold_when_its_author_becomes_a_member_and_when_she_la
         first_day.push(reply(&jo, community, tomatoes, None, &text).await);
     }
     refused(&jo, say(community, tomatoes, None, "Row 8"), "ten a day").await;
-    refused(&jo, say(community, tomatoes, None, "🌱"), "ten a day").await;
+    refused(&jo, say(community, tomatoes, None, "🌱🌱"), "ten a day").await;
 
     // A member the same day: Kim's node vouches for hers too, and her
     // node goes on signing. Neither count started over: these are a
@@ -159,9 +160,9 @@ async fn a_days_two_counts_hold_when_its_author_becomes_a_member_and_when_she_la
     )
     .await;
     for _ in 0..10 {
-        last_day.push(reply(&jo, community, tomatoes, None, "🍅").await);
+        last_day.push(reply(&jo, community, tomatoes, None, "🍅🍅").await);
     }
-    refused(&jo, say(community, tomatoes, None, "🍅"), "ten a day").await;
+    refused(&jo, say(community, tomatoes, None, "🍅🍅"), "ten a day").await;
 
     // Kim's node and Bob's hold the same twenty-two, each standing as it
     // did when it was signed.

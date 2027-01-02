@@ -140,6 +140,20 @@ pub(super) fn owner_standing(
 }
 
 impl Db {
+    /// Where `owner` stands in `community` at `now`.
+    pub(crate) fn owner_standing_now(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        now: i64,
+    ) -> Result<osp_proto::standing::Standing> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let standing = owner_standing(&tx, community, owner, now)?;
+        tx.commit()?;
+        Ok(standing)
+    }
+
     /// Before the owner nominates `subject`: a member now.
     pub(crate) fn check_nominate(
         &self,

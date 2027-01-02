@@ -8,8 +8,8 @@ use std::{collections::HashMap, path::Path, sync::Mutex, time::UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
 use osp_proto::{
-    Announce, BlobHash, BoundEndpoint, Delete, EarlierKeys, EndpointBinding, EndpointKind, Key,
-    Note, ObjectId, Payload, Person, SignedObject,
+    Announce, BlobHash, BoundEndpoint, CommunityId, Delete, EarlierKeys, EndpointBinding,
+    EndpointKind, Key, Note, ObjectId, Payload, Person, SignedObject,
     machine::{ListingEntry, ListingItem, MAX_LISTING_PAGE_BYTES, MachineRecord},
     rpc::{FollowInfo, PeerCounts, StorageInfo, Upload, UploadId},
     universe::{EVENT_HOURS, Event, EventWhat},
@@ -26,6 +26,7 @@ mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
 pub(crate) mod community_announce;
+pub(crate) mod community_asking;
 pub(crate) mod community_authors;
 pub(crate) mod community_behind;
 pub(crate) mod community_budget;
@@ -43,8 +44,10 @@ pub(crate) mod community_level;
 #[cfg(test)]
 mod community_level_cost;
 pub(crate) mod community_line;
+pub(crate) mod community_lists;
 pub(crate) mod community_peers;
 pub(crate) mod community_placements;
+pub(crate) mod community_posting;
 pub(crate) mod community_reading;
 pub(crate) mod community_reopened;
 pub(crate) mod community_replies;
@@ -56,6 +59,7 @@ pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;
 pub(crate) mod community_writer;
+pub(crate) mod community_writing;
 #[cfg(feature = "sim")]
 pub(crate) mod discussion_gone;
 pub(crate) mod evidence;
@@ -2103,6 +2107,16 @@ const MIGRATIONS: &[&str] = &[
     // was ahead of this node's clock: what a start needs to know them by
     // (ADR 0049, amended 2026-12-31).
     community_horizon::TRACES_STEP,
+    // What the app lists of communities' posts and threads (Doc 46): how
+    // far the owner had seen a thread, and replies read in order of date.
+    community_lists::LISTS_STEP,
+    // What goes with a reply written in the app (Doc 46): whether its
+    // author's profile does, and whether a node has read it.
+    community_writing::WRITING_STEP,
+    // The communities a post whose files are on their way is for (Doc 46).
+    community_posting::POSTING_STEP,
+    // Asking for a sponsor, and being asked (ADR 0048, 5.5).
+    community_asking::ASKING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2134,9 +2148,10 @@ CREATE TABLE community_live (
     seq          INTEGER NOT NULL
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
-CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
-CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
-    WHERE scope = 'content';
+CREATE INDEX community_live_posts ON community_live(community, actor, published_ms)
+    WHERE kind IN ('placement', 'fixture_note');
+CREATE INDEX community_live_posts_by_actor ON community_live(actor, community)
+    WHERE kind IN ('placement', 'fixture_note');
 CREATE TABLE community_media (
     record       TEXT NOT NULL,
     community    TEXT NOT NULL,
@@ -2483,7 +2498,12 @@ pub struct UploadRow {
     pub state: UploadState,
     /// When it last started, stopped or changed state.
     pub updated_ms: i64,
+    /// The communities its post goes to (Doc 46, R4).
+    pub communities: Vec<CommunityId>,
 }
+
+/// Why nothing comes of an upload its owner discarded.
+pub(crate) const DISCARDED: &str = "you discarded this post";
 
 /// How far an upload got.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2648,6 +2668,7 @@ impl Db {
         debug_assert_eq!(differing, 0, "record totals differed from their rows");
         community_level::keep(&conn)?;
         community_horizon::keep(&conn)?;
+        community_lists::functions(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
@@ -2769,6 +2790,11 @@ impl Db {
         ensure!(
             !matches!(payload, Payload::Like(_) | Payload::Undo(_)),
             "a like isn't kept among objects"
+        );
+        // Said to one node at a time, and kept by none (ADR 0048, 5.1).
+        ensure!(
+            !matches!(payload, Payload::Serves(_)),
+            "whose an endpoint is isn't kept among objects"
         );
         // Kept in the community store (ADR 0045), never among objects.
         ensure!(
@@ -6081,17 +6107,24 @@ impl Db {
         id: &UploadId,
         content: &str,
         files: &[Upload],
+        communities: &[CommunityId],
         now: i64,
     ) -> Result<bool> {
+        let communities = match communities {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
         let n = self.conn().execute(
-            "INSERT OR IGNORE INTO uploads (device, id, content, files, state, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, 'receiving', ?5)",
+            "INSERT OR IGNORE INTO uploads
+                 (device, id, content, files, state, updated_ms, communities)
+             VALUES (?1, ?2, ?3, ?4, 'receiving', ?5, ?6)",
             params![
                 device.to_string(),
                 id.to_string(),
                 content,
                 serde_json::to_string(files)?,
-                now
+                now,
+                communities
             ],
         )?;
         Ok(n > 0)
@@ -6100,7 +6133,7 @@ impl Db {
     pub fn upload(&self, device: &EndpointId, id: &UploadId) -> Result<Option<UploadRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT device, id, content, files, state, outcome, updated_ms FROM uploads
+            "SELECT device, id, content, files, state, outcome, updated_ms, communities FROM uploads
              WHERE device = ?1 AND id = ?2",
         )?;
         stmt.query_row(params![device.to_string(), id.to_string()], upload_columns)
@@ -6113,14 +6146,16 @@ impl Db {
     pub fn uploads(&self) -> Result<Vec<UploadRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT device, id, content, files, state, outcome, updated_ms FROM uploads
+            "SELECT device, id, content, files, state, outcome, updated_ms, communities FROM uploads
              ORDER BY updated_ms, rowid",
         )?;
         let rows = stmt.query_map([], upload_columns)?;
         rows.map(|r| parse_upload(r?)).collect()
     }
 
-    /// Changes an upload's state, and when it last changed.
+    /// Changes an upload's state, and when it last changed. Once it's
+    /// finished what the post says isn't kept here: the post has it, until
+    /// its owner deletes that.
     pub fn set_upload_state(
         &self,
         device: &EndpointId,
@@ -6128,11 +6163,20 @@ impl Db {
         state: &UploadState,
         now: i64,
     ) -> Result<()> {
-        let (state, outcome) = state.to_columns();
+        set_upload_state(&self.conn(), device, id, state, now)
+    }
+
+    /// The owner discarded the upload `id` of `device`'s, which this node may
+    /// never have heard of: what comes of it after this, as from a request
+    /// that was overtaken on the way, is refused.
+    pub fn discard_upload(&self, device: &EndpointId, id: &UploadId, now: i64) -> Result<()> {
         self.conn().execute(
-            "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5
-             WHERE device = ?1 AND id = ?2",
-            params![device.to_string(), id.to_string(), state, outcome, now],
+            "INSERT INTO uploads (device, id, content, files, state, outcome, updated_ms)
+             VALUES (?1, ?2, '', '[]', 'failed', ?3, ?4)
+             ON CONFLICT (device, id) DO UPDATE SET
+                 content = '', state = 'failed', outcome = excluded.outcome,
+                 updated_ms = excluded.updated_ms",
+            params![device.to_string(), id.to_string(), DISCARDED, now],
         )?;
         Ok(())
     }
@@ -6287,8 +6331,44 @@ impl Db {
     }
 }
 
+/// Changes an upload's state (`Db::set_upload_state`), also as part of
+/// something larger.
+fn set_upload_state(
+    conn: &Connection,
+    device: &EndpointId,
+    id: &UploadId,
+    state: &UploadState,
+    now: i64,
+) -> Result<()> {
+    let finished = state.is_finished();
+    let (state, outcome) = state.to_columns();
+    conn.execute(
+        "UPDATE uploads SET state = ?3, outcome = ?4, updated_ms = ?5,
+             content = CASE WHEN ?6 THEN '' ELSE content END
+         WHERE device = ?1 AND id = ?2",
+        params![
+            device.to_string(),
+            id.to_string(),
+            state,
+            outcome,
+            now,
+            finished
+        ],
+    )?;
+    Ok(())
+}
+
 /// An `uploads` row as stored: device, id, content, files, state, outcome, updated_ms.
-type UploadColumns = (String, String, String, String, String, Option<String>, i64);
+type UploadColumns = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+);
 
 fn upload_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadColumns> {
     Ok((
@@ -6299,11 +6379,12 @@ fn upload_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadColumns> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 fn parse_upload(columns: UploadColumns) -> Result<UploadRow> {
-    let (device, id, content, files, state, outcome, updated_ms) = columns;
+    let (device, id, content, files, state, outcome, updated_ms, communities) = columns;
     Ok(UploadRow {
         device: device.parse()?,
         id: id.parse()?,
@@ -6311,6 +6392,10 @@ fn parse_upload(columns: UploadColumns) -> Result<UploadRow> {
         files: serde_json::from_str(&files)?,
         state: UploadState::from_columns(&state, outcome)?,
         updated_ms,
+        communities: match communities {
+            Some(list) => serde_json::from_str(&list)?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -6903,6 +6988,9 @@ fn migration_step(tx: &rusqlite::Transaction<'_>, version: i64) -> Result<()> {
     }
     if version == 72 {
         community_standing::backfill_recognitions(tx)?;
+    }
+    if MIGRATIONS.get(version as usize - 1) == Some(&community_asking::ASKING_STEP) {
+        community_asking::backfill_sponsored(tx)?;
     }
     // Found by what it is, not by its number: a database without the tag
     // index gets it, built from the posts stored.
@@ -9855,6 +9943,11 @@ pub(crate) mod tests {
                      DROP TABLE community_traces_ahead;
                      DROP TABLE visited_communities; DROP TABLE visited_records;
                      DROP TABLE visited_lists;
+                     DROP TABLE community_looked; DROP TABLE community_talk_read;
+                     DROP TABLE community_said_no;
+                     DROP TABLE community_asks; DROP TABLE community_asked;
+                     DROP TABLE community_asked_hour; DROP TABLE community_sponsored;
+                     ALTER TABLE uploads DROP COLUMN communities;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
