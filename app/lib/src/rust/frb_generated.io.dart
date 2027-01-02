@@ -55,6 +55,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ActivityBand dco_decode_activity_band(dynamic raw);
 
   @protected
+  ActivityCommunity dco_decode_activity_community(dynamic raw);
+
+  @protected
   ActivityItem dco_decode_activity_item(dynamic raw);
 
   @protected
@@ -68,6 +71,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  ActivityCommunity dco_decode_box_autoadd_activity_community(dynamic raw);
 
   @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
@@ -85,6 +91,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCheckState dco_decode_box_autoadd_community_check_state(dynamic raw);
 
   @protected
+  CommunityMembershipState dco_decode_box_autoadd_community_membership_state(
+    dynamic raw,
+  );
+
+  @protected
   CommunityNoReply dco_decode_box_autoadd_community_no_reply(dynamic raw);
 
   @protected
@@ -95,6 +106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityReplyPlace dco_decode_box_autoadd_community_reply_place(dynamic raw);
+
+  @protected
+  CommunityRole dco_decode_box_autoadd_community_role(dynamic raw);
 
   @protected
   CommunityShortOfNodes dco_decode_box_autoadd_community_short_of_nodes(
@@ -200,6 +214,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityDestination dco_decode_community_destination(dynamic raw);
 
   @protected
+  CommunityLeavingState dco_decode_community_leaving_state(dynamic raw);
+
+  @protected
+  CommunityLeft dco_decode_community_left(dynamic raw);
+
+  @protected
+  CommunityList dco_decode_community_list(dynamic raw);
+
+  @protected
   CommunityLook dco_decode_community_look(dynamic raw);
 
   @protected
@@ -210,6 +233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityMayReply dco_decode_community_may_reply(dynamic raw);
+
+  @protected
+  CommunityMembershipState dco_decode_community_membership_state(dynamic raw);
 
   @protected
   CommunityNoReply dco_decode_community_no_reply(dynamic raw);
@@ -242,10 +268,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityReplySent dco_decode_community_reply_sent(dynamic raw);
 
   @protected
+  CommunityRole dco_decode_community_role(dynamic raw);
+
+  @protected
   CommunityShortOfNodes dco_decode_community_short_of_nodes(dynamic raw);
 
   @protected
   CommunityShowsProfile dco_decode_community_shows_profile(dynamic raw);
+
+  @protected
+  CommunityStanding dco_decode_community_standing(dynamic raw);
 
   @protected
   CommunityState dco_decode_community_state(dynamic raw);
@@ -258,6 +290,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityThreadView dco_decode_community_thread_view(dynamic raw);
+
+  @protected
+  CommunityWriterOffer dco_decode_community_writer_offer(dynamic raw);
+
+  @protected
+  CommunityWriterSuggestion dco_decode_community_writer_suggestion(dynamic raw);
 
   @protected
   ConnectedPerson dco_decode_connected_person(dynamic raw);
@@ -352,6 +390,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CommunityDestination> dco_decode_list_community_destination(dynamic raw);
 
   @protected
+  List<CommunityLeft> dco_decode_list_community_left(dynamic raw);
+
+  @protected
   List<CommunityLook> dco_decode_list_community_look(dynamic raw);
 
   @protected
@@ -368,6 +409,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CommunitySub> dco_decode_list_community_sub(dynamic raw);
+
+  @protected
+  List<CommunityWriterOffer> dco_decode_list_community_writer_offer(
+    dynamic raw,
+  );
+
+  @protected
+  List<CommunityWriterSuggestion> dco_decode_list_community_writer_suggestion(
+    dynamic raw,
+  );
 
   @protected
   List<ConnectedPerson> dco_decode_list_connected_person(dynamic raw);
@@ -493,6 +544,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  ActivityCommunity? dco_decode_opt_box_autoadd_activity_community(dynamic raw);
+
+  @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
@@ -512,6 +566,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityMembershipState?
+  dco_decode_opt_box_autoadd_community_membership_state(dynamic raw);
+
+  @protected
   CommunityNoReply? dco_decode_opt_box_autoadd_community_no_reply(dynamic raw);
 
   @protected
@@ -528,6 +586,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityReplyPlace? dco_decode_opt_box_autoadd_community_reply_place(
     dynamic raw,
   );
+
+  @protected
+  CommunityRole? dco_decode_opt_box_autoadd_community_role(dynamic raw);
 
   @protected
   CommunityShortOfNodes? dco_decode_opt_box_autoadd_community_short_of_nodes(
@@ -781,6 +842,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ActivityBand sse_decode_activity_band(SseDeserializer deserializer);
 
   @protected
+  ActivityCommunity sse_decode_activity_community(SseDeserializer deserializer);
+
+  @protected
   ActivityItem sse_decode_activity_item(SseDeserializer deserializer);
 
   @protected
@@ -794,6 +858,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  ActivityCommunity sse_decode_box_autoadd_activity_community(
+    SseDeserializer deserializer,
+  );
 
   @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
@@ -819,6 +888,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityMembershipState sse_decode_box_autoadd_community_membership_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityNoReply sse_decode_box_autoadd_community_no_reply(
     SseDeserializer deserializer,
   );
@@ -835,6 +909,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityReplyPlace sse_decode_box_autoadd_community_reply_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityRole sse_decode_box_autoadd_community_role(
     SseDeserializer deserializer,
   );
 
@@ -970,6 +1049,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityLeavingState sse_decode_community_leaving_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityLeft sse_decode_community_left(SseDeserializer deserializer);
+
+  @protected
+  CommunityList sse_decode_community_list(SseDeserializer deserializer);
+
+  @protected
   CommunityLook sse_decode_community_look(SseDeserializer deserializer);
 
   @protected
@@ -982,6 +1072,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityMayReply sse_decode_community_may_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityMembershipState sse_decode_community_membership_state(
     SseDeserializer deserializer,
   );
 
@@ -1032,6 +1127,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityRole sse_decode_community_role(SseDeserializer deserializer);
+
+  @protected
   CommunityShortOfNodes sse_decode_community_short_of_nodes(
     SseDeserializer deserializer,
   );
@@ -1040,6 +1138,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityShowsProfile sse_decode_community_shows_profile(
     SseDeserializer deserializer,
   );
+
+  @protected
+  CommunityStanding sse_decode_community_standing(SseDeserializer deserializer);
 
   @protected
   CommunityState sse_decode_community_state(SseDeserializer deserializer);
@@ -1054,6 +1155,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityThreadView sse_decode_community_thread_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityWriterOffer sse_decode_community_writer_offer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityWriterSuggestion sse_decode_community_writer_suggestion(
     SseDeserializer deserializer,
   );
 
@@ -1162,6 +1273,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<CommunityLeft> sse_decode_list_community_left(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CommunityLook> sse_decode_list_community_look(
     SseDeserializer deserializer,
   );
@@ -1188,6 +1304,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CommunitySub> sse_decode_list_community_sub(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityWriterOffer> sse_decode_list_community_writer_offer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityWriterSuggestion> sse_decode_list_community_writer_suggestion(
     SseDeserializer deserializer,
   );
 
@@ -1349,6 +1475,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  ActivityCommunity? sse_decode_opt_box_autoadd_activity_community(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
@@ -1372,6 +1503,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityMembershipState?
+  sse_decode_opt_box_autoadd_community_membership_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CommunityNoReply? sse_decode_opt_box_autoadd_community_no_reply(
     SseDeserializer deserializer,
   );
@@ -1388,6 +1525,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityReplyPlace? sse_decode_opt_box_autoadd_community_reply_place(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityRole? sse_decode_opt_box_autoadd_community_role(
     SseDeserializer deserializer,
   );
 
@@ -1678,6 +1820,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_activity_band(ActivityBand self, SseSerializer serializer);
 
   @protected
+  void sse_encode_activity_community(
+    ActivityCommunity self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_activity_item(ActivityItem self, SseSerializer serializer);
 
   @protected
@@ -1691,6 +1839,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_activity_community(
+    ActivityCommunity self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
@@ -1720,6 +1874,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_community_membership_state(
+    CommunityMembershipState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_community_no_reply(
     CommunityNoReply self,
     SseSerializer serializer,
@@ -1740,6 +1900,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_community_reply_place(
     CommunityReplyPlace self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_community_role(
+    CommunityRole self,
     SseSerializer serializer,
   );
 
@@ -1918,6 +2084,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_community_leaving_state(
+    CommunityLeavingState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_left(CommunityLeft self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_community_list(CommunityList self, SseSerializer serializer);
+
+  @protected
   void sse_encode_community_look(CommunityLook self, SseSerializer serializer);
 
   @protected
@@ -1935,6 +2113,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_community_may_reply(
     CommunityMayReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_membership_state(
+    CommunityMembershipState self,
     SseSerializer serializer,
   );
 
@@ -1999,6 +2183,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_community_role(CommunityRole self, SseSerializer serializer);
+
+  @protected
   void sse_encode_community_short_of_nodes(
     CommunityShortOfNodes self,
     SseSerializer serializer,
@@ -2007,6 +2194,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_community_shows_profile(
     CommunityShowsProfile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_standing(
+    CommunityStanding self,
     SseSerializer serializer,
   );
 
@@ -2028,6 +2221,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_community_thread_view(
     CommunityThreadView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_writer_offer(
+    CommunityWriterOffer self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_writer_suggestion(
+    CommunityWriterSuggestion self,
     SseSerializer serializer,
   );
 
@@ -2155,6 +2360,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_community_left(
+    List<CommunityLeft> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_community_look(
     List<CommunityLook> self,
     SseSerializer serializer,
@@ -2187,6 +2398,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_community_sub(
     List<CommunitySub> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_writer_offer(
+    List<CommunityWriterOffer> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_writer_suggestion(
+    List<CommunityWriterSuggestion> self,
     SseSerializer serializer,
   );
 
@@ -2386,6 +2609,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_activity_community(
+    ActivityCommunity? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
@@ -2413,6 +2642,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_community_membership_state(
+    CommunityMembershipState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_community_no_reply(
     CommunityNoReply? self,
     SseSerializer serializer,
@@ -2433,6 +2668,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_community_reply_place(
     CommunityReplyPlace? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_role(
+    CommunityRole? self,
     SseSerializer serializer,
   );
 

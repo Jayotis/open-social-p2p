@@ -262,7 +262,7 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
     // to serve on.
     assert_eq!(lee.community_table_rows().unwrap(), lees_before);
     match lee.handle(ClientRequest::CommunitySubscriptions).await {
-        ClientResponse::Subscriptions { subscriptions } => assert!(subscriptions.is_empty()),
+        ClientResponse::Subscriptions { subscriptions, .. } => assert!(subscriptions.is_empty()),
         other => panic!("{other:?}"),
     }
     let lees = media(&lee).await;

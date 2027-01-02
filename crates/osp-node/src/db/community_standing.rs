@@ -28,6 +28,7 @@ use osp_proto::{
     Payload, SignedObject,
     community::CommunityId,
     object::ObjectId,
+    rpc::{MemberRole, MembershipStatus},
     standing::{
         self, BasisCheck, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status,
         VoucherFacts,
@@ -399,6 +400,49 @@ fn writer_terms(
     Ok(terms)
 }
 
+/// `identity`'s withdrawals and reactivations in `community` held here: at
+/// most a pair a day, as rejoining takes 24 hours.
+fn links_of(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<Vec<LinkFacts>> {
+    tx.prepare(
+        "SELECT id, signed FROM community_records
+         WHERE community = ?1 AND actor = ?2
+           AND kind IN ('membership_withdrawal', 'membership_reactivation')",
+    )?
+    .query_map(params![community.to_string(), identity.to_string()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?
+    .collect::<rusqlite::Result<Vec<_>>>()?
+    .into_iter()
+    .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
+    .collect()
+}
+
+/// When `identity` last left `community` publicly, at or before `t`, by the
+/// links held here. A Writer recognition dated by then ended with it for
+/// good, accepted or not (ADR 0048 §5.4).
+pub(super) fn last_left(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+    t: i64,
+) -> Result<Option<i64>> {
+    let chain = standing::chain(identity, &links_of(tx, community, identity)?);
+    Ok(last_withdrawal(&chain, t))
+}
+
+/// The latest withdrawal of `chain` dated at or before `t`.
+fn last_withdrawal(chain: &[LinkFacts], t: i64) -> Option<i64> {
+    chain
+        .iter()
+        .rev()
+        .find(|l| l.kind == standing::LinkKind::Withdrawal && l.published_ms <= t)
+        .map(|l| l.published_ms)
+}
+
 /// Everything the records and the walk say of `identity` in `c`.
 fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known> {
     let mut k = known_but_writer(tx, c, identity)?;
@@ -436,19 +480,7 @@ fn known_but_writer(tx: &Transaction, c: &Community, identity: &PublicKey) -> Re
             }
         }
     }
-    let links: Vec<LinkFacts> = tx
-        .prepare(
-            "SELECT id, signed FROM community_records
-             WHERE community = ?1 AND actor = ?2
-               AND kind IN ('membership_withdrawal', 'membership_reactivation')",
-        )?
-        .query_map(params![community, who], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
-        .collect::<Result<_>>()?;
+    let links = links_of(tx, &c.id, identity)?;
     // Founding standing, and a fixture's roles, are its members', from
     // activation.
     let since = match c.activation {
@@ -514,7 +546,17 @@ pub(super) fn departure(
     t: i64,
 ) -> Result<Leave> {
     let c = Community::load(tx, community)?;
-    let k = known(tx, &c, owner)?;
+    leave(tx, community, owner, &known(tx, &c, owner)?, t)
+}
+
+/// `departure`, from what the records show of the owner, `k`.
+fn leave(
+    tx: &Transaction,
+    community: &CommunityId,
+    owner: &PublicKey,
+    k: &Known,
+    t: i64,
+) -> Result<Leave> {
     let mut links = k.links.clone();
     for l in own_links(tx, community, owner)? {
         if !links.iter().any(|x| x.id == l.id) {
@@ -548,12 +590,8 @@ pub(super) fn departure(
         link_pending: false,
         ..k.facts()
     };
-    let last_left = chain
-        .iter()
-        .rev()
-        .find(|l| l.kind == standing::LinkKind::Withdrawal && l.published_ms <= t)
-        .map(|l| l.published_ms);
-    let noted = held_ms(tx, community)?.is_some_and(|h| h <= t && last_left.is_none_or(|w| h > w));
+    let left = last_withdrawal(&chain, t);
+    let noted = held_ms(tx, community)?.is_some_and(|h| h <= t && left.is_none_or(|w| h > w));
     Ok(
         if noted || standing::held_since_last_withdrawal(owner, t, &facts) {
             Leave::Public {
@@ -563,6 +601,78 @@ pub(super) fn departure(
             Leave::Private
         },
     )
+}
+
+/// What the owner is told of their own place in a community, by the records
+/// their node holds (ADR 0048 §5.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerView {
+    /// Unsubscribing now would sign a public withdrawal.
+    pub leaving_public: bool,
+    pub status: MembershipStatus,
+    /// What they are as a member, or will be again (`standing::role`). None
+    /// where there's none to tell of (`CommunityMembership::role`).
+    pub role: Option<MemberRole>,
+}
+
+/// The owner's place in `community` at `t`: what leaving takes, and where
+/// their membership stands, from one reading of the records.
+///
+/// The records lose a lapse: the vouchers that showed the membership go 60
+/// days after their dates, or sooner for room. What's left then says
+/// "never", or dates it by an older end, as a founding member's who went on
+/// by vouchers. The node's own note of when it last saw them a member
+/// outlasts those (`membership_held`), so the owner is told that it lapsed,
+/// and the day only while the records still give it. The note itself isn't
+/// told as the day: a node that was off when the membership ran out noted
+/// an earlier one. Standing is read from the records alone, as before.
+pub(super) fn owner_view(
+    tx: &Transaction,
+    community: &CommunityId,
+    owner: &PublicKey,
+    t: i64,
+) -> Result<OwnerView> {
+    let c = Community::load(tx, community)?;
+    let k = known(tx, &c, owner)?;
+    let facts = k.facts();
+    let held = held_ms(tx, community)?.filter(|h| *h <= t);
+    let status = match standing::standing(owner, t, &facts).status {
+        Status::Member { .. } => MembershipStatus::Member,
+        Status::Lapsed { at } => MembershipStatus::Lapsed {
+            at_ms: held.is_none_or(|h| h <= at).then_some(at),
+        },
+        Status::Never if held.is_some() => MembershipStatus::Lapsed { at_ms: None },
+        Status::Withdrawn { since } => {
+            // Their node signs the reactivation at its first round after 24
+            // hours. It makes them a member only if founding standing or
+            // unexpired vouchers would then: otherwise they're back with
+            // nothing, as after a lapse, and mustn't be told an hour.
+            let again = since + standing::REJOIN_AFTER_MS;
+            let member = !k.restricted
+                && standing::valid_until(owner, again.max(t), k.founding, &k.vouchers).is_some();
+            MembershipStatus::Withdrawn {
+                since_ms: since,
+                again_ms: member.then_some(again),
+            }
+        }
+        Status::Restricted => MembershipStatus::Restricted,
+        Status::Pending => MembershipStatus::Pending,
+        Status::Never => MembershipStatus::Never,
+    };
+    let role = match status {
+        MembershipStatus::Pending | MembershipStatus::Never | MembershipStatus::Restricted => None,
+        _ => Some(match standing::role(t, &facts) {
+            Level::Founder => MemberRole::Founder,
+            Level::Moderator => MemberRole::Moderator,
+            Level::Writer => MemberRole::Writer,
+            Level::Reader | Level::Subscriber | Level::Visitor => MemberRole::Reader,
+        }),
+    };
+    Ok(OwnerView {
+        leaving_public: matches!(leave(tx, community, owner, &k, t)?, Leave::Public { .. }),
+        status,
+        role,
+    })
 }
 
 /// The owner's links in `community` its node signed.
@@ -603,12 +713,16 @@ fn held_ms(tx: &Transaction, community: &CommunityId) -> Result<Option<i64>> {
 /// `now`, or up to when it lapsed, as the refreshed table shows: read by
 /// founding standing and vouchers, whatever a restriction says. Kept after
 /// those vouchers go, so leaving later is still known to be public.
+///
+/// True the first time this node sees them a member by vouchers, for them to
+/// be told once (ADR 0048 §5.7): never for a founding member, who was one
+/// from the start, nor for a membership that came back.
 pub(super) fn note_held(
     tx: &Transaction,
     community: &CommunityId,
     owner: &PublicKey,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let row: Option<(String, Option<i64>)> = tx
         .query_row(
             "SELECT status, status_ms FROM community_standing
@@ -618,7 +732,9 @@ pub(super) fn note_held(
         )
         .optional()?;
     let held = match row.as_ref().map(|(s, at)| (s.as_str(), *at)) {
-        Some(("member", _)) => Some(now),
+        // The row was brought up to date a moment ago: it may have run out
+        // since.
+        Some(("member", until)) => Some(until.map_or(now, |until| until.min(now))),
         Some(("lapsed", at)) => at,
         Some(("restricted", _)) => {
             let k = known(tx, &Community::load(tx, community)?, owner)?;
@@ -628,14 +744,18 @@ pub(super) fn note_held(
         }
         _ => None,
     };
-    if let Some(at) = held {
-        tx.execute(
-            "INSERT INTO membership_held (community, held_ms) VALUES (?1, ?2)
-             ON CONFLICT (community) DO UPDATE SET held_ms = max(held_ms, excluded.held_ms)",
-            params![community.to_string(), at],
-        )?;
-    }
-    Ok(())
+    let Some(at) = held else {
+        return Ok(false);
+    };
+    let first = held_ms(tx, community)?.is_none();
+    tx.execute(
+        "INSERT INTO membership_held (community, held_ms) VALUES (?1, ?2)
+         ON CONFLICT (community) DO UPDATE SET held_ms = max(held_ms, excluded.held_ms)",
+        params![community.to_string(), at],
+    )?;
+    Ok(first
+        && row.is_some_and(|(status, _)| status == "member")
+        && !is_member(tx, community, owner)?)
 }
 
 /// The owner's withdrawal a reactivation would name in `community` at
@@ -961,7 +1081,7 @@ impl Db {
 }
 
 #[cfg(all(test, feature = "community-fixtures"))]
-mod tests {
+pub(super) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         community::{CommunityBody, FixtureFounding},
@@ -979,7 +1099,7 @@ mod tests {
         T0 + d * DAY_MS
     }
 
-    fn leave(
+    pub(in crate::db) fn leave(
         by: &SecretKey,
         c: CommunityId,
         after: Option<&SignedObject>,
@@ -991,7 +1111,12 @@ mod tests {
         sign_at(by, Some(c), body, at)
     }
 
-    fn rejoin(by: &SecretKey, c: CommunityId, withdrawal: &SignedObject, at: i64) -> SignedObject {
+    pub(in crate::db) fn rejoin(
+        by: &SecretKey,
+        c: CommunityId,
+        withdrawal: &SignedObject,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::MembershipReactivation(MembershipReactivation {
             withdrawal: withdrawal.id(),
         });
@@ -1000,7 +1125,7 @@ mod tests {
 
     /// Gardeners, founded at T0: Alice a founder, Bob a Writer, both
     /// founding members; Rita under discipline.
-    fn gardeners(
+    pub(in crate::db) fn gardeners(
         alice: &SecretKey,
         bob: &SecretKey,
         rita: &SecretKey,
@@ -1120,6 +1245,221 @@ mod tests {
         assert_eq!((s.level, s.office), (Level::Reader, None));
         let s = at(&db, &c, &alice, day(4));
         assert_eq!((s.level, s.office), (Level::Reader, None));
+    }
+
+    /// What each node tells its owner of their own place (ADR 0048 §5.7):
+    /// what they are as a member; when a membership ran out, and what they
+    /// are once it's back; and no role for someone never a member, still
+    /// being checked, or restricted. Someone who has been a member leaves
+    /// publicly.
+    #[test]
+    fn an_owner_is_told_where_they_stand_and_what_comes_back() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, lee, rita) = (key(1), key(2), key(3), key(4), key(5), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        for v in [&a, &b] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        // Kim's voucher for Lee, never walked: undecided.
+        receive(&db, &voucher(&kim, c, &lee, &[&a, &b], 10)).unwrap();
+
+        let told = |who: &SecretKey, t: i64| {
+            let view = db.owner_view(&c, &who.public(), t).unwrap();
+            (view.status, view.role, view.leaving_public)
+        };
+        let member = |role| (MembershipStatus::Member, Some(role), true);
+        assert_eq!(told(&alice, day(12)), member(MemberRole::Founder));
+        assert_eq!(told(&bob, day(12)), member(MemberRole::Writer));
+        assert_eq!(told(&kim, day(12)), member(MemberRole::Reader));
+        for (who, status) in [
+            (&jimmy, MembershipStatus::Never),
+            (&lee, MembershipStatus::Pending),
+            (&rita, MembershipStatus::Restricted),
+        ] {
+            assert_eq!(told(who, day(12)), (status, None, false));
+        }
+
+        let lapsed = |at, role| {
+            let at_ms = Some(at);
+            (MembershipStatus::Lapsed { at_ms }, Some(role), true)
+        };
+        assert_eq!(told(&kim, day(40)), lapsed(day(33), MemberRole::Reader));
+        let until = standing::founding_until(&c, &bob.public(), T0);
+        assert_eq!(told(&bob, day(50)), lapsed(until, MemberRole::Writer));
+    }
+
+    /// A round of `owner`'s node at `t`, as far as their own membership
+    /// goes: vouchers past their time go, standing is brought up to date,
+    /// and that they're a member is noted.
+    fn round(db: &Db, c: &CommunityId, owner: &SecretKey, t: i64) {
+        db.walk_vouchers(c, standing::WALK_BATCH, t).unwrap();
+        db.refresh_standing(c, t).unwrap();
+        db.note_owner_held(c, &owner.public(), t).unwrap();
+    }
+
+    /// Kim's membership rested on two vouchers and ran out on day 33. Her
+    /// node lets go of them 60 days after their dates, the day it ran out
+    /// with them. It noted that she was a member, so from then she's told
+    /// that it lapsed, and no day: neither that she never was one nor a day
+    /// that's made up. Nothing else of her changes. By the records she was
+    /// never a member, she has no standing and no offer, and her leaving is
+    /// public as before. Jimmy, with one voucher, never was a member, and
+    /// his node says so throughout.
+    #[test]
+    fn a_lapse_is_told_without_its_day_once_the_vouchers_that_gave_it_are_gone() {
+        let (alice, bob, kim, jimmy, rita) = (key(1), key(2), key(3), key(4), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        let node = || {
+            let (dir, db) = open();
+            subscribed(&db, &found, &c);
+            for v in [
+                voucher(&alice, c, &kim, &[], 3),
+                voucher(&bob, c, &kim, &[], 4),
+                voucher(&alice, c, &jimmy, &[], 4),
+            ] {
+                receive(&db, &v).unwrap();
+            }
+            walk_all(&db, &c);
+            (dir, db)
+        };
+        let told = |db: &Db, who: &SecretKey, t: i64| {
+            round(db, &c, who, t);
+            let view = db.owner_view(&c, &who.public(), t).unwrap();
+            assert!(db.writer_offers(&c, &who.public(), t).unwrap().is_empty());
+            (view.status, view.role, view.leaving_public)
+        };
+        let reader = Some(MemberRole::Reader);
+        let lapsed = |at_ms| (MembershipStatus::Lapsed { at_ms }, reader, true);
+        let (_dir, kims) = node();
+        assert_eq!(
+            told(&kims, &kim, day(6)),
+            (MembershipStatus::Member, reader, true)
+        );
+        for d in [33, 45, 62] {
+            assert_eq!(told(&kims, &kim, day(d)), lapsed(Some(day(33))), "day {d}");
+        }
+        // Alice's voucher goes on day 63 and Bob's on day 64.
+        for d in [63, 64, 200] {
+            assert_eq!(told(&kims, &kim, day(d)), lapsed(None), "day {d}");
+            let s = at(&kims, &c, &kim, day(d));
+            assert_eq!((s.level, s.status), (Level::Visitor, Status::Never));
+        }
+
+        let (_dir, jimmys) = node();
+        for d in [6, 45, 64, 200] {
+            assert_eq!(
+                told(&jimmys, &jimmy, day(d)),
+                (MembershipStatus::Never, None, false),
+                "day {d}"
+            );
+        }
+    }
+
+    /// What's left of the records can't date a lapse that came later. Bob's
+    /// founding standing ends between days 30 and 44, and he stays a member
+    /// until day 50, by vouchers of Kim's and Jimmy's. Once those are gone
+    /// his founding standing is all that's left, and the day it ended isn't
+    /// the day his membership did: he's told none. He's still told that he's
+    /// a Writer again when it's back.
+    #[test]
+    fn a_lapse_isnt_dated_by_an_older_end_that_is_still_known() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, rita) = (key(1), key(2), key(3), key(4), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for member in [&kim, &jimmy] {
+            let theirs = [
+                voucher(&alice, c, member, &[], 3),
+                voucher(&bob, c, member, &[], 4),
+            ];
+            let his = voucher(member, c, &bob, &[&theirs[0], &theirs[1]], 20);
+            for v in theirs.iter().chain([&his]) {
+                receive(&db, v).unwrap();
+            }
+        }
+        walk_all(&db, &c);
+        let told = |t: i64| {
+            round(&db, &c, &bob, t);
+            let view = db.owner_view(&c, &bob.public(), t).unwrap();
+            assert_eq!(
+                (view.role, view.leaving_public),
+                (Some(MemberRole::Writer), true)
+            );
+            view.status
+        };
+        let founding_ended = standing::founding_until(&c, &bob.public(), T0);
+        assert!(founding_ended < day(50));
+        assert_eq!(told(day(49)), MembershipStatus::Member);
+        let lapsed = |at_ms| MembershipStatus::Lapsed { at_ms };
+        assert_eq!(told(day(79)), lapsed(Some(day(50))));
+        assert_eq!(told(day(80)), lapsed(None));
+        assert_eq!(
+            at(&db, &c, &bob, day(80)).status,
+            Status::Lapsed { at: founding_ended },
+            "the rules read the records alone, as before"
+        );
+    }
+
+    /// A round notes that Kim is a member a moment after it read so, and
+    /// her membership ran out in between. It's noted up to when it ran out,
+    /// so that day stays the one she's told.
+    #[test]
+    fn a_membership_that_runs_out_as_it_is_noted_keeps_its_day() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        db.refresh_standing(&c, day(33) - 1).unwrap();
+        db.note_owner_held(&c, &kim.public(), day(33) + 20).unwrap();
+        round(&db, &c, &kim, day(34));
+        let status = db.owner_view(&c, &kim.public(), day(34)).unwrap().status;
+        let at_ms = Some(day(33));
+        assert_eq!(status, MembershipStatus::Lapsed { at_ms });
+    }
+
+    /// Back after leaving, an owner is told the hour their membership comes
+    /// back only if they'd be a member then, by standing that still counts.
+    /// Bob's founding standing does, so his is 24 hours after he left,
+    /// though his node hasn't signed it yet. Kim's vouchers run out within
+    /// those 24 hours: hers comes back as after a lapse, and she's told no
+    /// hour. What each was went with leaving.
+    #[test]
+    fn an_owner_who_left_is_told_the_hour_only_if_it_brings_them_back() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        receive(&db, &leave(&bob, c, None, day(5))).unwrap();
+        receive(&db, &leave(&kim, c, None, day(32) + 1)).unwrap();
+
+        let told = |who: &SecretKey, t: i64| db.owner_view(&c, &who.public(), t).unwrap();
+        let left = |since_ms, again_ms| OwnerView {
+            leaving_public: false,
+            status: MembershipStatus::Withdrawn { since_ms, again_ms },
+            role: Some(MemberRole::Reader),
+        };
+        assert_eq!(told(&bob, day(5) + 1), left(day(5), Some(day(6))));
+        assert_eq!(told(&bob, day(7)), left(day(5), Some(day(6))));
+        assert_eq!(told(&bob, day(50)), left(day(5), None), "that ended too");
+        assert_eq!(told(&kim, day(32) + 2), left(day(32) + 1, None));
     }
 
     /// A reactivation that came before the withdrawal it names waits, and
@@ -1332,7 +1672,12 @@ mod tests {
         assert!(jimmy_row.contains(" writer "), "{jimmy_row}");
     }
 
-    fn recognize(by: &SecretKey, c: CommunityId, subject: &SecretKey, at: i64) -> SignedObject {
+    pub(in crate::db) fn recognize(
+        by: &SecretKey,
+        c: CommunityId,
+        subject: &SecretKey,
+        at: i64,
+    ) -> SignedObject {
         recognize_on(by, c, subject, at, IssuerBasis::Founding)
     }
 
@@ -1351,7 +1696,12 @@ mod tests {
         sign_at(by, Some(c), body, at)
     }
 
-    fn accept(by: &SecretKey, c: CommunityId, recognition: &SignedObject, at: i64) -> SignedObject {
+    pub(in crate::db) fn accept(
+        by: &SecretKey,
+        c: CommunityId,
+        recognition: &SignedObject,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::WriterAcceptance(WriterAcceptance {
             recognition: recognition.id(),
         });

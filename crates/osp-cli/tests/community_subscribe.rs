@@ -142,7 +142,7 @@ fn a_second_contact_is_asked_and_a_cancel_never_unsubscribes() {
     let server: Server = runtime.block_on(Server::spawn(config)).unwrap();
     let relay = format!("http://{}", server.http_addr().unwrap());
 
-    let kim = Osp::start(root, "Kim", &relay);
+    let mut kim = Osp::start(root, "Kim", &relay);
     let mut alice = Osp::start(root, "Alice", &relay);
     let bob = Osp::start(root, "Bob", &relay);
     bob.follow(&kim);
@@ -245,9 +245,17 @@ fn a_second_contact_is_asked_and_a_cancel_never_unsubscribes() {
     let said = bob.says(&["community", "check", &birds]);
     assert!(said.contains("the check was cancelled"), "{said}");
 
-    // Leaving is the other command, and it does.
+    // Leaving is the other command, and it does. He's a member, so it's
+    // public, and he's told of it until 3 nodes have confirmed it. Kim's is
+    // off by now, so none has.
+    kim.off();
     bob.says(&["community", "unsubscribe", &gardeners]);
     let list = bob.says(&["community", "list"]);
-    assert!(!list.contains(&gardeners), "{list}");
+    let lines: Vec<&str> = list.lines().collect();
+    let left = format!(
+        "{gardeners}  Gardeners  left: no other node has confirmed your leaving yet; yours goes \
+         on sending it"
+    );
+    assert_eq!(lines, ["No subscriptions.", left.as_str()]);
     drop(server);
 }

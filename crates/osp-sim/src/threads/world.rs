@@ -1376,10 +1376,15 @@ impl World {
         let id = self.state.communities[community].id;
         let offers = match self
             .node(node)
-            .handle(ClientRequest::CommunityWriterOffers { community: id })
+            .handle(ClientRequest::CommunitySubscriptions)
             .await
         {
-            ClientResponse::WriterOffers { offers } => offers,
+            ClientResponse::Subscriptions { subscriptions, .. } => subscriptions
+                .into_iter()
+                .find(|s| s.community == id)
+                .and_then(|s| s.membership)
+                .map(|m| m.offers)
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         let Some(offer) = offers.first() else {

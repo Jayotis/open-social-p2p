@@ -93,7 +93,8 @@ class FakeApp implements OspApp {
   bool aboutFails = false;
 
   @override
-  Future<List<CommunitySub>> communitySubscriptions() async => subs;
+  Future<CommunityList> communitySubscriptions() async =>
+      CommunityList(subscriptions: subs, leavings: const []);
 
   @override
   Future<List<SponsorRequest>> sponsorRequests() async => [];

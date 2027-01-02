@@ -127,13 +127,13 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 | Her node has no node to pull it from, and its first tries didn't help (added 2026-12-23) | The same words. "Your node also goes on trying by itself" | The same |
 | Her node has pulled it from 1 node only, or none, for 2 hours, and its first tries didn't help (added 2026-12-23) | "Receiving this community from 1 node only. Your node has found no other for 5 hours" | "Nothing you need to do: your node goes on looking. If you know another node that carries this community, you can add it as a contact" |
 
-**Two kinds of notice** (added 2026-12-23). That nothing arrives is a warning: a warning sign, in the colour the app uses for errors. That it arrives from 1 node is something to know, like the others, with an information sign: in a community of two nodes it's so for good, and nothing is wrong. Both come within 3 hours. The warning gives way to the plain notice once 1 node serves the community, and with 2 both are gone, also from a page she has open. With 2 or 3 nodes her node goes on looking for more, and the app says nothing of it. While nothing arrives, the page and the list don't say "Catching up".
+**Two kinds of notice** (added 2026-12-23). That nothing arrives is a warning: a warning sign, in the colour the app uses for errors. That it arrives from 1 node is something to know, like the others, with an information sign: in a community of two nodes it's so for good, and nothing is wrong. Both come within 3 hours. The warning gives way to the plain notice once 1 node serves the community, and with 2 both are gone, also from a page she has open. With 2 or 3 nodes her node goes on looking for more, and the app says nothing of it. While nothing arrives, or while it's paused, the page and the list don't say "Catching up".
 
 **Actions:**
 
 - **Pause.** Says: "Your node stops fetching and sending for this community, and keeps what it holds." Takes effect at once.
 - **Resume.**
-- **Unsubscribe.** A confirmation that says what happens: the node stops at once, the copies it held for this community go unless another community or her own posts keep them, and her own posts' files stay. **If she's a recognized member,** it also says that leaving is public: her node signs a withdrawal other members' nodes will see, and rejoining takes at least 24 hours. The node knows which case applies; the app asks it before showing the confirmation.
+- **Unsubscribe.** A confirmation that says what happens: the node stops at once, the copies it held for this community go unless another community or her own posts keep them, and her own posts' files stay. **If she's a recognized member, or has been one since she last left,** it also says that leaving is public: her node signs a withdrawal other members' nodes will see, and rejoining takes at least 24 hours. (Somebody whose membership had lapsed was told "You're a member here" until 2027-01-01. Now it's "You've been a member here".) The node knows which case applies; the app asks it before showing the confirmation.
 - **Add a contact:** a node to reach this community through, by its code. Her node tries it soon, and keeps it, to turn to again when it has too few others (revised 2026-12-23). It keeps 8 a community. With 8 kept, the app says before she adds another that it will be tried and not kept.
 - **Her contacts** (added 2026-12-23): each node she gave, by the start of its code, with a button to remove it. Removing asks first. It says that her node no longer keeps that one as her contact, that a node the community comes from stays in use, and that one hers exchanged something with here in the last 90 days may be tried again. It shows the whole code, which she needs to give it again. *Add a contact* and her contacts stand right under the warning when nothing arrives, further down the page with 1 node or with nobody answering, and otherwise in the advanced part of the page.
 - **A new one still being checked** (added 2026-12-22) has only *Add a contact* and *Cancel*, with what each node did. There's nothing to pause, limit or leave yet. One checked again after a pause for room is a subscription she has: it has *Unsubscribe*, with its confirmation, and no *Cancel*.
@@ -196,8 +196,8 @@ The app–node interface is the project's own and versioned with the app. None o
 | --- | --- |
 | Finding a community to subscribe to; the community page | Stages 6 and 9: until then a subscription starts from a code or a test fixture |
 | Joined and New views, reading and opening posts | Stage 6 |
-| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7 |
-| Activity entries for subscriptions | With stage 5.7's |
+| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7: [built on 2026-12-24](45-p12-5-7-membership-interface.md) |
+| Activity entries for subscriptions | With stage 5.7's: [built on 2026-12-24](45-p12-5-7-membership-interface.md#what-activity-tells-her) |
 | Offering preservation storage | Stage 9b |
 | Priorities between communities beyond a limit | Not built on the node; Doc 28 lists it as optional |
 | Any measure of how much a node is on | Not planned. The node is meant to stay on |
@@ -235,7 +235,9 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 **What acceptance rests on.** The checks above, made on 2026-12-23 on two Android phones (Pixel 3 XL and 4 XL) against temporary nodes, with the node's own answers read back. The first round found two faults: after *Subscribe* the check was below the edge of the screen, and an open page didn't follow the node. #607 corrected both, and a second round confirmed the corrections on both phones, with a separate test copy of the app. The app's tests cover each state and message from fixed answers.
 
-**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records:
+**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records. (**Corrected 2026-12-24:** they don't. 1 MB is the smallest budget, and a community's own limit may be 0, which pauses it for room. The steps for each row but the iPhone's are in [stage 5.7's device checklist](testing/p12-5-7-device-checklist.md), with those for [the notices added after](#contacts-and-the-two-notices-added-2026-12-23).)
+
+**Seen on 2026-12-25,** on two Android phones: every row but the iPhone's ([the results](testing/p12-5-7-device-checklist.md#results)). Three things in these screens were corrected on the way. A paused community said "Catching up", and in the list "Checking your membership…". The page of one paused for want of room didn't say that it resumes by itself when there's room.
 
 | What | Why it wasn't seen | What covers it now |
 | --- | --- | --- |
@@ -250,9 +252,9 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 | Condition | Waits for |
 | --- | --- |
-| "Out of date: it needs more room to stay up to date" | Real essential records of some size (stages 5.7 and 9) |
+| "Out of date: it needs more room to stay up to date" | A deletion that finds no room, so stage 6.3, which brings deleting to the screens (corrected 2026-12-24; this said real essential records of some size, stages 5.7 and 9) |
 | "Keeps only recent membership history" | Real membership history (stages 5.7 and 9) |
-| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7 |
+| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7: built on 2026-12-24. One was seen on a phone on 2026-12-25 ([steps 22 and 23](testing/p12-5-7-device-checklist.md#results)). The other needs a record she signed on a second machine, and an identity lives on one node today |
 
 **Also to verify later:** an older app has no cancel of its own ([Doc 43](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
 
@@ -260,7 +262,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 - "No room for your post" says to raise the budget, also when the community's own limit is the cause.
 - A file of her own post counts in the number of files and not in the size, so a page can say "0 B in 2 files".
-- The Front Page switch's text says it shows only groups.
+- The Front Page switch's text says it shows only groups. (Corrected with stage 5.7.)
 - A community's disk warning waits for the node's next round. The node's general warning shows at once.
 - The app takes the budget in whole gigabytes only.
 - The app learns that the node is gone when a request fails, which took 24 and 29 seconds on the phones.
@@ -269,7 +271,7 @@ No further implementation or simulation is authorized by this acceptance.
 
 ## Contacts and the two notices (added 2026-12-23)
 
-Built after the acceptance above, from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23), parts 4 and 5, and [accepted for the prototype](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-accepted-for-the-prototype-2026-12-23) on 2026-12-23. That doesn't count as checked what this section lists. The app's tests cover each state and message from fixed answers, also at a phone's size with large text, and the node's tests cover when each comes and goes. **None of it has been seen on a device.** To see there:
+Built after the acceptance above, from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23), parts 4 and 5, and [accepted for the prototype](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-accepted-for-the-prototype-2026-12-23) on 2026-12-23. That doesn't count as checked what this section lists. The app's tests cover each state and message from fixed answers, also at a phone's size with large text, and the node's tests cover when each comes and goes. **All of it was seen on a device on 2026-12-25** ([steps 24 to 28](testing/p12-5-7-device-checklist.md#results)), caused like this:
 
 | What | How to cause it |
 | --- | --- |

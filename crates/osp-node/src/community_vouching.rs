@@ -3,9 +3,9 @@
 //! with the owner's identity, as Doc 35's decision 22 says. No person
 //! approves each one; an owner can turn vouching off for a community.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use osp_proto::{
-    community::CommunityBody,
+    community::{CommunityBody, CommunityId},
     rpc::SubscriptionState,
     standing::{MembershipVoucher, POLICY},
 };
@@ -14,6 +14,22 @@ use tracing::{debug, info};
 use crate::node::Core;
 
 impl Core {
+    /// The owner turns vouching in `community` on or off: on unless they've
+    /// turned it off. Off, their node signs no more there, and the vouchers
+    /// it signed stand until they run out.
+    pub(crate) fn set_community_vouching(&self, community: &CommunityId, on: bool) -> Result<()> {
+        ensure!(
+            self.db.set_vouching(community, on)?,
+            "not subscribed to that community"
+        );
+        info!(
+            community = %community.fmt_short(),
+            "vouching turned {}",
+            if on { "on" } else { "off" }
+        );
+        Ok(())
+    }
+
     /// Signs the vouchers due, if the node's hour has come today and it
     /// hasn't vouched yet. Returns how many it signed.
     pub(crate) fn vouch_if_due(&self, now: i64) -> Result<usize> {

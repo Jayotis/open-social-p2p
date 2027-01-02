@@ -16,6 +16,7 @@ import 'package:workmanager/workmanager.dart';
 
 import 'activity_words.dart';
 import 'device_key.dart';
+import 'node.dart';
 import 'node_warning.dart';
 import 'src/rust/api/osp.dart';
 import 'src/rust/frb_generated.dart';
@@ -30,6 +31,11 @@ class ActivityNotice {
   /// One per new entry, when there are several.
   final List<String> lines;
 }
+
+/// Activity entries she hasn't read, with those about [communities] or
+/// without: the node counts them apart.
+int unreadActivity(NodeStatus status, {required bool communities}) =>
+    status.activityUnread + (communities ? status.communityActivityUnread : 0);
 
 /// Lines a notification lists, at most.
 const noticeLines = 5;
@@ -163,9 +169,14 @@ Future<void> stopActivityChecks() async {
   }
 }
 
-/// Takes the notification away, as once Activity is open.
+/// Whether Activity has a notification here: on Android. The tests turn it on
+/// to read what Android would be told.
+@visibleForTesting
+bool hasActivityNotice = Platform.isAndroid;
+
+/// Takes the notification away, as once Activity is open: Activity's alone.
 Future<void> clearActivityNotice() async {
-  if (!Platform.isAndroid) return;
+  if (!hasActivityNotice) return;
   try {
     await _plugin.cancel(id: _notificationId);
   } catch (e) {
@@ -232,8 +243,10 @@ Future<void> checkActivity() async {
       onScreen: _appOnScreen,
     );
     if (!answers) return;
+    // Nothing of communities is told while the Front Page is off.
+    final communities = HomeNode.frontPageSwitch(dir.path).existsSync();
     final status = await app.status();
-    if (status.activityUnread == 0) {
+    if (unreadActivity(status, communities: communities) == 0) {
       // Read on another device, or in the app.
       await _plugin.cancel(id: _notificationId);
       return;
@@ -242,7 +255,7 @@ Future<void> checkActivity() async {
     final notified = seen.existsSync()
         ? int.tryParse(seen.readAsStringSync().trim()) ?? 0
         : 0;
-    final page = await app.activity(limit: 20);
+    final page = await app.activity(limit: 20, communities: communities);
     final notice = noticeFor(page.entries, page.unread, notified);
     if (notice == null) return;
     await _plugin.show(

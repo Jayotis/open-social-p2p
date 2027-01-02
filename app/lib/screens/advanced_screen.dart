@@ -196,7 +196,7 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
                 subtitle: const Text(
                   'Unfinished. Posts and talk in the communities you '
                   'subscribe to, and groups your node notices forming around '
-                  '@- tags.',
+                  '@- tags. Activity then tells of your communities too.',
                 ),
                 value: node.frontPage,
                 onChanged: (on) => setState(() => node.setFrontPage(on)),

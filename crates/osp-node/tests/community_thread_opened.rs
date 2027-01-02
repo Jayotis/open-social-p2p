@@ -89,7 +89,7 @@ async fn an_older_thread_comes_a_page_at_a_time_through_its_own_viewing_endpoint
         .handle(osp_proto::rpc::ClientRequest::CommunitySubscriptions)
         .await
     {
-        osp_proto::rpc::ClientResponse::Subscriptions { subscriptions } => subscriptions
+        osp_proto::rpc::ClientResponse::Subscriptions { subscriptions, .. } => subscriptions
             .into_iter()
             .find(|s| s.community == community)
             .unwrap(),
