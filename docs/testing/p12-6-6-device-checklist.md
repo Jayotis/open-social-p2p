@@ -75,7 +75,7 @@ On a build of both stages and of what builds on them, with the same nodes and ph
 
 | # | Do | See |
 | --- | --- | --- |
-| 27 | Bob answers Kim's post in Window Boxes and reacts to it, Jimmy reacts. None of them has said there who they are | Within a round the bell on Kim's phone counts them. In Activity: "23bcb321d6 replied to your post in Window Boxes", with his words, and "23bcb321d6 and e184508903 reacted to your post in Window Boxes", with hers |
+| 27 | Bob answers Kim's post in Window Boxes and reacts to it, Jimmy reacts. Neither has said there who he is | Within a round the bell on Kim's phone counts them. In Activity: "23bcb321d6 replied to your post in Window Boxes", with his words, and "23bcb321d6 and e184508903 reacted to your post in Window Boxes", with hers |
 | 28 | Tap the first, and answer Bob | The thread. Her reply is in its place |
 | 29 | Leave Bob's phone alone, with the app in the background. Meanwhile Kim asks him to sponsor a post, and suggests Jimmy as a Writer in Seed Library (step 32) | The notification comes by itself: "3 new in Activity", and a line for each in Activity's words: "Someone was suggested as a Writer in Seed Library", "Kim replied to your reply in Window Boxes", "Kim asks you to sponsor a post in Seed Library" |
 | 30 | Bob's phone: "…" on Kim's post in Window Boxes, *Profile*, *Follow* | Her page, which said "Couldn't open this profile" before. Then "Following", and his node follows her. On Kim's phone: "Someone new follows you" |
@@ -89,7 +89,7 @@ On a build of both stages and of what builds on them, with the same nodes and ph
 
 ## Results
 
-All 26 steps showed what they say. No screen ranks or scores anything, or counts nodes or copies.
+All 37 steps showed what they say. No screen ranks or scores anything, or counts nodes or copies. Twelve conditions were to be seen, by the steps in the table. Steps 27 to 37 are beside them: what came with stage 5.7.
 
 | Condition | Steps |
 | --- | --- |
@@ -114,6 +114,7 @@ All 26 steps showed what they say. No screen ranks or scores anything, or counts
 - **A post for two communities, one of which she had just left, was refused without saying which.** Now it says so: "you don't subscribe to Night Sky any more. Take it off, and post again."
 - **Why a post was refused stood behind the keyboard,** for everyday posts too. It looked as if *Post* did nothing. The keyboard goes now, and the reason is brought into view.
 - **The first reply under a post waited behind a button,** *Show new replies*. It comes by itself now, as nothing is there yet that it could move.
+- **"You can ask somebody else" led to a page with nothing to tap.** Activity opens her post's own page, and only Home had the line that says where a post stands in communities. Found with step 33, and seen corrected with it. The page has the line now.
 
 ### What takes more taps than it should
 
@@ -121,6 +122,7 @@ All 26 steps showed what they say. No screen ranks or scores anything, or counts
 
 ### What only tests cover
 
+- **A post that wasn't confirmed, in Activity.** It takes a day and an hour ([`community_told.rs`](../../crates/osp-node/src/db/community_told.rs)).
 - **The 14 days of a request running out,** on both nodes ([`community_asking`](../../crates/osp-node/tests/community_asking.rs)).
 - **No more room for looking around,** and a visit that's gone after its day.
 - **What a node was asked from:** that a visitor's node isn't told who they are, and that a reply from a link doesn't tell its author's name to anybody. The phones can't show that.
