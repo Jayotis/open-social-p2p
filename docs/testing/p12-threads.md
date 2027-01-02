@@ -1,10 +1,10 @@
 # P12 stage 6.5: validating community threads and replies
 
-**Status:** a plan, **accepted by the maintainer on 2026-12-27 with amendments,** which are in it ([what was decided](#decided-2026-12-27)). The five tests and the harness are built and merged. **The exploratory round ran on 2026-12-28 and 29** ([what it showed](#the-exploratory-round-2026-12-28-and-29)), and the corrections it led to are merged. **The formal round's criteria are [frozen](#the-formal-round-frozen-2026-12-31)** (2026-12-31), with its schedule, seeds and stop conditions accepted by the maintainer. **The round began on 2026-12-31 on build 2c2770d and stopped on its first world,** which [missed an integrity mark](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31). The correction is reviewed and merged. **The round began again from the first world the same day, on build a09eaca, and stopped there too:** [the nodes were right, and the harness's judge had counted wrong](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31). The judge is corrected. **The round began once more the same day, on build def4240, and stopped on that world a third time:** [what had given way for room came back where people's words have many lengths](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31).
+**Status: run in full.** The maintainer accepted the plan on 2026-12-27 [with amendments](#decided-2026-12-27), which are in it. [The exploratory round](#the-exploratory-round-2026-12-28-and-29) ran on 2026-12-28 and 29, and [the formal round's criteria](#the-formal-round-frozen-2026-12-31) were frozen on 2026-12-31. The round then stopped three times on its first world, each time for something that was corrected before it began again: on builds [2c2770d](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31), [a09eaca](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31) and [def4240](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31). **On build ed0217c it went through all eleven worlds,** on 2027-01-01 and 02: [the results](#the-round-on-build-ed0217c-all-eleven-worlds-2027-01-01-and-02).
 
-- **Done:** the five tests, the harness with its small worlds in CI, the size trial, and the exploratory worlds A, its three copies, C and C's control.
-- **Stopped:** the formal round, on its first world, for the third time. Of its two corrections [#664](https://github.com/Jayotis/open-social-p2p/pull/664), for the harness, is merged. [#665](https://github.com/Jayotis/open-social-p2p/pull/665), for the nodes, was accepted in principle on 2026-12-31 and has been corrected further since. That world has been [rehearsed on three other seeds](#rehearsals-before-the-round-begins-again) on a build with both. Once #665 is merged the round begins again from it.
-- **Not authorized yet:** the measurement on a single-board computer, and stage 6.6.
+- **Met:** every integrity mark, in every world.
+- **Missed:** delivery marks in eight of the eleven worlds, [each with its cause](#each-miss-and-its-cause). Nearly all come down to one: what somebody writes leaves her node only through nodes that list it. In a community's first day some aren't on a list yet. In a large one, full lists push people out, and they stay out. At 250 subscribers, 79 of 251 nodes couldn't be heard by everyone at the end.
+- **Not run:** world E, one node on a single-board computer. It measures cost, and waits in the backlog with the other questions of cost and speed.
 
 The spec is [ADR 0049](../decisions/0049-community-threads-and-replies.md#65-the-measured-run); the scenarios are [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation)'s; the stage is [Doc 42](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049)'s 6.5. Stages 6.1 to 6.4 are built, reviewed and merged (main at fc7cc56).
 
@@ -1565,21 +1565,181 @@ None was late from the second day on. How many are on the first depends on the s
 
 Nothing was built or tested beside them, 38 GB or more stayed free, the kernel's log has no fault, and each world is archived on the second disk and was compared with the original. **None of it counts for acceptance.**
 
+### The round on build ed0217c: all eleven worlds (2027-01-01 and 02)
+
+The maintainer approved [#665](https://github.com/Jayotis/open-social-p2p/pull/665) on 2027-01-01, after an external review, and asked for the round to begin again from world C with less room, with seed 2027, and to go through all eleven worlds by itself.
+
+- **The build** is main at ed0217c: both corrections are in it, the nodes' and the harness's.
+- **Everything else is as [frozen](#the-formal-round-frozen-2026-12-31),** but for one condition. The schedule says that nothing is built or tested beside a world. On 2027-01-01 the maintainer allowed stage 6.6's builds and tests beside it, kept off the round's processors, memory, binaries and files. They began during world A, at 08:12 ([what that did](#what-ran-beside-it)).
+- **Nothing is carried over** from the three rounds before or from the rehearsals.
+
+**Every integrity mark was met in every world that gave it something to judge, and none was inconclusive.** Delivery marks were missed in eight of the eleven, each for a reason that's [known and written down](#each-miss-and-its-cause).
+
+#### What ran
+
+| World | Test days | Wall time | Processor time | Most memory | Disk at the most | Integrity marks met | Delivery marks missed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C with less room | 8 | 32 m | 1.2 h | 1.1 GiB | 3.8 GB | 24 of 24 | a member's reply, a newcomer's reaction, a post's file |
+| its control | 8 | 13 m | 0.6 h | 0.8 GiB | 2.5 GB | 18 of 18 | a member's reply |
+| C | 8 | 32 m | 1.1 h | 1.0 GiB | 4.4 GB | 20 of 20 | a member's reply, a vouched newcomer's reply, a newcomer's reaction, a post's file |
+| its control | 8 | 13 m | 0.6 h | 0.8 GiB | 2.8 GB | 17 of 17 | a member's reply |
+| A | 45 | 8 h 33 m | 13.5 h | 1.9 GiB | 33.3 GB | 22 of 22 | a member's reply, a newcomer's reaction |
+| A′, the author's and the founders' nodes off for 48 hours | 2 | 34 m | 0.4 h | 0.8 GiB | 7.4 GB | 19 of 19 | none |
+| A′, five nodes of each community gone for good | 3 | 1 h 15 m | 1.0 h | 0.9 GiB | 11.7 GB | 20 of 20 | none |
+| A′, little room | 5 | 59 m | 1.7 h | 1.4 GiB | 12.6 GB | 24 of 24 | a post's file |
+| D at 100 | 5 | 2 h 11 m | 1.4 h | 1.8 GiB | 20.6 GB | 17 of 17 | a newcomer's reaction |
+| its control, without talk | 5 | 2 h 5 m | 1.2 h | 1.8 GiB | 20.5 GB | 10 of 10 | none |
+| D at 250 | 5 | 4 h 23 m | 3.8 h | 3.7 GiB | 48.7 GB | 17 of 17 | a newcomer's reaction, a delete within the hour, a delete within the day |
+
+"Of" counts the marks that had something to judge in that world. The round took 23 hours and 13 minutes, with its reports and archives. Past 36 it was to stop for the maintainer's choice. Every world is archived on the second disk, and was compared with the original. World D has four more, [files as before](#the-marks), which are read from stage 4.6's report and from the pair side by side:
+
+| World D's marks on files | At 100 | Its control | At 250 |
+| --- | ---: | ---: | ---: |
+| From day 3, a new post's file on 95% of the subscribers within 6 hours | 39 of 39 files | 39 of 39 | 39 of 39 |
+| Files without a whole copy that can be reached, at any day's end | 0 | 0 | 0 |
+| Failed asks a subscriber a day, 1,100 at most | 12 on the worst day | 12 | 30 |
+| A new post's time to reach 95%, median and 90th percentile | 12 and 12 minutes | 12 and 12 | 36 and 36, judged only beside a control |
+
+#### Each miss, and its cause
+
+**A node asks only the nodes on its own list.** So what Bob writes leaves his node when somebody who lists it comes by. In a community's first day some nodes are on nobody's list yet. That is the [miss to expect](#misses-to-expect). It stands behind every miss of worlds A and C but two, Nia's reply and the large file. In world D it has another cause and lasts longer.
+
+| World | Mark | Missed | Why |
+| --- | --- | ---: | --- |
+| C with less room | A member's reply, within the hour | 52 of 2,023 | The first day. 40 are by people on nobody's list. 12 are Bob's: only Oto's node listed his, and only his listed Oto's |
+| | A newcomer's reaction, within the hour | 4 of 49 | Oto's, the same day |
+| | A post's file, within 6 hours | 2 of 46 | Bob's, the same day |
+| its control | A member's reply | 55 of 2,047 | The first day: 54 by people on nobody's list, one by somebody on one |
+| C | A member's reply | 42 of 2,023 | The first day: 36 by people on nobody's list, 6 of Bob's |
+| | A newcomer's reaction | 4 of 53 | Oto's, as above |
+| | A post's file | 3 of 46 | Bob's, as above |
+| | A vouched newcomer's reply, within the hour | 2 of 381 | Tess's, on the eighth day. See below |
+| its control | A member's reply | 56 of 2,049 | The first day, all by people on nobody's list |
+| A | A member's reply | 147 of 10,903 | 146 on the first day, by people on nobody's list; 100 of them are Kim's. The other is Nia's. See below |
+| | A newcomer's reaction | 1 of 128 | Pam's, on the first day: one node listed hers |
+| A′, little room | A post's file | 1 of 29 | Larger than the room for it, as [expected](#misses-to-expect): 2.1 MB, where a node has 2.2 MB for the community and its records take 1.9 |
+| D at 100 | A newcomer's reaction | 39 of 558 | By 17 people who joined on the third day, when everyone's list was filling up. See below |
+| D at 250 | A newcomer's reaction | 446 of 1,606 | By 91 people who joined on the second and third day. 431 were signed while the author's node was on nobody's list, or on one or two. See below |
+| | A delete, within the hour | 1 of 28 | By somebody whom only one node listed by then. See below |
+| | A delete, within the day | 1 of 19 | The same one |
+
+**In worlds A and C late isn't lost.** Every one of their late replies and reactions was on every node that was there within 22 hours of being signed, Nia's aside.
+
+**Tess's two, in world C.** Her node had been there for nearly three days and was still on two lists, Bob's and Pam's. A node picks whom to ask in each round, and for 75 minutes neither picked hers. Then Pam's did, and everyone had both replies within six minutes.
+
+A node introduces itself only while it has fewer than four peers it can use. Hers knew eight others about two hours after she joined, so it stopped there. Of the 46 newcomers in world A and the four C worlds, she's the only one that this left behind: after two days the other 45 were on 15 lists or more. A way back for such a node is [designed and not in force](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in).
+
+**Nia's, in world A.** She resigned as a Writer on day 25, three milliseconds after placing a last post. Every node that was there had the resignation first, so none took the placement, and only her own node shows the post, for 72 hours. That is the rule, and [the first world A showed it too](#every-miss). On day 27 she answered under it. Nobody else has that thread, so nobody could take her reply. It was never late: it had nowhere to go. In the app she's told that her post wasn't confirmed ([6.6](../46-p12-6-6-app-requirements.md)).
+
+**In world D: people nobody lists.** A node lists 64 others at most. With 100 subscribers those lists fill up in the third and fourth day, and a full list lets some in by pushing others out. At the end 8 of the 101 nodes were on nobody's list and 7 on one or two. All 15 are people who joined on the third day, and so are the 17 who wrote the late reactions. 17 of the 39 had reached nobody when the world ended, between 3 and 25 hours after they were signed. So here late can mean never.
+
+**At 250 it's a third of them.** These are the nodes whose owner's writing could reach 95% of the others, by the lists as they stood, read [as stage 4 did](p12-hosting.md#who-is-heard):
+
+| At hour | 24 | 48 | 72 | 96 | 120 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| At 100 | 10 of 10 | 29 of 29 | 97 of 97 | 99 of 101 | 93 of 101 |
+| Its control | 10 of 10 | 29 of 29 | 97 of 97 | 92 of 101 | 85 of 101 |
+| At 250 | 24 of 24 | 72 of 72 | 217 of 242 | 179 of 251 | **172 of 251** |
+
+- **Most of the late reactions went nowhere.** 67 of the 446 reached everyone later, within 7.4 hours. 251 had reached nobody when the world ended. 128 had reached one to ten nodes, and those nodes couldn't be heard by everyone either.
+- **They stay out.** Of the 72 at hour 96, none could be heard by everyone at hour 120, and seven more had joined them.
+- **They have no voucher.** None of the 79 has one, and all 61 newcomers who have one can be heard. A node that nobody asks serves little, so it has little to be credited with. Stage 4 saw the two go together as well. Neither run shows which causes which.
+- **What they take back stays too.** One of them reacted while she could still be heard, and all 250 others had it within 45 minutes. Twenty hours later she took it back. By then only one node listed hers, and only hers listed that one. So the delete reached that node, and the other 249 still had her reaction when the world ended, 26 hours later. The app promises no more than that a deleted text goes "from every node that hears of it".
+
+**The talk isn't what leaves them out.** The control at 100 has none, and ended with 14 nodes on nobody's list and 7 on one or two. Nor did stage 6 drop anything on the way. Of the 71,510 times a node at 100 was offered a reply, it took it in all but eight, and said why in those. At 250 every one of 356,412 was taken or already there. The control's own notes can't be set beside the reactions, as was planned: only the four founding members wrote one, and their nodes were all on more than five lists.
+
+The report leaves one row to be read: 47 times at 100, and 206 times at 250, a node went without a record for an hour though a node on its list had it. That is chance. A round asks three nodes, of up to 64, and in none of these cases had anything come from that node in that time. Over the last two days, nodes that list an author took what she wrote from her node as often as three asks at random would give, or a little more: 1,995 times at 100 where chance gives 1,808, and 4,824 at 250 where it gives 4,226.
+
+It's how lists work today, which [stage 4's comparison](p12-hosting.md#who-is-heard) measured at 250 without talk: 160 of 250 could be heard at hour 120, and 140 after eight days. With [kept peers and a way back in](p12-hosting.md#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26), built and measured then, everyone could. Those rules aren't in force, and this round was to run without them. They're drafts, [#613](https://github.com/Jayotis/open-social-p2p/pull/613) and [#614](https://github.com/Jayotis/open-social-p2p/pull/614). Whether they come in now is the maintainer's to decide.
+
+**A control at 250 wasn't run.** [The plan](#aim-7-nothing-else-changes) has one if the world at 250 misses a mark that the pair at 100 met. By the letter it did: both marks on deletes. But a control has no deletes and no newcomers' reactions, so it couldn't say whether size or talk kept one in. What it could show is how many are left out without talk. Stage 4 measured that at this size, and the control at 100 showed it beside this build. The maintainer decides. It would take some five hours and 49 GB.
+
+**What the expected misses didn't name.** They named members' replies and the large file. A newcomer's reaction, a vouched newcomer's reply, Bob's files and a delete were missed as well, from the same cause. The marks stay as written, and these are misses like the others.
+
+#### What else it measured
+
+Reported, with no mark. World A, with the [first world A](#world-a-what-the-community-did) beside it:
+
+- **A reply gets round in 6 minutes,** to half the subscribers and to 95% of them, at the median. So did it then.
+- **Every newcomer got a first voucher,** all 22: in busy Film after 1.7 days at the median and 2.2 at the most, in quiet Philosophy after 2.6 and 3.3. From then on they write in words.
+- **Nothing was lost.** On every day the report lists, each reply of the last 30 days was on some node at the day's end.
+- **A thread reopened costs little now.** A node of Film reads 18 to 39 KiB once more for it, where the first world read 16 to 62 MiB of lists again.
+- **A node's round stays quick:** 0.21 seconds at the mean in Film on the last day, where a node holds some 14,900 replies. The first world's took 0.34.
+- **What talk costs a node:** about 1.7 MB of discussion's lists on an ordinary day in Film and 0.2 in Philosophy, and a reply's record is 573 bytes at the median. On the last day a node's database is 140 MiB in Film and 17 in Philosophy. A home is 670 MiB at the most, most of it pictures.
+- **Looking for more of an older thread,** on a node with little room: 33 looks in the five days of that copy. 26 brought something. Seven brought nothing, and for five of them another node that was online had more of the thread. A look asks three nodes at most, and the next look asks others first. Every time, the node said that it may not have the whole. [ADR 0049](../decisions/0049-community-threads-and-replies.md#asking-a-founders-node-first-investigated-not-adopted) left this count to the round.
+- **Talk didn't slow the files down.** In world D at 100 and in its control a new post's file reached 95% of the subscribers in 12 minutes, at the median and at the 90th percentile. At 250 it took 36 and 36, where [stage 4](p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25) had 33 and 36 without talk. So that's the size and not the talk.
+- **Alice's node sent 26% of the file bytes** in world D at 100 on its last two days, 25 and 29% in the control, and 31 and 33% at 250. Stage 4.6's mark of 10% is missed in all three, as it was then. It's [one of that stage's named exceptions](p12-hosting.md#the-six-named-exceptions), not one of this round's marks. The exception names 11 to 27%. It's more here because nobody else posts a file: that stage's worlds had 72 from the fourth day on, 40 of them hers, and this one has her 40. Her node sent no more copies than then: 1,902 and 1,938 a day at 250, where that stage's runs had 1,770 to 2,020.
+- **What talk added to a node's traffic at 100:** about 9 MiB a day on the last day, 145 in all against 136, files included.
+- **What a node pays hardly grows with the community.** From 100 to 250 subscribers, on the last day, a node's traffic went from 145 to 146 MiB and its processor time in a round from 36 to 41 ms. What grows follows the talk, of which there was 2.5 times as much: the lists of discussion a node reads, from 5 to 12 MiB a day, and its database, from 9 to 12 MiB. A round takes 1.3 seconds where it took 0.8, with 251 nodes sharing one computer.
+- **Talk helped newcomers along.** A member's reply that a node passes on counts as work:
+
+| World D, at the end | At 100 | Its control | At 250 |
+| --- | ---: | ---: | ---: |
+| Newcomers with a first voucher | 61 of 97 | 38 of 97 | 61 of 247 |
+| Of those there for three days or more | 26 of 26 | 25 of 26 | 47 of 71 |
+| Days to a first voucher, median | 2.5 | 2.5 | 2.9 |
+| Newcomers who became members | 39 | 21 | 33 |
+| Hours to membership, median | 65 | 72 | 88 |
+| What a node holds, median: records, files, database (MiB) | 1.9, 156, 9.3 | 0.5, 160, 4.0 | 2.9, 156, 12.4 |
+
+#### What ran beside it
+
+Stage 6.6 was built and tested on the same computer, on the other half of its processors and with a limit on its memory.
+
+- **772 of world A's 2,703,397 pulls timed out,** where none did in the first world A. They came in single rounds, on eight of its 45 days. In such a round many nodes' pulls stopped at once, and it took between 1 and 19 seconds where 0.15 is usual. That looks like the computer being held up. The heaviest day had 0.45% of its pulls time out, and a day is judged up to 2%. The first of those days, day 11, ran at 07:45, before anything was built beside it, so the builds aren't the whole reason.
+- **In world D the pair shows it.** At 100, 315 of 424,857 pulls timed out, at least 283 of them while something of stage 6.6 was being built or tested. The control ran with nothing beside it, and none of its 423,677 did. Stage 4.6 [suspected the same](p12-hosting.md#outstanding-not-passed-and-not-exceptions) of its own timeouts at 250 and 1,000, and couldn't show it.
+- **It explains no miss.** World A's are on the first day, before any of it, and Nia's. In D at 100 it can't be why 34 of the 39 reactions were late: nobody who listed their authors had a pull held up in that hour. For the other five that was so in one to three of the 20 to 60 rounds in which such a node could have asked.
+- **No day was one the machine didn't keep up with,** in any world, and the kernel's log shows no fault.
+- **Twice in world A, at 11:39 and 13:57, a build of stage 6.6 reached its own limit on memory and was stopped,** as it was meant to be. That took nothing from the round.
+- **Nothing ran beside D at 250,** and 26 of its 1,032,454 pulls timed out all the same. At that size this computer falls behind for a moment by itself. Stage 4 [saw it too](p12-hosting.md#what-to-watch).
+
+#### Single records that weren't judged
+
+Beside those that were: the time they had ran past the end of the run, or a placement was taken back meanwhile or had fewer than two nodes that could witness it. None of it is a mark left open.
+
+| Not judged, and judged | C, less room | its control | C | its control | A | A′, founders off | A′, a fifth gone | A′, little room |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A newcomer's reaction | 0, 49 | 0, 47 | 0, 53 | 0, 55 | 0, 128 | 1, 10 | 0, 4 | 0, 15 |
+| A vouched newcomer's reply | 4, 392 | 4, 397 | 4, 381 | 4, 377 | 9, 4,617 | 5, 284 | 2, 330 | 6, 701 |
+| A member's reply | 5, 2,023 | 5, 2,047 | 5, 2,023 | 5, 2,049 | 6, 10,903 | 7, 396 | 13, 681 | 7, 1,067 |
+| A delete, within the hour | 0, 72 | 0, 80 | 0, 72 | 0, 77 | 0, 485 | 1, 16 | 0, 26 | 0, 60 |
+| A delete, within the day | 8, 64 | 8, 72 | 8, 64 | 8, 69 | 9, 476 | 12, 4 | 11, 15 | 12, 48 |
+| A placement's confirmation | 11, 70 | 11, 70 | 11, 70 | 11, 70 | 14, 520 | 11, 12 | 12, 25 | 12, 50 |
+| A post's file | 2, 46 | 2, 46 | 2, 46 | 2, 46 | 1, 263 | 2, 9 | 1, 17 | 3, 29 |
+
+| World D | At 100 | Its control | At 250 |
+| --- | ---: | ---: | ---: |
+| A newcomer's reaction | 3, 558 | none there | 20, 1,606 |
+| A vouched newcomer's reply | 8, 109 | none there | 11, 141 |
+| A member's reply | 0, 56 | none there | 0, 36 |
+| A delete, within the hour | 0, 16 | none there | 1, 28 |
+| A delete, within the day | 8, 8 | none there | 9, 19 |
+| A placement's confirmation | 4, 16 | 4, 16 | 4, 16 |
+
+#### Against what acceptance takes
+
+1. **Every integrity mark met in every world that gives it something to judge:** yes.
+2. **Credited work verified:** 96,603 credited days, none wrong and none unverified, and every node's table agrees with its log.
+3. **No record missing from a register:** none, in any world.
+4. **No newcomer's reply stored again without room:** none of the 63,207 that went for room in world C with less room, and none of the 2,905 in the little-room copy.
+5. **Delivery, as written:** missed in the worlds and by the numbers above, each explained. They are the maintainer's to accept or not.
+6. **Nothing to judge in the whole round:** one mark, that a closure lets go of no reply from outside its interval. Two node tests hold it, as [said beforehand](#the-marks).
+
 ## Order of work
 
 1. The five tests, each its own small PR, merged once green. **Authorized.**
 2. The harness and the node's events for it, with one small world in CI (a few nodes, two test days) that checks the harness counts what it says it counts. It comes forward as a draft PR for external review. **Authorized.** What the simulator needs of the node stays behind the simulator's own feature, so a built node has none of it.
 
-Not authorized yet, each waiting for the maintainer's word:
+Each of these waited for the maintainer's word:
 
 3. The size trial, then the exploratory round: A, its copies, C. **Done (2026-12-28 and 29):** [the exploratory round](#the-exploratory-round-2026-12-28-and-29).
 4. A PR that fixes the marks' numbers from what those showed, for the maintainer's review. **Brought forward as a draft** with the round's results: [proposed for the formal round](#proposed-for-the-formal-round).
    Accepted and [frozen](#the-formal-round-frozen-2026-12-31) on 2026-12-31.
-5. The formal round, one world at a time, each started when ready. **Begun and stopped on 2026-12-31** ([above](#the-round-on-build-2c2770d-stopped-on-its-first-world-2026-12-31)); from the first world again on the corrected build, and stopped there the same day by an error of the harness's judge ([above](#the-round-on-build-a09eaca-stopped-on-its-first-world-2026-12-31)). Once more on the build with the judge corrected, and stopped there by the nodes' own rule ([above](#the-round-on-build-def4240-stopped-on-its-first-world-2026-12-31)). That world has been rehearsed since. The round begins again once the nodes' correction is merged.
-6. World E, once the device checks are over and that machine is free.
-7. The report here, with every miss explained; then stage 6's end-of-stage review.
+5. The formal round, one world at a time, each started when ready. **Done (2027-01-01 and 02),** on its fourth start: [the results](#the-round-on-build-ed0217c-all-eleven-worlds-2027-01-01-and-02).
+6. World E, once the device checks are over and that machine is free. **Not run:** in the backlog, with the other questions of cost and speed.
+7. The report here, with every miss explained. **Done.** Stage 6's end-of-stage review is [in Doc 46](../46-p12-6-6-app-requirements.md#stage-6s-closing-review).
 
-Then 6.6, and after it the [consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27) before stage 7.
+6.6 was built beside it, and after both comes the [consolidation round](../42-p12-build-plan.md#consolidation-after-stage-6-decided-2026-12-27) before stage 7.
 
 **The five tests:**
 
