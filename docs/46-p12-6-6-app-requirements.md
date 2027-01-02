@@ -1,8 +1,8 @@
 # P12 stage 6.6: app requirements
 
-**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). What builds on stage 5.7 comes once that's merged: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). [What builds on stage 5.7](#what-came-with-stage-57-2027-01-01) came after them, once that was finished: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
 
-This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. Doc 45 is stage 5.7's, in [a draft of its own](https://github.com/Jayotis/open-social-p2p/pull/619).
+This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. [Doc 45](45-p12-5-7-membership-interface.md) is stage 5.7's.
 
 ## What 6.6 is
 
@@ -29,7 +29,7 @@ As before, the node does the work. The phone shows what it answers and carries h
 | One thread's replies, what the node keeps of it, looking for more | The same | Built (6.4, and the amendment of 2026-12-29) |
 | Reading without subscribing, a page at a time | The same | Built (6.4) |
 | Subscriptions, storage and contacts | 4.7's screens | Built |
-| What she is in each community, and offers to be a Writer | 5.7, in two drafts ([#618](https://github.com/Jayotis/open-social-p2p/pull/618), [#619](https://github.com/Jayotis/open-social-p2p/pull/619)) | Not merged |
+| What she is in each community, and offers to be a Writer | 5.7 ([Doc 45](45-p12-5-7-membership-interface.md)) | Built, and not merged when this was written |
 | The composer, posts waiting to be sent, links to posts, Activity, Block, Report | The app | Built, for ordinary posts |
 | The phone's bridge to the node | `app/rust/src/api/osp.rs` | Nothing for posts or replies in communities |
 
@@ -311,6 +311,8 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 
 Each step is one or two pull requests. **The first three come first** (the maintainer, 2027-01-01): with them, members can read, reply and post on their phones. Steps 4 and 5 follow.
 
+**As it came out,** the steps were built without waiting for 5.7, and what needs it [came last](#what-came-with-stage-57-2027-01-01).
+
 ## As built
 
 [The check on two phones](testing/p12-6-6-device-checklist.md) goes through [how 6.6 is judged done](#how-66-is-judged-done), one condition after the other.
@@ -358,7 +360,7 @@ The reply field and its question, reactions, deleting, closing and reopening. On
 - **She can always take a reaction back,** in a closed thread too, as she can a reply.
 - **The founder's *Close* and *Reopen*** are offered to founders alone.
 
-**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
+**Not in it:** replies in Activity, and *Follow* and *Suggest as a Writer* on a person's name. They build on 5.7, and [came with it](#what-came-with-stage-57-2027-01-01).
 
 ### Step 3: posting (2027-01-01)
 
@@ -439,7 +441,7 @@ Asking from a post's menu, the line under the post, *Posts to sponsor* for the o
 - **The limits are for people he knows and for others apart,** 10 new ones an hour each, and 3 from one person, so that a crowd of made-up people keeps out no member.
 - **Who asks** is shown with the start of their ID, and with whether he follows them and whether they're a member there. If he doesn't follow them: "only they say who they are".
 - **A community he paused** hides its requests until he resumes it. An empty list says so.
-- **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too once stage 5.7's entries are merged, and with it "Bob sponsored your post" and "Bob didn't take it on". Until then the line under her post says both.
+- **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too, [since stage 5.7's entries are there](#what-came-with-stage-57-2027-01-01), and with it "Bob sponsored your post" and "Bob didn't take it on". The line under her post says both as well.
 - **The post opens from its author's node,** with its photos. Its words are there at once: they came with the request.
 
 ### Corrected after the check on two phones (2027-01-01)
@@ -447,6 +449,26 @@ Asking from a post's menu, the line under the post, *Posts to sponsor* for the o
 - **No answer about a thread holds more than 100 replies.** A page about one reply also has those it stands under, and they came on top: 104 rows were seen, and 200 were possible. They're counted in now, and take half at most.
 - **What's further up than that has a button,** *Show the replies above*, to a page about the first of those shown. Until now there was only "…".
 - **Four smaller ones:** a blocked person's name under You → Blocked; which community a refused post was for; the reason of any refused post, which the keyboard hid; and the first replies to a thread, which come by themselves ([the check](testing/p12-6-6-device-checklist.md#corrected-on-the-way)).
+
+### What came with stage 5.7 (2027-01-01)
+
+Who answers her, sponsors, and posts that weren't confirmed in Activity ([R8](#r8-activity)). Her line of membership on a community's page ([R2](#r2-a-communitys-page)). *Profile*, *Follow* and *Suggest as a Writer* on a person's name ([R3](#r3-a-thread)). On the node: `db/community_told.rs` for what gets an entry, and `community_told.rs` for what it says. In the app: `activity_words.dart`, `screens/activity_screen.dart`, and the menu in `screens/community_thread_screen.dart`. The command line has `osp community tell-replies`.
+
+**Read where the requirements left room:**
+
+- **An entry counts people, not replies,** and names the two whose answers came last. Under it stands what was said last. Reactions have an entry of their own, with what they're to.
+- **It opens at what was answered:** the thread for her post, and the page about her reply.
+- **What was here before isn't told again.** That's a reply her node let go for room and got back, what it reads once more after it paused the community for room, anything dated before she subscribed, and the old replies she looked for. An entry whose answers went for room says nothing meanwhile, and is there again with them.
+- **A crowd makes one line, and pushes out nothing else.** Entries of who answered her have 500 places of their own, beside the 1,000 of all the others. However many reactions come, an answer in words stays told.
+- **The switch covers reactions too.** What came while it was off isn't told later. In the thread it's marked as new.
+- **Every end of a request for a sponsor is told,** also that they can't sponsor there, or didn't answer in 14 days. What she read as she asked isn't told again, nor what she took back. If somebody else sponsors the post while her request is open, it goes there by that, and she's told who did.
+- **A sponsorship that waits for her word** is told in the words of the line under her post: "Bob sponsored your post. Post it in Gardeners?" Once she has posted it, both say that he sponsored it, whatever he had answered before.
+- **A post that wasn't confirmed** is told an hour after its first day at the earliest, and not before her node has read another's list of posts since. What members' nodes signed in time may still be on its way, or she had no connection.
+- ***Profile* is one more item in the menu.** What people show with their yes could be read nowhere. It's offered for those who show who they are in that community and for those she follows or found, as *Follow* is for the first, and for nobody else.
+- **Somebody her node knows only from a community** has no *Share* and no *How are we connected?* on their page, no lists of posts, and a picture only where her node has it already. Another community's page of theirs doesn't open from there: who they show themselves to is each community's matter ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)). Following them asks their own node first, as it always does.
+- ***Suggest as a Writer*** is there for a Reader she hasn't suggested in the last 30 days. It says that it's signed, that others there can see it, and that a moderator decides.
+
+**Corrected with it:** the name over a post in a community led to "Couldn't open this profile", unless she followed its author or had found them by a search.
 
 ## Not in 6.6
 

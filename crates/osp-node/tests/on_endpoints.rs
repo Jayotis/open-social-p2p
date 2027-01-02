@@ -4,7 +4,9 @@
 //! test in `tor.rs` does that.
 //!
 //! As in `endpoints.rs`, `told_of` counts the addresses of an endpoint that
-//! iroh's client side was told, as the node's side can't show it.
+//! iroh's client side was told, as the node's side can't show it. It says
+//! that none was. That a node did connect to one, `connected` says: the
+//! address may come with the connection, and then iroh logs no more of it.
 //! Requires ffmpeg.
 
 use std::{
@@ -42,6 +44,8 @@ const PROMPTLY: Duration = Duration::from_secs(30);
 
 /// Lines of iroh's log saying a node was told of an address.
 static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Lines of iroh's log saying that an endpoint connected to another.
+static CONNECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Times a store was shut down when it already had been.
 static SHUT_DOWN_AGAIN: AtomicUsize = AtomicUsize::new(0);
 
@@ -53,6 +57,8 @@ impl Write for Capture {
         let line = String::from_utf8_lossy(buf);
         if line.contains("AddressAdded") {
             TOLD.lock().unwrap().push(line.into_owned());
+        } else if line.contains("Connection established.") {
+            CONNECTED.lock().unwrap().push(line.into_owned());
         } else if line.contains("error shutting down store") {
             SHUT_DOWN_AGAIN.fetch_add(1, Ordering::Relaxed);
         }
@@ -67,7 +73,10 @@ fn capture_logs() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
         tracing_subscriber::fmt()
-            .with_env_filter("iroh::socket::remote_map=trace,iroh_blobs::net_protocol=error")
+            .with_env_filter(
+                "iroh::socket::remote_map=trace,iroh::endpoint=debug,\
+                 iroh_blobs::net_protocol=error",
+            )
             .with_ansi(false)
             .with_writer(|| Capture)
             .init();
@@ -80,6 +89,15 @@ fn told_of(endpoint: &EndpointId) -> usize {
     let remote = format!("remote={}", endpoint.fmt_short());
     let told = TOLD.lock().unwrap();
     told.iter().filter(|line| line.contains(&remote)).count()
+}
+
+/// Whether the endpoint `from` connected to the endpoint `to`, both of nodes
+/// in this process.
+fn connected(from: &EndpointId, to: &EndpointId) -> bool {
+    let me = format!("me={} ", from.fmt_short());
+    let remote = format!("remote={} ", to.fmt_short());
+    let all = CONNECTED.lock().unwrap();
+    all.iter().any(|l| l.contains(&me) && l.contains(&remote))
 }
 
 /// A plain-http relay on loopback. Keep the server; dropping it stops it.
@@ -441,7 +459,10 @@ async fn a_direct_endpoint_offered_privately_is_never_named_to_others() {
     call(&bea, ClientRequest::Sync).await;
     prefetched(&bea, &photo.blob).await;
     let ada_direct = ada.direct_addr().await.unwrap().id;
-    assert!(told_of(&ada_direct) > 0, "Bea didn't connect directly");
+    assert!(
+        connected(&bea_direct, &ada_direct),
+        "Bea didn't connect directly"
+    );
 
     // Bea holds a copy, and is named: by her media endpoint only.
     let watcher = Peer::follower(&ada.addr().await, &url, None).await;

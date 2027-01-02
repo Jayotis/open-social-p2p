@@ -42,6 +42,8 @@ The same check warns her when her own node can't be reached, apart from Activity
 
 *Built (2026-12-24, P12 stage 5.7):* a community has entries here too, each once: an offer to be a Writer; for its moderators, somebody suggested as one; Kim's first membership; that it isn't arriving any more; and that her leaving couldn't be delivered, or that fewer nodes confirmed it than hers asks for. Each opens where it's dealt with ([Doc 45](../45-p12-5-7-membership-interface.md#what-activity-tells-her)). The app asks for them while the Front Page is switched on. A node gives them only to an app that asks, and counts them apart, so an older app reads Activity as before. Corrected on 2027-01-01: when the app comes back to the screen with Activity open, it's read again, and its notification goes. Until then only pulling it down or opening it anew did that.
 
+*Built (2027-01-01, P12 stage 6.6):* and who answered her in a community. There's one entry for each thing of hers that was answered, with how many people it was, and another for its reactions, so a crowd of new identities makes one line each. A switch on the community's page turns both off. Also somebody who asks her to sponsor a post, what came of her asking, and a post of hers that wasn't confirmed in its first day ([Doc 46](../46-p12-6-6-app-requirements.md#what-came-with-stage-57-2027-01-01)). New posts, and what others say to each other, are never announced.
+
 ## Options considered
 
 - **Several reactions from the start.** More expressive, more to decide, and each one needs words in every language.

@@ -33,7 +33,8 @@ use super::{
 const SPONSORSHIP: &str = "sponsorship";
 const SPONSORSHIP_WITHDRAWAL: &str = "sponsorship_withdrawal";
 
-/// Whether a sponsorship counts ([`Db::sponsorship_counts`]).
+/// Whether a sponsorship counts (`Db::sponsorship_counts`).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sponsored {
     /// What it names shows its sponsor a Writer, Moderator or Founder with
@@ -190,9 +191,10 @@ pub(super) fn owner_writer_basis(
 impl Db {
     /// Whether the sponsorship `id`, held here, counts, by what it names
     /// (ADR 0048 §5.5): the same whenever it's read once that's all here
-    /// and walked. A withdrawal doesn't change it: stage 6 orders
-    /// withdrawals against placements.
-    #[cfg_attr(not(test), allow(dead_code))] // Read by stage 6's placements.
+    /// and walked. A withdrawal doesn't change it: those are ordered against
+    /// placements. For tests: a placement is checked by the same `check`
+    /// (`Db::check_place`).
+    #[cfg(test)]
     pub(crate) fn sponsorship_counts(&self, id: &ObjectId) -> Result<Sponsored> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;

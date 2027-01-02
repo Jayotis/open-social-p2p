@@ -26,6 +26,7 @@ index community_pending_by_community on community_pending: CREATE INDEX communit
 index community_pending_links_by_author on community_pending_links: CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author)
 index community_placements_by_thread on community_placements: CREATE INDEX community_placements_by_thread ON community_placements (community, thread)
 index community_placements_open on community_placements: CREATE INDEX community_placements_open ON community_placements (community) WHERE confirmed = 0
+index community_placements_unconfirmed on community_placements: CREATE INDEX community_placements_unconfirmed ON community_placements (community, author, published_ms) WHERE confirmed = 0
 index community_places_by_thread on community_places: CREATE INDEX community_places_by_thread ON community_places (thread)
 index community_receipts_by_placement on community_receipts: CREATE INDEX community_receipts_by_placement ON community_receipts (placement)
 index community_receipts_unproved on community_receipts: CREATE INDEX community_receipts_unproved ON community_receipts (community) WHERE counts = 0
@@ -102,7 +103,7 @@ index visited_records_by_thread on visited_records: CREATE INDEX visited_records
 index vouches_by_post_ms on vouches: CREATE INDEX vouches_by_post_ms ON vouches(kind, post_ms)
 index vouches_by_voucher on vouches: CREATE INDEX vouches_by_voucher ON vouches(voucher)
 index withdrawn_people_by_noted on withdrawn_people: CREATE INDEX withdrawn_people_by_noted ON withdrawn_people(noted_ms)
-table activity on activity: CREATE TABLE activity ( seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, read INTEGER NOT NULL )
+table activity on activity: CREATE TABLE activity ( seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, read INTEGER NOT NULL , latest TEXT)
   index sqlite_autoindex_activity_1 unique=1 origin=u partial=0: key asc BINARY
 table blobs on blobs: CREATE TABLE blobs ( hash TEXT PRIMARY KEY, class TEXT NOT NULL, size INTEGER NOT NULL, added_ms INTEGER NOT NULL, accessed_ms INTEGER NOT NULL )
   index sqlite_autoindex_blobs_1 unique=1 origin=pk partial=0: hash asc BINARY
@@ -236,7 +237,7 @@ table community_standing on community_standing: CREATE TABLE community_standing 
 table community_standing_dirty on community_standing_dirty: CREATE TABLE community_standing_dirty ( community TEXT NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, identity) )
   index sqlite_autoindex_community_standing_dirty_1 unique=1 origin=pk partial=0: community asc BINARY, identity asc BINARY
 table community_state on community_state: CREATE TABLE community_state ( singleton INTEGER PRIMARY KEY CHECK (singleton = 1), epoch TEXT NOT NULL, next_seq INTEGER NOT NULL , referral_salt TEXT)
-table community_subscriptions on community_subscriptions: CREATE TABLE community_subscriptions ( community TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('checking', 'active', 'paused')), since_ms INTEGER NOT NULL, declaration TEXT , limit_mb INTEGER, room_paused INTEGER NOT NULL DEFAULT 0, behind INTEGER NOT NULL DEFAULT 0, out_of_date INTEGER NOT NULL DEFAULT 0, vouching INTEGER NOT NULL DEFAULT 1, history_from_ms INTEGER, room_needed INTEGER, room_resumed_ms INTEGER, paused_ms INTEGER, resumed_ms INTEGER, show_profile INTEGER)
+table community_subscriptions on community_subscriptions: CREATE TABLE community_subscriptions ( community TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('checking', 'active', 'paused')), since_ms INTEGER NOT NULL, declaration TEXT , limit_mb INTEGER, room_paused INTEGER NOT NULL DEFAULT 0, behind INTEGER NOT NULL DEFAULT 0, out_of_date INTEGER NOT NULL DEFAULT 0, vouching INTEGER NOT NULL DEFAULT 1, history_from_ms INTEGER, room_needed INTEGER, room_resumed_ms INTEGER, paused_ms INTEGER, resumed_ms INTEGER, show_profile INTEGER, tell_replies INTEGER NOT NULL DEFAULT 1, news_from_ms INTEGER)
   index sqlite_autoindex_community_subscriptions_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_sweep on community_sweep: CREATE TABLE community_sweep ( community TEXT PRIMARY KEY, through_ms INTEGER NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_community_sweep_1 unique=1 origin=pk partial=0: community asc BINARY

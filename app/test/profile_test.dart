@@ -112,7 +112,9 @@ Profile profileOf(
   String? picture,
   int posts = 0,
   int media = 0,
+  bool fromCommunity = false,
 }) => Profile(
+  fromCommunity: fromCommunity,
   identity: 'id-$who',
   name: name ?? who,
   summary: summary,
@@ -129,6 +131,7 @@ Profile profileOf(
 );
 
 Profile withFollowed(Profile p) => Profile(
+  fromCommunity: p.fromCommunity,
   identity: p.identity,
   name: p.name,
   summary: p.summary,

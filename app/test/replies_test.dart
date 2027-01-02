@@ -157,7 +157,9 @@ Post post(
   String text = 'A walk by the river',
   int? likes,
   bool liked = false,
+  List<PostInCommunity>? places,
 }) => Post(
+  places: places,
   regions: const [],
   id: 'post-$author',
   author: author,
@@ -289,6 +291,35 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Block'));
     await tester.pumpAndSettle();
     expect(app.choices, [('id-Jimmy', 'block')]);
+  });
+
+  testWidgets('her own post says where it stands in communities, with what '
+      'she can do about it', (tester) async {
+    const asked = PostInCommunity(
+      id: 'gardeners',
+      name: 'Gardeners',
+      state: PostInState.notThere,
+      paused: false,
+      ask: SponsorAsk(
+        sponsor: 'Bob',
+        sponsorIdentity: 'id-Bob',
+        askedMs: 0,
+        state: SponsorAskState.no,
+      ),
+    );
+    final hers = ThreadScreen(
+      node: node,
+      post: post('Kim', places: [asked]),
+    );
+    await open(tester, hers);
+    expect(find.textContaining('Gardeners'), findsNothing);
+
+    node.setFrontPage(true);
+    await open(tester, hers);
+    expect(find.text("Bob didn't take it on in Gardeners."), findsOne);
+    await tester.tap(find.byTooltip('Your post in Gardeners'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask somebody else'), findsOne);
   });
 
   testWidgets('turning replies off hides the reply box', (tester) async {

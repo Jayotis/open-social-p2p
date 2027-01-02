@@ -1074,6 +1074,7 @@ impl Db {
             "UPDATE community_subscriptions
              SET room_needed = CASE WHEN state = 'active' THEN ?2 ELSE room_needed END,
                  paused_ms = CASE WHEN state = 'active' THEN ?3 ELSE paused_ms END,
+                 news_from_ms = COALESCE(paused_ms, ?3),
                  state = 'paused', room_paused = 1, behind = 0, history_from_ms = NULL
              WHERE community = ?1 AND state != 'checking'",
             params![c, needed.clamp(1, i64::MAX as u64) as i64, now],

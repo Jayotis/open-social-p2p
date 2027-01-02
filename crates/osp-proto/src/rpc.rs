@@ -350,6 +350,29 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         show: bool,
     },
+    /// Whether the owner's Activity tells of replies and reactions to what
+    /// they wrote in this community (Doc 46, R8). On unless turned off;
+    /// `CommunityAbout` says which it is. Kept on the node alone. Answered
+    /// with `Ok`.
+    CommunityTellReplies {
+        community: crate::community::CommunityId,
+        on: bool,
+    },
+    /// Somebody's profile as they show themselves in this community: the
+    /// newest held of one it was passed on with, or of somebody the owner
+    /// follows or found. Refused of anyone else, though this node may have
+    /// their profile from another community (ADR 0047, amended 2027-01-01).
+    /// Answered with `Profile`.
+    CommunityProfile {
+        community: crate::community::CommunityId,
+        actor: PublicKey,
+    },
+    /// Follows somebody by the profile `CommunityProfile` gives of them, as
+    /// `FollowPerson` does by one a search found.
+    CommunityFollow {
+        community: crate::community::CommunityId,
+        actor: PublicKey,
+    },
     /// The owner takes back a reply of theirs: its text goes on every node
     /// that hears of it, and the reply stays as a deleted one, with what
     /// answered it under it. Answered with `Ok`.
@@ -2157,10 +2180,70 @@ pub enum ActivityWhat {
         /// How many did (`CommunityLeaving::confirmed`).
         confirmed: u32,
     },
+    /// People answered the owner's post in a community, or a reply of theirs
+    /// there (Doc 46, R8): one entry for each thing answered.
+    CommunityReplied(CommunityAnswered),
+    /// The same of reactions.
+    CommunityReacted(CommunityAnswered),
+    /// Somebody asks the owner to sponsor a post of theirs (ADR 0048 §5.5).
+    /// There for as long as it waits for an answer.
+    SponsorAsked {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        post: ObjectId,
+        author: ActivityPerson,
+    },
+    /// What came of the owner's request for a sponsor, or that somebody they
+    /// have no request open with sponsored their post.
+    SponsorAnswered {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        post: ObjectId,
+        sponsor: ActivityPerson,
+        answer: AskStanding,
+        /// It's sponsored, and the node places it only once the owner says
+        /// so: no request was open when it came.
+        #[serde(default)]
+        waits: bool,
+    },
+    /// The owner's post has been in a community for a day, and fewer than
+    /// two members' nodes have said that they saw it.
+    PostNotConfirmed {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        post: ObjectId,
+        /// Until when it's shown there without them.
+        until_ms: i64,
+    },
     /// An entry from a later version, which a reader passes over. A node
     /// never sends it.
     #[serde(other)]
     Unknown,
+}
+
+/// Who answered something the owner wrote in a community. Nobody they
+/// blocked is counted or named, and nothing the project's hide list holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityAnswered {
+    pub community: crate::community::CommunityId,
+    #[serde(default)]
+    pub community_name: Option<String>,
+    /// The post whose thread it's in.
+    pub post: ObjectId,
+    /// The owner's reply that was answered. None: their post was.
+    #[serde(default)]
+    pub reply: Option<ObjectId>,
+    /// How many people did, each counted once.
+    pub count: u64,
+    /// Those whose answers came last, the latest first: at most
+    /// `MAX_ACTIVITY_NAMES`.
+    pub people: Vec<ActivityPerson>,
+    /// The start of what was said last. Of reactions, of what they're to.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// What stopped a community from arriving.
@@ -2392,6 +2475,10 @@ pub struct ProfileInfo {
     pub followers: Option<u64>,
     #[serde(default)]
     pub following: Option<u64>,
+    /// This node knows them only from a community, where their profile was
+    /// passed on: it gives no link to them (`InviteFor`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_community: bool,
 }
 
 /// A post as shown in a feed, with reshare context.
@@ -3181,6 +3268,27 @@ pub struct CommunityPost {
     pub may_lack: bool,
     /// The newest reply's date, or the post's if it has none.
     pub talk_ms: i64,
+    /// What the owner can do about its author.
+    #[serde(default)]
+    pub author_can: PersonCan,
+}
+
+/// What the owner of this node can do about somebody they read in a
+/// community.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonCan {
+    /// Look at their profile (`CommunityProfile`): the node has one of theirs
+    /// to show here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile: bool,
+    /// Follow them (`CommunityFollow`): they don't yet, and the node has
+    /// their profile, which names theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
+    /// Suggest them as a Writer (`CommunityNominate`): the owner is a member
+    /// and they're a Reader, whom the owner hasn't suggested already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggest: bool,
 }
 
 /// A page of a thread as it's shown.
@@ -3314,6 +3422,9 @@ pub struct CommunityReply {
     pub answers_left: u32,
     #[serde(default)]
     pub reactions: Reactions,
+    /// What the owner can do about its author.
+    #[serde(default)]
+    pub author_can: PersonCan,
 }
 
 /// Reactions to a post or a reply: single emoji that nobody answered, those
@@ -3357,6 +3468,10 @@ pub struct CommunityAboutInfo {
     /// Whether the owner's profile goes with what they write here.
     #[serde(default)]
     pub profile: ShowsProfile,
+    /// Whether Activity tells of replies to the owner here
+    /// (`CommunityTellReplies`). None from a node that doesn't tell of any.
+    #[serde(default)]
+    pub tells_replies: Option<bool>,
 }
 
 /// Someone in a community, with their name where the node has it.

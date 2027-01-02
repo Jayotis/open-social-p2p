@@ -102,6 +102,13 @@ fn open_reply() -> String {
     )
 }
 
+/// `r` answers what `under` names, isn't the owner's, and is shown: in words,
+/// or as a reaction.
+fn answer_to(under: Under<'_>, reacted: bool) -> String {
+    let shown = if reacted { reaction() } else { open_reply() };
+    format!("{} AND NOT r.own AND {shown}", under.sql())
+}
+
 /// `r` has a place in the thread: with its words, or without them because
 /// of what's under it.
 fn stands() -> String {
@@ -122,6 +129,22 @@ impl Under<'_> {
             Under::Post(..) => "r.community = ?1 AND r.thread = ?2 AND r.parent IS NULL",
             Under::Reply(_) => "r.parent = ?1 AND ?2 IS NULL",
         }
+    }
+
+    /// The answer named by the third parameter, as a table.
+    const ONE: &'static str = "(SELECT * FROM community_replies WHERE id = ?3)";
+
+    /// The newest lines there, at most [`READ`], as a table: those under the
+    /// reply, or of the whole thread. With the same one or two parameters.
+    fn newest(&self) -> String {
+        let there = match self {
+            Under::Post(..) => "community = ?1 AND thread = ?2",
+            Under::Reply(_) => "parent = ?1",
+        };
+        format!(
+            "(SELECT * FROM community_replies WHERE {there}
+              ORDER BY published_ms DESC LIMIT {READ})"
+        )
     }
 
     pub(super) fn params(&self) -> (String, Option<String>) {
@@ -172,14 +195,27 @@ impl Head {
     }
 }
 
+/// Who answered something, as [`Db::answerers`] finds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answerers {
+    /// How many people did.
+    pub count: usize,
+    /// Those whose answers came last, the latest first.
+    pub latest: Vec<PublicKey>,
+    /// What came last.
+    pub text: String,
+}
+
+/// Whether a reply that says `text` is a reaction, while nothing answers it.
+pub(super) fn reacts(text: &str) -> bool {
+    text.len() <= 2 * 35 && osp_proto::emoji::single_emoji(text)
+}
+
 /// Gives `conn` the two functions the queries here use.
 pub(super) fn functions(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("single_emoji", 1, flags, |of| {
-        Ok(of
-            .get_raw(0)
-            .as_str_or_null()?
-            .is_some_and(|text| text.len() <= 2 * 35 && osp_proto::emoji::single_emoji(text)))
+        Ok(of.get_raw(0).as_str_or_null()?.is_some_and(reacts))
     })?;
     conn.create_scalar_function("hide_entry", 1, flags, |of| {
         let id: String = of.get(0)?;
@@ -520,6 +556,92 @@ impl Db {
         })
     }
 
+    /// Whether somebody's answer to `under` is shown, in words or as a
+    /// reaction: mostly told by one look at `latest`, the last that was
+    /// noted.
+    pub(crate) fn is_answered(
+        &self,
+        under: Under<'_>,
+        reacted: bool,
+        latest: Option<&str>,
+    ) -> Result<bool> {
+        let (a, b) = under.params();
+        let conn = self.conn();
+        let among = |from: &str| {
+            format!(
+                "SELECT EXISTS (SELECT 1 FROM {from} r WHERE {})",
+                answer_to(under, reacted)
+            )
+        };
+        let noted: bool = conn
+            .prepare_cached(&among(Under::ONE))?
+            .query_row(params![a, b, latest], |r| r.get(0))?;
+        Ok(noted
+            || conn
+                .prepare_cached(&among(&under.newest()))?
+                .query_row(params![a, b], |r| r.get(0))?)
+    }
+
+    /// The people whose answers to `under` are shown, in words or as
+    /// reactions, others than the owner. None if nobody's is. It looks at the
+    /// newest [`READ`] lines there, and at `latest`, the last that was noted:
+    /// a crowd of reactions hides nobody's words.
+    pub(crate) fn answerers(
+        &self,
+        under: Under<'_>,
+        reacted: bool,
+        latest: Option<&str>,
+    ) -> Result<Option<Answerers>> {
+        let (a, b) = under.params();
+        let which = answer_to(under, reacted);
+        let one = |from: &str| {
+            format!(
+                "SELECT r.author, r.text,
+                        COALESCE((SELECT q.seq FROM community_records q WHERE q.id = r.id), 0)
+                 FROM {from} r WHERE {which}"
+            )
+        };
+        let mut rows: Vec<(String, String, i64)> = self
+            .conn()
+            .prepare_cached(&format!(
+                "{} UNION {}",
+                one(Under::ONE),
+                one(&under.newest())
+            ))?
+            .query_map(params![a, b, latest], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.sort_by_key(|(_, _, seq)| std::cmp::Reverse(*seq));
+        let Some((_, text, _)) = rows.first() else {
+            return Ok(None);
+        };
+        let text = text.clone();
+        let mut latest: Vec<PublicKey> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (author, _, _) in &rows {
+            if seen.insert(author) {
+                latest.push(author.parse()?);
+            }
+        }
+        Ok(Some(Answerers {
+            count: latest.len(),
+            latest,
+            text,
+        }))
+    }
+
+    /// What the owner's own reply `id` says, if it's here and they haven't
+    /// taken it back.
+    pub(crate) fn own_reply_text(&self, id: &ObjectId) -> Result<Option<String>> {
+        let text: Option<Option<String>> = self
+            .conn()
+            .prepare_cached("SELECT text FROM community_replies WHERE id = ?1 AND own")?
+            .query_row(params![id.to_string()], |r| r.get(0))
+            .optional()?;
+        Ok(text.flatten())
+    }
+
     /// The owner's reaction `emoji` to `under`, if they have it there.
     pub(crate) fn own_reaction(&self, under: Under<'_>, emoji: &str) -> Result<Option<ObjectId>> {
         let (a, b) = under.params();
@@ -833,6 +955,53 @@ mod tests {
             .unwrap();
         let got = room.db.reactions(under).unwrap();
         assert_eq!(got.kinds[0].own, Some(one.0.id()));
+    }
+
+    /// Bob answers Alice, and then a crowd sends reactions, more than an
+    /// entry in Activity reads. By the answer that was noted it's still found
+    /// that he did. What nobody can read any more says nothing.
+    #[test]
+    fn a_crowd_of_reactions_hides_nobodys_words() {
+        let mut room = Room::new();
+        let (alice, bob) = (room.t.w.alice.clone(), room.t.w.bob.clone());
+        let first = room.said(&alice, None, "Basil too");
+        let words = room.said(&bob, Some(&first), "How much of it?");
+        let id = words.0.id().to_string();
+        let other = room.said(&bob, None, "Dill").0.id().to_string();
+        let crowd = |parent: &str| {
+            let sql = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {})
+                 INSERT INTO community_replies
+                     (id, community, thread, parent, author, day, published_ms, standing, part,
+                      bytes, text_bytes, salt, text)
+                 SELECT printf('%064x', i), community, thread, parent, printf('%064x', i), day,
+                        published_ms + i, standing, part, bytes, text_bytes, salt, '\u{1f44d}'
+                 FROM community_replies, n WHERE id = '{parent}'",
+                READ + 5
+            );
+            room.db.conn().execute(&sql, []).unwrap();
+        };
+        crowd(&id);
+        let under = Under::Reply(&first.0.id());
+        let who = |latest: Option<&str>| {
+            let who = room.db.answerers(under, false, latest).unwrap();
+            who.map(|w| (w.count, w.latest, w.text))
+        };
+        assert_eq!(who(None), None, "further back than it reads");
+        let by_bob = (1, vec![bob.public()], "How much of it?".to_string());
+        assert_eq!(who(Some(&id)), Some(by_bob));
+        let counts = |reacted, latest| room.db.is_answered(under, reacted, latest).unwrap();
+        assert!(counts(false, Some(&id)) && counts(true, None));
+        assert!(!counts(false, None));
+        // Another reply of his, elsewhere, is no answer to this one.
+        assert!(!counts(false, Some(&other)));
+
+        let block = BlockTarget::Account {
+            actor: bob.public(),
+        };
+        room.db.block(&block, &alice.public()).unwrap();
+        assert!(!counts(false, Some(&id)));
+        assert_eq!(who(Some(&id)), None);
     }
 
     /// A reply taken back keeps its place while something stands under it,

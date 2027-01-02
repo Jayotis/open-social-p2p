@@ -1,6 +1,7 @@
 //! What the owner is told of their communities in Activity (ADR 0048 §5.7;
-//! Doc 39, decisions 67 and 69): what needs them or changes what they may
-//! do, each once, in the inbox they already have. Kim is told when:
+//! Doc 39, decisions 67 and 69; Doc 46, R8): what needs them, changes what
+//! they may do, or answers them, each once, in the inbox they already have.
+//! Kim is told when:
 //!
 //! - Bob, a moderator, recognizes her as a Writer: an offer she can accept.
 //! - She's become a member of Gardeners, by what her node did there.
@@ -9,9 +10,15 @@
 //! - Her node stopped sending her leaving of Gardeners: nobody confirmed
 //!   it, or 1 or 2 nodes did.
 //!
-//! And Bob, that members suggested Lee as a Writer. Hosting, syncing,
-//! vouching, and a membership that renews by itself are silent: they show
-//! where she looks for them, never here.
+//! - Somebody answered her post or a reply of hers there, in words or with a
+//!   reaction: one entry for each thing answered, with how many people did.
+//! - Bob sponsored her post, or didn't take it on.
+//! - Her post has been there for a day, and too few members' nodes saw it.
+//!
+//! And Bob, that members suggested Lee as a Writer, and that Kim asks him to
+//! sponsor a post. Hosting, syncing, vouching, and a membership that renews
+//! by itself are silent: they show where she looks for them, never here. So
+//! do new posts, and what others say to each other.
 //!
 //! An app gets these only if it asks for them, since one from before can't
 //! read a page with one, and since nothing of communities shows while the
@@ -23,22 +30,59 @@ use anyhow::Result;
 use iroh::PublicKey;
 use osp_proto::{
     CommunityBody, ObjectId,
-    community::{CommunityId, CommunityRecord},
+    community::{CommunityId, CommunityRecord, ThreadId, thread_id},
     rpc::{
-        ActivityPerson, ActivityWhat, BlockTarget, CommunityLeaving, LeavingState, StoppedBy,
-        SubscriptionState,
+        ActivityPerson, ActivityWhat, AskStanding, BlockTarget, CommunityAnswered,
+        CommunityLeaving, LeavingState, MAX_ACTIVITY_NAMES, StoppedBy, SubscriptionState,
     },
     writer::NominationFacts,
 };
 
 use crate::{
-    activity::Shown,
+    activity::{Counts, Shown, start_of},
     db::{
-        community_leads::TOLD_AFTER_MS, membership_outbox::Delivery, now_ms,
+        activity::{ABOUT_COMMUNITIES, ANSWERED, ActivityRow, REACTED},
+        community_leads::TOLD_AFTER_MS,
+        community_lists::Under,
+        membership_outbox::Delivery,
+        now_ms,
         subscriptions::Subscription,
     },
     node::Core,
+    trust::plain,
 };
+
+/// What of the owner's was answered: their post, or their reply in its
+/// thread.
+struct Answered {
+    post: ObjectId,
+    reply: Option<ObjectId>,
+}
+
+impl Answered {
+    /// As the key of its entry names it (`db::activity::answered_key`).
+    fn of(about: &str) -> Option<Self> {
+        let (post, reply) = match about.split_once(':') {
+            Some((post, reply)) => (post, Some(reply)),
+            None => (about, None),
+        };
+        Some(Self {
+            post: post.parse().ok()?,
+            reply: reply.map(|r| r.parse()).transpose().ok()?,
+        })
+    }
+
+    fn thread(&self, community: &CommunityId) -> ThreadId {
+        thread_id(community, &self.post)
+    }
+
+    fn under<'a>(&'a self, community: &'a CommunityId, thread: &'a ThreadId) -> Under<'a> {
+        match &self.reply {
+            Some(reply) => Under::Reply(reply),
+            None => Under::Post(community, thread),
+        }
+    }
+}
 
 impl Core {
     /// Once a round, for each subscription: whether it stopped arriving,
@@ -73,6 +117,7 @@ impl Core {
             }
             if sub.state == SubscriptionState::Active && self.records_all_here(&community)? {
                 self.db.note_writer_offers(&community, &owner, now)?;
+                self.db.note_not_confirmed(&community, &owner, now)?;
             }
         }
         *self.no_node_since.lock().expect("poisoned") = no_node_since;
@@ -139,8 +184,9 @@ impl Core {
     }
 
     /// What the entry with this key says now: `key` is what follows
-    /// `community:` (`db::activity`).
-    pub(crate) fn community_entry(&self, key: &str) -> Result<Shown> {
+    /// `community:` (`db::activity`). `latest` is the last answer noted, of
+    /// an entry of who answered the owner.
+    pub(crate) fn community_entry(&self, key: &str, latest: Option<&str>) -> Result<Shown> {
         let mut parts = key.splitn(3, ':');
         let (Some(kind), Some(Ok(community))) =
             (parts.next(), parts.next().map(|c| c.parse::<CommunityId>()))
@@ -210,9 +256,193 @@ impl Core {
                     None => self.not_found(&community)?,
                 }
             }
+            ANSWERED | REACTED => {
+                let reacted = kind == REACTED;
+                match self.answered(community, community_name, about, reacted, latest)? {
+                    Some(told) if reacted => Shown::Says(ActivityWhat::CommunityReacted(told)),
+                    Some(told) => Shown::Says(ActivityWhat::CommunityReplied(told)),
+                    // Let go for room, say. What comes back isn't told anew,
+                    // so the entry waits for it.
+                    None => Shown::Quiet,
+                }
+            }
+            "asked" => self.asked_entry(community, community_name, about, now)?,
+            "sponsor" => self.sponsor_entry(community, community_name, about, now)?,
+            "unconfirmed" => {
+                let Ok(placement) = about.parse::<ObjectId>() else {
+                    return Ok(Shown::Gone);
+                };
+                match self.db.not_confirmed(&community, &owner, &placement, now)? {
+                    Some((post, until_ms)) => Shown::Says(ActivityWhat::PostNotConfirmed {
+                        community,
+                        community_name,
+                        post,
+                        until_ms,
+                    }),
+                    None => self.not_found(&community)?,
+                }
+            }
             // Subscribed again: it goes out again with that, or is settled.
             _ => Shown::Gone,
         })
+    }
+
+    /// Whether the entry `row` counts, if it's of who answered the owner: no
+    /// more is read than that takes. None for any other.
+    pub(crate) fn answer_counts(&self, row: &ActivityRow) -> Result<Option<Counts>> {
+        let Some((kind, rest)) = row
+            .key
+            .strip_prefix(ABOUT_COMMUNITIES)
+            .and_then(|key| key.split_once(':'))
+            .filter(|(kind, _)| [ANSWERED, REACTED].contains(kind))
+        else {
+            return Ok(None);
+        };
+        let here = match rest.split_once(':') {
+            Some((community, about)) => {
+                let (community, about) = (community.parse().ok(), Answered::of(about));
+                community.zip(about)
+            }
+            None => None,
+        };
+        let Some((community, about)) = here else {
+            return Ok(Some(Counts::Gone));
+        };
+        if self.db.subscription(&community)?.is_none() {
+            return Ok(Some(Counts::Gone));
+        }
+        let (thread, latest) = (about.thread(&community), row.latest.as_deref());
+        let under = about.under(&community, &thread);
+        Ok(Some(
+            match self.db.is_answered(under, kind == REACTED, latest)? {
+                true => Counts::Yes,
+                false => Counts::No,
+            },
+        ))
+    }
+
+    /// Who answered what `about` names, the owner's post or a reply of
+    /// theirs under it. None if nobody's answer is shown now.
+    fn answered(
+        &self,
+        community: CommunityId,
+        community_name: Option<String>,
+        about: &str,
+        reacted: bool,
+        latest: Option<&str>,
+    ) -> Result<Option<CommunityAnswered>> {
+        let Some(about) = Answered::of(about) else {
+            return Ok(None);
+        };
+        let thread = about.thread(&community);
+        let under = about.under(&community, &thread);
+        let Some(who) = self.db.answerers(under, reacted, latest)? else {
+            return Ok(None);
+        };
+        let Answered { post, reply } = about;
+        // A reaction says nothing by itself, so what it's to is named.
+        let text = match (reacted, &reply) {
+            (false, _) => Some(start_of(&who.text)),
+            (true, Some(reply)) => self.db.own_reply_text(reply)?.map(|t| start_of(&t)),
+            (true, None) => self.own_post_text(&post)?,
+        };
+        Ok(Some(CommunityAnswered {
+            count: who.count as u64,
+            people: who
+                .latest
+                .into_iter()
+                .take(MAX_ACTIVITY_NAMES)
+                .map(|actor| self.person_told(&community, actor))
+                .collect::<Result<_>>()?,
+            text: text.unwrap_or_default(),
+            community,
+            community_name,
+            post,
+            reply,
+        }))
+    }
+
+    /// That somebody asks the owner to sponsor the post `about` names, for
+    /// as long as it's among what they're shown of that
+    /// (`Core::sponsor_requests`).
+    fn asked_entry(
+        &self,
+        community: CommunityId,
+        community_name: Option<String>,
+        about: &str,
+        now: i64,
+    ) -> Result<Shown> {
+        let asked = match about.parse::<ObjectId>() {
+            Ok(post) => self.db.asked_about(&community, &post, now)?,
+            Err(_) => None,
+        };
+        Ok(match asked {
+            None => Shown::Gone,
+            Some(asked) if !self.shows_asked(&asked, now)? => Shown::Quiet,
+            Some(asked) => Shown::Says(ActivityWhat::SponsorAsked {
+                community,
+                community_name,
+                post: asked.post,
+                author: ActivityPerson {
+                    actor: asked.author,
+                    name: plain(&asked.person()?.name),
+                },
+            }),
+        })
+    }
+
+    /// What came of asking somebody to sponsor the owner's post, both as
+    /// `about` names them, or that they sponsored it unasked. Nothing while
+    /// the request is open.
+    fn sponsor_entry(
+        &self,
+        community: CommunityId,
+        community_name: Option<String>,
+        about: &str,
+        now: i64,
+    ) -> Result<Shown> {
+        let Some((Ok(post), Ok(sponsor))) = about
+            .split_once(':')
+            .map(|(post, sponsor)| (post.parse::<ObjectId>(), sponsor.parse::<PublicKey>()))
+        else {
+            return Ok(Shown::Gone);
+        };
+        if self.placeable(&post).is_err() {
+            return Ok(Shown::Gone); // Deleted since.
+        }
+        if self.blocked(sponsor)? {
+            return Ok(Shown::Quiet);
+        }
+        // Whether they sponsored it, in the last 14 days: only then is it
+        // looked at whether that can place it.
+        let sponsored = self.db.sponsored_by(&community, &post, &sponsor, now)?;
+        let waits = sponsored && self.sponsored_unasked(&community, &post, now)? == Some(sponsor);
+        let me = self.signer.identity();
+        let there = sponsored && self.db.stands_in(&community, &post, &me)?.is_some();
+        let asked = match self.db.ask_of(&community, &post, &sponsor)? {
+            Some(ask) => Some(self.ask_info(&ask)?.state),
+            None => None,
+        };
+        let answer = match asked {
+            // Whatever they had said before.
+            _ if waits || there => AskStanding::Sponsored,
+            Some(AskStanding::OnItsWay | AskStanding::Asked | AskStanding::Unknown) => {
+                return Ok(Shown::Quiet);
+            }
+            Some(end) => end,
+            // They sponsored it, and what makes them a Writer is still being
+            // checked here, say.
+            None if sponsored => return Ok(Shown::Quiet),
+            None => return self.not_found(&community),
+        };
+        Ok(Shown::Says(ActivityWhat::SponsorAnswered {
+            sponsor: self.person_told(&community, sponsor)?,
+            community,
+            community_name,
+            post,
+            answer,
+            waits,
+        }))
     }
 
     /// Whether the owner blocked `actor`: their Activity then says nothing

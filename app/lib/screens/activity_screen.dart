@@ -9,8 +9,10 @@ import '../format.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
+import 'community_thread_screen.dart';
 import 'profile_screen.dart';
 import 'reply_requests_screen.dart';
+import 'sponsoring_screen.dart';
 import 'subscriptions_screen.dart';
 import 'suggested_writers_screen.dart';
 import 'thread_screen.dart';
@@ -25,7 +27,7 @@ const activityPage = 50;
 /// Activity (ADR 0038 §3): replies, likes, reshares, new followers, people
 /// who say they know you, and your replies published, in one place; and,
 /// while the Front Page shows, what your communities need you to know (ADR
-/// 0048 §5.7). What's read is kept on the node, so every phone agrees:
+/// 0048 §5.7) and who answered you there (Doc 46, R8). What's read is kept on the node, so every phone agrees:
 /// what's shown here is marked read once it's shown, and stays marked unread
 /// on screen until the next time. It's read again whenever she comes back to
 /// it, from a page over it or from outside the app.
@@ -204,13 +206,34 @@ class _ActivityScreenState extends State<ActivityScreen>
 
   /// Opens what [e] is about.
   Future<void> _openEntry(ActivityItem e) async {
+    final about = e.community;
+    final post = e.post;
+    // At what was answered, with its answers under it.
+    if (about != null &&
+        post != null &&
+        (e.kind == 'community_replied' || e.kind == 'community_reacted')) {
+      await openCommunityThread(
+        context,
+        _node,
+        community: about.id,
+        communityName: communityName(about.id, about.name),
+        post: post,
+        under: e.reply,
+      );
+      if (mounted) await _load(keepEarlier: true);
+      return;
+    }
     if (await _screenOf(e) case final screen?) await _go(screen);
   }
 
   /// Where [e] is dealt with, if anywhere.
   Future<Widget?> _screenOf(ActivityItem e) async {
     final node = _node;
-    if (e.community case final about?) return _community(e.kind, about.id);
+    // Those about a post of hers open it: where it stands is under it.
+    if (e.community case final about?
+        when e.kind == 'sponsor_asked' || e.post == null) {
+      return _community(e.kind, about.id);
+    }
     switch (e.kind) {
       case 'reply' when e.waiting:
         return ReplyRequestsScreen(node: node);
@@ -225,10 +248,10 @@ class _ActivityScreenState extends State<ActivityScreen>
         if (id == null) return null;
         final messenger = ScaffoldMessenger.of(context);
         try {
-          return ThreadScreen(
-            node: node,
-            post: await node.app.showPost(id: id),
-          );
+          final post = await node.app.showPost(id: id);
+          // Where it stands in communities is as new as that.
+          node.readNow([post]);
+          return ThreadScreen(node: node, post: post);
         } catch (_) {
           messenger.showSnackBar(
             const SnackBar(content: Text("That post isn't on your node.")),
@@ -250,6 +273,7 @@ class _ActivityScreenState extends State<ActivityScreen>
         communities: communities,
         id: id,
       ),
+      'sponsor_asked' => SponsorRequestsScreen(node: _node),
       // She isn't subscribed any more, so it has no page.
       'leaving_undelivered' ||
       'leaving_few_confirmed' => SubscriptionsScreen(communities: communities),
@@ -329,6 +353,16 @@ IconData _icon(ActivityItem e) => switch (e.kind) {
   'reshared' => Icons.repeat,
   'followed' => Icons.person_add_alt,
   'knows_you' => Icons.handshake_outlined,
+  'community_replied' => Icons.forum_outlined,
+  'community_reacted' => Icons.add_reaction_outlined,
+  'sponsor_asked' ||
+  'sponsored' ||
+  'sponsored_waits' ||
+  'sponsor_no' ||
+  'sponsor_cant' ||
+  'sponsor_busy' ||
+  'sponsor_silent' => Icons.how_to_reg_outlined,
+  'post_not_confirmed' => Icons.hourglass_disabled_outlined,
   'writer_offer' => Icons.edit_outlined,
   'writer_suggested' => Icons.how_to_reg_outlined,
   'membership_earned' => Icons.groups_outlined,

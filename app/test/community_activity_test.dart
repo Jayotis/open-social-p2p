@@ -10,8 +10,11 @@ import 'package:osp_app/activity_words.dart';
 import 'package:osp_app/node.dart';
 import 'package:osp_app/node_warning.dart';
 import 'package:osp_app/screens/activity_screen.dart';
+import 'package:osp_app/screens/community_thread_screen.dart';
+import 'package:osp_app/screens/sponsoring_screen.dart';
 import 'package:osp_app/screens/subscriptions_screen.dart';
 import 'package:osp_app/screens/suggested_writers_screen.dart';
+import 'package:osp_app/screens/thread_screen.dart';
 import 'package:osp_app/src/rust/api/osp.dart';
 import 'package:osp_app/uploads.dart';
 
@@ -33,21 +36,29 @@ ActivityItem _about(
   bool done = false,
   DateTime? openUntil,
   String? name = 'Gardeners',
+  String? post,
+  String? reply,
+  List<ActivityName>? people,
+  int count = 1,
+  String text = '',
 }) => ActivityItem(
   key: key ?? 'community:$kind:$seq',
   seq: seq,
   atMs: _now.millisecondsSinceEpoch,
   read: false,
   kind: kind,
+  post: post,
+  reply: reply,
   postText: '',
-  people: [if (who != null) ActivityName(identity: 'id-$who', name: who)],
-  count: 1,
-  text: '',
+  people:
+      people ?? [if (who != null) ActivityName(identity: 'id-$who', name: who)],
+  count: count,
+  text: text,
   waiting: false,
   community: ActivityCommunity(
     id: _gardeners,
     name: name,
-    openUntilMs: openUntil?.millisecondsSinceEpoch,
+    untilMs: openUntil?.millisecondsSinceEpoch,
     done: done,
   ),
 );
@@ -131,6 +142,20 @@ class FakeApp implements OspApp {
       more: page.length > limit,
     );
   }
+
+  @override
+  Future<Post> showPost({required String id}) async => Post(
+    regions: const [],
+    id: id,
+    author: 'Kim',
+    authorIdentity: 'id-Kim',
+    published: '2026-12-16T00:00:00Z',
+    text: 'Carrots',
+    media: const [],
+    resharerHosts: false,
+    liked: false,
+    opened: false,
+  );
 
   @override
   Future<void> activityRead({
@@ -236,6 +261,89 @@ void main() {
     expect(
       more('leaving_few_confirmed'),
       "It did reach the community. There's nothing you need to do.",
+    );
+  });
+
+  test('who answered her is said with how many, once for each thing', () {
+    const bob = ActivityName(identity: 'id-Bob', name: 'Bob');
+    const jo = ActivityName(identity: 'id-Jo', name: 'Jo');
+    // Somebody who hasn't shown who they are there.
+    const newcomer = ActivityName(identity: '8a88e3dd7409f195', name: '');
+    String line(
+      String kind,
+      List<ActivityName> people,
+      int count, {
+      String? reply,
+    }) => activityLine(
+      _about(kind, people: people, count: count, post: 'p', reply: reply),
+    );
+    expect(
+      line('community_replied', [bob], 1),
+      'Bob replied to your post in Gardeners',
+    );
+    expect(
+      line('community_replied', [bob, jo], 5),
+      'Bob, Jo and 3 others replied to your post in Gardeners',
+    );
+    expect(
+      line('community_reacted', [jo, newcomer], 2, reply: 'r'),
+      'Jo and 8a88e3dd74 reacted to your reply in Gardeners',
+    );
+    expect(
+      line('community_reacted', [newcomer], 1000),
+      '8a88e3dd74 and 999 others reacted to your post in Gardeners',
+    );
+    // What was said last, or what the reactions are to.
+    expect(
+      activityQuote(_about('community_replied', text: ' In the evening\n')),
+      'In the evening',
+    );
+    expect(activityQuote(_about('community_reacted')), isNull);
+  });
+
+  test('a sponsor, and a post too few saw, in the words of the post', () {
+    (String, String?) says(String kind, {DateTime? until}) {
+      final e = _about(kind, who: 'Bob', post: 'p', openUntil: until);
+      return (activityLine(e), activityQuote(e, now: _now));
+    }
+
+    expect(says('sponsor_asked'), (
+      'Bob asks you to sponsor a post in Gardeners',
+      null,
+    ));
+    expect(says('sponsored'), (
+      'Bob sponsored your post in Gardeners',
+      'Your node posted it there.',
+    ));
+    expect(says('sponsored_waits'), (
+      'Bob sponsored your post. Post it in Gardeners?',
+      null,
+    ));
+    expect(says('sponsor_no'), (
+      "Bob didn't take on your post in Gardeners",
+      'You can ask somebody else.',
+    ));
+    expect(says('sponsor_cant'), (
+      "Bob can't sponsor a post in Gardeners",
+      'You can ask somebody else.',
+    ));
+    expect(says('sponsor_busy'), (
+      'Bob had another request of yours in Gardeners, and takes one at a time',
+      'You can ask somebody else.',
+    ));
+    expect(says('sponsor_silent'), (
+      'No answer from Bob about your post in Gardeners',
+      'The request was open for 14 days. You can ask somebody else.',
+    ));
+    expect(says('post_not_confirmed', until: _open), (
+      "Your post in Gardeners wasn't confirmed",
+      "Too few members' nodes saw it in its first day. It's shown there until "
+          '2026-12-24.',
+    ));
+    expect(
+      says('post_not_confirmed', until: DateTime(2026, 12, 15)).$2,
+      "Too few members' nodes saw it in its first day. It isn't shown there "
+      'any more.',
     );
   });
 
@@ -366,6 +474,55 @@ void main() {
       ]) {
         expect(await opens(line), isA<SubscriptionsScreen>(), reason: line);
       }
+    });
+
+    testWidgets('opens a thread at what was answered, and a post of hers', (
+      tester,
+    ) async {
+      node.setFrontPage(true);
+      app.entries = [
+        _about(
+          'community_replied',
+          seq: 5,
+          who: 'Bob',
+          post: 'tomatoes',
+          reply: 'mine',
+          text: 'In the evening',
+        ),
+        _about('community_reacted', seq: 4, who: 'Jo', post: 'beans'),
+        _about('sponsor_asked', seq: 3, who: 'Lee', post: 'theirs'),
+        _about('sponsor_no', seq: 2, who: 'Ada', post: 'carrots'),
+      ];
+      await open(tester);
+      expectHonestWords(tester);
+      expect(find.textContaining('In the evening'), findsOne);
+
+      for (final (line, post, under) in [
+        ('Bob replied to your reply', 'tomatoes', 'mine'),
+        ('Jo reacted to your post', 'beans', null),
+      ]) {
+        final reads = app.asked.length;
+        await tester.tap(find.textContaining(line));
+        await tester.pumpAndSettle();
+        final thread = tester.widget<CommunityThreadScreen>(
+          find.byType(CommunityThreadScreen),
+        );
+        expect(
+          (thread.community, thread.post, thread.under),
+          (_gardeners, post, under),
+        );
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(app.asked.length, reads + 1, reason: 'read again');
+      }
+
+      await tester.tap(find.textContaining('Lee asks you to sponsor'));
+      await tester.pump();
+      expect(opened, isA<SponsorRequestsScreen>());
+      opened = null;
+      await tester.tap(find.textContaining("Ada didn't take on your post"));
+      await tester.pump();
+      expect((opened as ThreadScreen).post.id, 'carrots');
     });
 
     testWidgets('is read again once she is back from a page it opened', (

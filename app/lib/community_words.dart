@@ -156,6 +156,12 @@ const stopShowingWords =
     'Your node stops giving your profile out here. Other nodes drop it once '
     'they get something you write after this.';
 
+/// Whether Activity tells of answers to her in a community, on its page.
+const tellRepliesTitle = 'Tell me about replies to me here';
+String tellRepliesWords({required bool notified}) => notified
+    ? 'Reactions too, in Activity and as a notification'
+    : 'Reactions too, in Activity';
+
 /// Her profile in a community, on its page.
 String profileHereWords(CommunityShowsProfile shows, String identity) =>
     switch (shows) {
@@ -308,15 +314,19 @@ String placeWords(PostInCommunity p, {DateTime? now}) {
     PostInState.confirmed => ['In $c', ?by].join('. '),
     PostInState.tooFew => [
       "Not confirmed in $c: too few members' nodes saw it in its first day.",
-      if (p.untilMs case final until?)
-        at(until).isAfter(now ?? DateTime.now())
-            ? "It's shown there until ${formatDate(at(until))}."
-            : "It isn't shown there any more.",
+      ?shownUntilWords(p.untilMs, now: now),
     ].join(' '),
     PostInState.takenOut => 'Taken out of $c',
     PostInState.unknown => 'Update the app to see how it stands in $c',
   };
 }
+
+/// Until when a post that wasn't confirmed in a community is shown there.
+String? shownUntilWords(int? until, {DateTime? now}) => until == null
+    ? null
+    : at(until).isAfter(now ?? DateTime.now())
+    ? "It's shown there until ${formatDate(at(until))}."
+    : "It isn't shown there any more.";
 
 /// How a request of hers for a sponsor in [community] stands (R5).
 String askWords(SponsorAsk ask, String community) {

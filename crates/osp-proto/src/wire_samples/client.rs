@@ -7,12 +7,12 @@ use crate::{
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, AttachmentInfo, BackupInfo, BlockInfo,
         BlockTarget, CarrierStatus, CatchUp, CheckEnd, ClientRequest, ClientResponse,
-        CommunityBudgetInfo, CommunityCheck, CommunityLeaving, CommunityMembership,
-        CommunitySubscription, ContactAnswer, ContactStatus, DeviceInfo, Direction,
-        DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus, FeedItem, FetchedFile,
-        FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo, IconChange,
-        LeavingState, LikeInfo, MemberRole, MembershipStatus, NatKind, PeerCounts, PeerInfo,
-        PeerRecord, PersonInfo, PlacementInfo, PlacementWaiting, PostState, ProfileInfo,
+        CommunityAnswered, CommunityBudgetInfo, CommunityCheck, CommunityLeaving,
+        CommunityMembership, CommunitySubscription, ContactAnswer, ContactStatus, DeviceInfo,
+        Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus, FeedItem,
+        FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
+        IconChange, LeavingState, LikeInfo, MemberRole, MembershipStatus, NatKind, PeerCounts,
+        PeerInfo, PeerRecord, PersonInfo, PlacementInfo, PlacementWaiting, PostState, ProfileInfo,
         ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
         SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes, SideInfo, StatusInfo, StoppedBy,
         StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload,
@@ -618,6 +618,27 @@ fn requests() -> Vec<Sample> {
             &Q::CommunityShowProfile {
                 community: c,
                 show: true,
+            },
+        ),
+        sent(
+            "App CommunityTellReplies",
+            &Q::CommunityTellReplies {
+                community: c,
+                on: false,
+            },
+        ),
+        sent(
+            "App CommunityProfile",
+            &Q::CommunityProfile {
+                community: c,
+                actor: kim,
+            },
+        ),
+        sent(
+            "App CommunityFollow",
+            &Q::CommunityFollow {
+                community: c,
+                actor: kim,
             },
         ),
         sent(
@@ -1293,6 +1314,11 @@ fn answers() -> Vec<Sample> {
                         new_replies: Some(3),
                         may_lack: true,
                         talk_ms: 1_767_229_200_000,
+                        author_can: crate::rpc::PersonCan {
+                            profile: true,
+                            follow: true,
+                            suggest: false,
+                        },
                     },
                     crate::rpc::CommunityPost {
                         community: c,
@@ -1309,6 +1335,7 @@ fn answers() -> Vec<Sample> {
                         new_replies: None,
                         may_lack: false,
                         talk_ms: 1_767_142_800_000,
+                        author_can: crate::rpc::PersonCan::default(),
                     },
                 ],
                 next: Some(crate::rpc::PostPlace {
@@ -1336,6 +1363,7 @@ fn answers() -> Vec<Sample> {
                     new_replies: Some(1),
                     may_lack: false,
                     talk_ms: 1_767_229_200_000,
+                    author_can: crate::rpc::PersonCan::default(),
                 },
                 reactions: crate::rpc::Reactions {
                     kinds: vec![
@@ -1371,6 +1399,7 @@ fn answers() -> Vec<Sample> {
                         answers: 5,
                         answers_left: 4,
                         reactions: crate::rpc::Reactions::default(),
+                        author_can: crate::rpc::PersonCan::default(),
                     },
                     crate::rpc::CommunityReply {
                         reply: id(51),
@@ -1388,6 +1417,11 @@ fn answers() -> Vec<Sample> {
                         answers: 1,
                         answers_left: 1,
                         reactions: crate::rpc::Reactions::default(),
+                        author_can: crate::rpc::PersonCan {
+                            profile: true,
+                            follow: false,
+                            suggest: true,
+                        },
                     },
                 ],
                 next: Some(crate::rpc::ReplyPlace {
@@ -1429,6 +1463,7 @@ fn answers() -> Vec<Sample> {
                     no_longer_fits: false,
                 }),
                 profile: crate::rpc::ShowsProfile::No,
+                tells_replies: Some(true),
             })),
         ),
         sent(
@@ -2134,6 +2169,44 @@ fn answers() -> Vec<Sample> {
                         community_name: Some("Gardeners".into()),
                         confirmed: 2,
                     },
+                    ActivityWhat::CommunityReplied(CommunityAnswered {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        post: id(49),
+                        reply: None,
+                        count: 3,
+                        people: vec![person(ALICE), person(KIM)],
+                        text: "Water them in the evening".into(),
+                    }),
+                    ActivityWhat::CommunityReacted(CommunityAnswered {
+                        community: c,
+                        community_name: None,
+                        post: id(49),
+                        reply: Some(id(50)),
+                        count: 1,
+                        people: vec![person(KIM)],
+                        text: "Mine too".into(),
+                    }),
+                    ActivityWhat::SponsorAsked {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        post: id(49),
+                        author: person(KIM),
+                    },
+                    ActivityWhat::SponsorAnswered {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        post: id(49),
+                        sponsor: person(ALICE),
+                        answer: crate::rpc::AskStanding::No,
+                        waits: false,
+                    },
+                    ActivityWhat::PostNotConfirmed {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        post: id(49),
+                        until_ms: SINCE_MS as i64 + 7 * 86_400_000,
+                    },
                 ]
                 .into_iter()
                 .zip(1..)
@@ -2145,7 +2218,7 @@ fn answers() -> Vec<Sample> {
                     what,
                 })
                 .collect(),
-                unread: 6,
+                unread: 11,
                 more: false,
             },
         ),
@@ -2246,6 +2319,7 @@ fn answers() -> Vec<Sample> {
             "App answer Profile",
             &A::Profile {
                 profile: Box::new(ProfileInfo {
+                    from_community: true,
                     person: Person {
                         actor: alice,
                         name: "Alice".into(),

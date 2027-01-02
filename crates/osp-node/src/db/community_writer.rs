@@ -20,7 +20,7 @@ use osp_proto::{
 };
 use rusqlite::{Transaction, params};
 
-use super::{Db, community_standing, community_vouching};
+use super::{Db, community::nominations_by, community_standing, community_vouching};
 
 pub(super) fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
@@ -166,12 +166,57 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let me = owner_standing(&tx, community, owner, now)?;
+        let live: Vec<PublicKey> = nominations_by(&tx, community, owner)?
+            .iter()
+            .filter(|n| n.live_at(now))
+            .map(|n| n.subject)
+            .collect();
         tx.commit()?;
         ensure!(
             is_member(&me),
             "only a member can nominate someone, and you aren't one there now"
         );
+        // As whoever takes it would refuse it, and in the owner's terms.
+        ensure!(
+            !live.contains(subject),
+            "you've suggested them there already: that counts for 30 days"
+        );
+        ensure!(
+            live.len() < writer::MAX_LIVE_NOMINATIONS,
+            "you have {} suggestions there already, as many as count at once. Each counts for 30 \
+             days",
+            live.len()
+        );
         Ok(())
+    }
+
+    /// Whom `owner` has suggested as a Writer in `community` and may not
+    /// again yet. None if they can't suggest anybody: they aren't a member
+    /// there now.
+    pub(crate) fn suggested_by(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        now: i64,
+    ) -> Result<Option<BTreeSet<PublicKey>>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let me = owner_standing(&tx, community, owner, now)?;
+        let theirs = nominations_by(&tx, community, owner)?;
+        tx.commit()?;
+        Ok(is_member(&me).then(|| {
+            theirs
+                .iter()
+                .filter(|n| n.live_at(now))
+                .map(|n| n.subject)
+                .collect()
+        }))
+    }
+
+    /// Whether `who` is a Reader of `community`, and no more, by the records
+    /// here: somebody who can be made a Writer.
+    pub(crate) fn is_reader(&self, community: &CommunityId, who: &PublicKey) -> Result<bool> {
+        Ok(community_standing::read(&self.conn(), community, who)?.level == Level::Reader)
     }
 
     /// Before the owner recognizes `subject` as a Writer: a founder with

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../blocking.dart';
+import '../community_membership.dart' show suggestedNowWords, suggestingWords;
 import '../community_notes.dart';
 import '../community_words.dart';
 import '../format.dart';
@@ -12,6 +13,7 @@ import '../report.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import '../thread_rows.dart';
+import '../widgets/confirm.dart';
 import '../widgets/emoji_sheet.dart';
 import '../widgets/not_given.dart';
 import '../widgets/person_avatar.dart';
@@ -179,6 +181,16 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
 
   /// She's being told, this once, how others see her here.
   bool _tellSeenAs = false;
+
+  /// Whom she followed or suggested from here. It holds for everything of
+  /// theirs on the screen, also what isn't read again.
+  final _done = <(String, String)>{};
+
+  bool _did(String what, String identity) => _done.contains((what, identity));
+
+  void _didAbout(String what, String identity) {
+    if (mounted) setState(() => _done.add((what, identity)));
+  }
 
   HomeNode get _node => widget.node;
   String get _me => _node.paired?.identity ?? '';
@@ -1061,7 +1073,15 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
           padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 0),
         ),
         if (widget.under == null)
-          _PostHead(node: _node, item: p, onBlocked: _load)
+          _PostHead(
+            node: _node,
+            item: p,
+            onBlocked: _load,
+            onChanged: _refresh,
+            onDone: _didAbout,
+            canFollow: p.canFollow && !_did('follow', p.authorIdentity),
+            canSuggest: p.canSuggest && !_did('suggest', p.authorIdentity),
+          )
         else
           _postLine(context, p),
         // What stands in for a post takes no reactions: they'd be on words
@@ -1204,7 +1224,13 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
     answers: r.answers,
     folded: folded,
     onFold: onFold,
+    community: widget.community,
+    communityName: widget.communityName,
     onBlocked: _load,
+    onChanged: _refresh,
+    onDone: _didAbout,
+    canFollow: r.canFollow && !_did('follow', r.authorIdentity),
+    canSuggest: r.canSuggest && !_did('suggest', r.authorIdentity),
     onDelete: _online ? () => _delete(r) : null,
     onShare: _online ? () => _share(r) : null,
     actions: r.notShown != null
@@ -1276,13 +1302,25 @@ class _PostHead extends StatelessWidget {
     required this.node,
     required this.item,
     required this.onBlocked,
+    required this.onChanged,
+    required this.onDone,
+    required this.canFollow,
+    required this.canSuggest,
   });
 
   final HomeNode node;
   final CommunityPostItem item;
 
+  /// What she can do about its author now.
+  final bool canFollow;
+  final bool canSuggest;
+  final void Function(String what, String identity) onDone;
+
   /// She blocked its author.
   final VoidCallback onBlocked;
+
+  /// She did something else about them, which changes what she can do.
+  final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -1311,15 +1349,19 @@ class _PostHead extends StatelessWidget {
             children: [
               Expanded(
                 child: InkWell(
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ProfileScreen(
-                        node: node,
-                        identity: item.authorIdentity,
-                        name: item.author,
-                      ),
-                    ),
-                  ),
+                  // Somebody who hasn't shown who they are has none to open.
+                  onTap: !own && !item.hasProfile
+                      ? null
+                      : () async {
+                          final blocked = await openProfile(
+                            context,
+                            node,
+                            identity: item.authorIdentity,
+                            name: item.author,
+                            community: own ? null : item.community,
+                          );
+                          blocked ? onBlocked() : onChanged();
+                        },
                   child: Row(
                     children: [
                       PersonAvatar(
@@ -1356,10 +1398,17 @@ class _PostHead extends StatelessWidget {
               if (!own)
                 _PersonMenu(
                   node: node,
+                  community: item.community,
+                  communityName: item.communityName,
                   identity: item.authorIdentity,
                   name: item.author,
+                  hasProfile: item.hasProfile,
+                  canFollow: canFollow,
+                  canSuggest: canSuggest,
+                  onDone: onDone,
                   onReport: () => openReport(reportUri(post: item.id)),
                   onBlocked: onBlocked,
+                  onChanged: onChanged,
                 ),
             ],
           ),
@@ -1393,7 +1442,13 @@ class CommunityReplyTile extends StatelessWidget {
     required this.answers,
     required this.folded,
     required this.onFold,
+    required this.community,
+    required this.communityName,
     this.onBlocked,
+    this.onChanged,
+    this.onDone,
+    this.canFollow = false,
+    this.canSuggest = false,
     this.onDelete,
     this.onShare,
     this.actions,
@@ -1401,6 +1456,8 @@ class CommunityReplyTile extends StatelessWidget {
 
   final HomeNode node;
   final CommunityReplyItem item;
+  final String community;
+  final String communityName;
   final int depth;
 
   /// Answers under it, said when they're folded away.
@@ -1412,6 +1469,14 @@ class CommunityReplyTile extends StatelessWidget {
 
   /// She blocked its author, so what's on the screen has changed.
   final VoidCallback? onBlocked;
+
+  /// She did something else about them, which changes what she can do.
+  final VoidCallback? onChanged;
+  final void Function(String what, String identity)? onDone;
+
+  /// What she can do about its author now.
+  final bool canFollow;
+  final bool canSuggest;
 
   /// Takes her own back. Null while her node can't be reached.
   final VoidCallback? onDelete;
@@ -1533,10 +1598,17 @@ class CommunityReplyTile extends StatelessWidget {
                     else if (gone == null)
                       _PersonMenu(
                         node: node,
+                        community: community,
+                        communityName: communityName,
                         identity: item.authorIdentity,
                         name: item.author,
+                        hasProfile: item.hasProfile,
+                        canFollow: canFollow,
+                        canSuggest: canSuggest,
+                        onDone: onDone,
                         onReport: () => openReport(reportUri(reply: item.id)),
                         onBlocked: onBlocked,
+                        onChanged: onChanged,
                         onShare: onShare,
                       ),
                   ],
@@ -1561,50 +1633,143 @@ class CommunityReplyTile extends StatelessWidget {
   }
 }
 
-/// What can be done about somebody: blocking them, and reporting what they
-/// wrote to the project, which never goes through the network.
+/// What can be done about somebody whose words she reads in a community (Doc
+/// 46, R3). Looking at their profile and following them, where they show who
+/// they are; suggesting them as a Writer, where she's a member and they're a
+/// Reader; blocking them; and reporting what they wrote to the project, which
+/// never goes through the network.
 class _PersonMenu extends StatelessWidget {
   const _PersonMenu({
     required this.node,
+    required this.community,
+    required this.communityName,
     required this.identity,
     required this.name,
+    required this.hasProfile,
+    required this.canFollow,
+    required this.canSuggest,
     required this.onReport,
     this.onBlocked,
+    this.onChanged,
+    this.onDone,
     this.onShare,
   });
 
   final HomeNode node;
+  final String community;
+  final String communityName;
   final String identity;
   final String name;
+  final bool hasProfile;
+  final bool canFollow;
+  final bool canSuggest;
   final VoidCallback onReport;
   final VoidCallback? onBlocked;
+  final VoidCallback? onChanged;
+
+  /// She followed or suggested them: `follow` or `suggest`, and whom.
+  final void Function(String what, String identity)? onDone;
 
   /// Shares what they wrote. Null where that's offered elsewhere, or can't
   /// be done now.
   final VoidCallback? onShare;
 
+  /// Asks her node, and says [done], or why it didn't.
+  Future<void> _ask(
+    BuildContext context,
+    Future<void> Function() ask,
+    String done,
+    VoidCallback? then,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    String said;
+    try {
+      await ask();
+      then?.call();
+      said = done;
+    } catch (e) {
+      said = describeError(e);
+    }
+    messenger.showSnackBar(SnackBar(content: Text(said)));
+    onChanged?.call();
+  }
+
+  Future<void> _suggest(BuildContext context) async {
+    final go = await confirm(
+      context,
+      title: hasProfile
+          ? 'Suggest $name as a Writer?'
+          : 'Suggest this Reader as a Writer?',
+      says: suggestingWords(communityName),
+      action: 'Suggest',
+    );
+    if (!go || !context.mounted) return;
+    await _ask(
+      context,
+      () => node.app.communitySuggestWriter(id: community, identity: identity),
+      suggestedNowWords,
+      () => onDone?.call('suggest', identity),
+    );
+  }
+
+  Future<void> _openProfile(BuildContext context) async {
+    final blocked = await openProfile(
+      context,
+      node,
+      identity: identity,
+      name: name,
+      community: community,
+    );
+    // Or she followed them there.
+    (blocked ? onBlocked : onChanged)?.call();
+  }
+
   @override
-  Widget build(BuildContext context) => PopupMenuButton<String>(
-    tooltip: 'More about $name',
-    icon: const Icon(Icons.more_horiz, size: 20),
-    onSelected: (choice) async {
-      if (choice == 'share') return onShare?.call();
-      if (choice == 'report') return onReport();
-      if (await blockPerson(context, node, identity: identity, name: name)) {
-        onBlocked?.call();
-      }
-    },
-    itemBuilder: (_) => [
-      if (onShare != null)
-        const PopupMenuItem(value: 'share', child: Text('Share')),
-      PopupMenuItem(
-        value: 'block',
-        enabled: node.reachability == Reachability.online,
-        child: Text('Block $name'),
-      ),
-      const PopupMenuItem(value: 'report', child: Text('Report')),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final online = node.reachability == Reachability.online;
+    PopupMenuItem<String> item(String value, String words, {bool on = true}) =>
+        PopupMenuItem(value: value, enabled: on, child: Text(words));
+    return PopupMenuButton<String>(
+      tooltip: 'More about $name',
+      icon: const Icon(Icons.more_horiz, size: 20),
+      onSelected: (choice) async {
+        switch (choice) {
+          case 'share':
+            onShare?.call();
+          case 'report':
+            onReport();
+          case 'profile':
+            await _openProfile(context);
+          case 'follow':
+            await _ask(
+              context,
+              () => followSomebody(node, identity, community: community),
+              followingWords(name),
+              () => onDone?.call('follow', identity),
+            );
+          case 'suggest':
+            await _suggest(context);
+          case 'block':
+            if (await blockPerson(
+              context,
+              node,
+              identity: identity,
+              name: name,
+            )) {
+              onBlocked?.call();
+            }
+        }
+      },
+      itemBuilder: (_) => [
+        if (onShare != null) item('share', 'Share'),
+        if (hasProfile) item('profile', 'Profile', on: online),
+        if (canFollow) item('follow', 'Follow $name', on: online),
+        if (canSuggest) item('suggest', 'Suggest as a Writer', on: online),
+        item('block', 'Block $name', on: online),
+        item('report', 'Report'),
+      ],
+    );
+  }
 }
 
 /// Reactions under a post or a reply, the kind that came first first, and

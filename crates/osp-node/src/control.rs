@@ -319,6 +319,18 @@ impl Core {
                 self.community_thread_looked(&community, &post, upto)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityTellReplies { community, on } => {
+                self.tell_replies(&community, on)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityProfile { community, actor } => ClientResponse::Profile {
+                profile: Box::new(self.community_profile(&community, &actor).await?),
+            },
+            ClientRequest::CommunityFollow { community, actor } => {
+                let person = self.person_in(&community, &actor)?;
+                self.follow(&first_node_of(&person)?).await?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityAbout { community } => {
                 ClientResponse::CommunityAbout(Box::new(self.community_about(&community)?))
             }
@@ -1088,14 +1100,11 @@ impl Core {
                 actor.fmt_short()
             );
         };
-        let node = *person
-            .nodes
-            .first()
-            .with_context(|| format!("the profile of {} names no node", actor.fmt_short()))?;
-        Ok(FollowTicket {
-            actor: *actor,
-            node: EndpointAddr::new(node),
-        })
+        ensure!(
+            person.actor == *actor,
+            "the stored profile is someone else's"
+        );
+        first_node_of(&person)
     }
 
     pub(crate) async fn post(
@@ -1915,6 +1924,18 @@ impl Core {
             removed: self.db.removed_followers()?,
         })
     }
+}
+
+/// A ticket naming the first node of `person`'s profile, by its ID alone.
+fn first_node_of(person: &Person) -> Result<FollowTicket> {
+    let node = *person
+        .nodes
+        .first()
+        .with_context(|| format!("the profile of {} names no node", person.actor.fmt_short()))?;
+    Ok(FollowTicket {
+        actor: person.actor,
+        node: EndpointAddr::new(node),
+    })
 }
 
 /// Refuses a post that is empty, too long or has too many attachments,

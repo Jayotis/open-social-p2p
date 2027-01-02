@@ -2117,6 +2117,8 @@ const MIGRATIONS: &[&str] = &[
     community_posting::POSTING_STEP,
     // Asking for a sponsor, and being asked (ADR 0048, 5.5).
     community_asking::ASKING_STEP,
+    // Whether the owner is told of replies to them in a community (Doc 46).
+    community_told::TELLING_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR

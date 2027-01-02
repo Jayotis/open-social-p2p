@@ -356,6 +356,9 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_cursors", "reopened_ms"),
     // Not asked whether their profile goes with what they reply there.
     ("community_subscriptions", "show_profile"),
+    // Never paused for room since this is kept, and nobody's answer noted.
+    ("community_subscriptions", "news_from_ms"),
+    ("activity", "latest"),
 ];
 
 /// Columns a migration added since with a value that every row from
@@ -374,6 +377,8 @@ const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_cursors", "reopened_short", 0),
     // No reply from before says that its author's profile may go with it.
     ("community_replies", "profile", 0),
+    // Told of replies to them everywhere, until they turn it off.
+    ("community_subscriptions", "tell_replies", 1),
 ];
 
 /// Columns a migration added since that every row from before holds
@@ -1020,7 +1025,14 @@ fn a_subscription_paused_before_pause_times_resumes_as_it_would_have() {
 /// migration, and the budget's count of discussion matches the rows.
 #[test]
 fn a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts() {
-    let added = [COLUMNS_ADDED_SINCE, &[("community_replies", "profile")]].concat();
+    let added = [
+        COLUMNS_ADDED_SINCE,
+        &[
+            ("community_replies", "profile"),
+            ("community_subscriptions", "tell_replies"),
+        ],
+    ]
+    .concat();
     use iroh::{EndpointId, SecretKey};
     use osp_proto::{
         CommunityId, ObjectId,

@@ -233,16 +233,13 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         },
     )
     .await;
-    // Signed in the same millisecond, a second nomination is the first one
-    // over again, the same record, and nothing to refuse.
-    tokio::time::sleep(Duration::from_millis(2)).await;
     refused(
         &kim,
         ClientRequest::CommunityNominate {
             community,
             subject: j,
         },
-        "one live nomination per subject",
+        "suggested them there already",
     )
     .await;
     // Only a moderator sees suggestions; only a founder recognizes.

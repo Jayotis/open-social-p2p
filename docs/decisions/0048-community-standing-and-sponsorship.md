@@ -280,7 +280,7 @@ Three new kinds, in the membership scope:
 
 **Lapse and return** (Doc 35, decision 28). A Writer whose Reader standing lapses can't start threads or sponsor; when standing comes back, Writer comes back with it, with no new recognition. A **membership withdrawal** (Kim unsubscribing as a recognized member) ends the recognition for good: Kim rejoining is a Reader again once her vouchers say so (choice 5), and a Writer again only by a new recognition ([Leaving and rejoining](#leaving-and-rejoining)). A recognition can't be retracted by a moderator in stage 5; ending one against the Writer's will is discipline, stage 10's.
 
-**Suggestions.** A moderator's node lists candidates for its owner: Readers with live nominations, ordered by the number of distinct nominators, and Readers its own node has qualifying days with. Stage 6 adds threads and replies to it. It's a list for a person to look at, on that node only. No score is shown or sent.
+**Suggestions.** A moderator's node lists candidates for its owner: Readers with live nominations, ordered by the number of distinct nominators, and Readers its own node has qualifying days with. Stage 6 adds threads and replies to it. (**Not built with stage 6:** [its requirements](../46-p12-6-6-app-requirements.md) didn't ask for it, and the list is as 5.4 made it.) It's a list for a person to look at, on that node only. No score is shown or sent.
 
 **Who are moderators in stage 5.** A fixture's founders, who inherit Moderator. Moderators promoted by certified revisions come with 7.1b's derived view and 7.4. Writer recognitions name their moderator's basis the same way: `founding` or the certified revision that appointed them.
 

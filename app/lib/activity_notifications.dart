@@ -171,7 +171,6 @@ Future<void> stopActivityChecks() async {
 
 /// Whether Activity has a notification here: on Android. The tests turn it on
 /// to read what Android would be told.
-@visibleForTesting
 bool hasActivityNotice = Platform.isAndroid;
 
 /// Takes the notification away, as once Activity is open: Activity's alone.
