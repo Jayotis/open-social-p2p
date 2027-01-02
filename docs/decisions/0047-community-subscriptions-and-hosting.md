@@ -1648,12 +1648,16 @@ On today's rules, stage 6.5's world at 250 subscribers left [79 of 251 nodes tha
 3. Then one run: stage 6.5's world D at 250 subscribers, with talk, on seed 2027, by [its criteria](../testing/p12-threads.md#the-formal-round-frozen-2026-12-31). It's held against the same world on today's rules, of 2027-01-02. The other ten worlds aren't repeated.
 4. Integrity holds, nobody stays left out, and nothing is materially worse. Then it merges. Otherwise the findings go to the maintainer before anything more is changed.
 
+**Two conditions were added the same day, before the run started.** The maintainer asked that every node can reach at least 95% of the others when it ends, and that every delete gets to every node that holds what it deletes. The other criteria stay as they were, the one on how many lists a node is on among them. If either is missed, the findings go to the maintainer first, before a correction or a merge. No further world or seed is authorized.
+
 **How the run is read,** written down before it starts. Where a threshold was set before, it's used again:
 
 | | Met if | On today's rules |
 | --- | --- | --- |
 | **Integrity** | Every integrity mark that has something to judge is met, and none is inconclusive | 17 of 17 |
 | **Nobody stays left out** | No node that not everyone can hear at hour 96 is still such a node at hour 120. And at most 10% of the nodes are on 5 lists or fewer at the end (the mark of 2026-12-21) | 72 at both hours; 100 of 251 |
+| **Every node can reach the others** (added) | At hour 120, what any node writes can get to at least 95% of the other nodes, by the lists as they stand then | 172 of 251 nodes |
+| **Every delete gets everywhere** (added) | For each delete signed 24 hours or more before the end: when its 24 hours are over, no node holds the record without the delete. That includes nodes that took the record after it was deleted | 18 of 19 |
 | **Reactions, deletes** | No worse than then. What misses the frozen marks (95% within the hour, and a delete on every node within the day) is reported, each with its cause | 1,160 of 1,606; 27 of 28; 18 of 19 |
 | **Replies in words, placements** | The frozen marks, met then | 141 of 141, 36 of 36, 16 of 16 |
 | **Files** | The frozen marks, met then. And the minutes to 95%, median and 90th percentile, within 10% or 15 minutes of then | 39 of 39; 36 and 36 |

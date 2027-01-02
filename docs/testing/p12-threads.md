@@ -1637,9 +1637,11 @@ A node introduces itself only while it has fewer than four peers it can use. Her
 
 | At hour | 24 | 48 | 72 | 96 | 120 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| At 100 | 10 of 10 | 29 of 29 | 97 of 97 | 99 of 101 | 93 of 101 |
-| Its control | 10 of 10 | 29 of 29 | 97 of 97 | 92 of 101 | 85 of 101 |
-| At 250 | 24 of 24 | 72 of 72 | 217 of 242 | 179 of 251 | **172 of 251** |
+| At 100 | 10 of 10 | 30 of 30 | 100 of 100 | 99 of 101 | 93 of 101 |
+| Its control | 10 of 10 | 30 of 30 | 100 of 100 | 91 of 101 | 85 of 101 |
+| At 250 | 25 of 25 | 75 of 75 | 223 of 250 | 179 of 251 | **172 of 251** |
+
+*Corrected on 2027-01-02: the table first gave each row as it stood an hour earlier. Hour 120 is the same either way, and so is hour 96 at 100 and at 250.*
 
 - **Most of the late reactions went nowhere.** 67 of the 446 reached everyone later, within 7.4 hours. 251 had reached nobody when the world ended. 128 had reached one to ten nodes, and those nodes couldn't be heard by everyone either.
 - **They stay out.** Of the 72 at hour 96, none could be heard by everyone at hour 120, and seven more had joined them.
