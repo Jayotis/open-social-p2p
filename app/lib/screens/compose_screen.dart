@@ -129,6 +129,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// The owner left while the node prepared the post: Home follows it now.
   bool _left = false;
   String? _error;
+  final _errorKey = GlobalKey();
 
   /// Picked videos left out for being too long, and why.
   final _leftOut = <String>[];
@@ -297,8 +298,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       try {
         await widget.node.discardPost(keepFiles: true);
       } catch (e) {
-        if (mounted) setState(() => _error = describeError(e));
-        return;
+        return _sayWhy(describeError(e));
       }
       if (!mounted) return;
     } else if (pending != null) {
@@ -326,8 +326,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
         for (final f in _files) f.file.path,
       ]);
     } catch (e) {
-      setState(() => _error = describeError(e));
-      return;
+      return _sayWhy(describeError(e));
     }
     if (!mounted) return;
     setState(() {
@@ -497,6 +496,49 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _unheard = unheard;
       _refused = kept && !unheard;
     });
+    _bringErrorIntoView();
+    if (_refused) _sayWhichLeft(error);
+  }
+
+  /// Why it isn't on its way, before anything was sent.
+  void _sayWhy(String error) {
+    if (!mounted) return;
+    setState(() => _error = error);
+    _bringErrorIntoView();
+  }
+
+  /// What went wrong stands under everything else, where the keyboard would
+  /// hide it: she'd tap *Post*, and nothing would seem to happen.
+  void _bringErrorIntoView() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final error = _errorKey.currentContext;
+      if (error == null) return;
+      Scrollable.ensureVisible(
+        error,
+        // With room under it for what she can do.
+        alignment: 0.6,
+        duration: const Duration(milliseconds: 200),
+      );
+    });
+  }
+
+  /// A post goes to all its communities or isn't taken. If that's because
+  /// she left one meanwhile, it says which, for her to take off.
+  Future<void> _sayWhichLeft(String error) async {
+    if (_communities.isEmpty) return;
+    try {
+      final all = await widget.node.app.communityDestinations();
+      final left = [
+        for (final MapEntry(key: id, value: name) in _communities.entries)
+          if (!all.any((d) => d.id == id)) name,
+      ];
+      if (left.isEmpty || !mounted || _error != error) return;
+      setState(() => _error = leftWhileWritingWords(left));
+    } catch (e) {
+      // What her node said stays.
+      debugPrint("Couldn't ask which communities are left: $e");
+    }
   }
 
   /// Stops the post and discards it, on the phone and the node.
@@ -708,6 +750,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
             ],
             if (_error != null)
               Text(
+                key: _errorKey,
                 "Couldn't post: $_error",
                 style: TextStyle(color: theme.colorScheme.error),
               ),

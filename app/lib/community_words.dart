@@ -423,6 +423,11 @@ String _all(List<String> names) => names.length == 1
 String leftOutWords(List<String> names) =>
     "Not in ${_all(names)}: you don't subscribe there any more.";
 
+/// Why a post isn't taken: she left some of its communities while she wrote.
+String leftWhileWritingWords(List<String> names) =>
+    "you don't subscribe to ${_all(names)} any more. Take "
+    '${names.length == 1 ? 'it' : 'them'} off, and post again.';
+
 /// Over what the phone kept of a list or a thread, until her node answers:
 /// it's [away], or the phone is still connecting to it.
 String readBeforeWords(DateTime read, {required bool away, DateTime? now}) {

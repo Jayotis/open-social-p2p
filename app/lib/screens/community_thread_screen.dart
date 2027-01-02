@@ -326,6 +326,8 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
       return;
     }
     if (!mounted || !identical(rows, _rows)) return;
+    // The first ones come by themselves: nothing is there to be moved.
+    if (rows.isEmpty && view.replies.isNotEmpty) return _load();
     setState(() {
       _seenAt = DateTime.now();
       _stale =
@@ -1125,10 +1127,17 @@ class _CommunityThreadScreenState extends State<CommunityThreadScreen> {
                 ),
               ),
             ),
+          // What's above the first of them is on a page about that one.
           if (view.aboveMore && _allAbove)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: Space.m),
-              child: Text('…'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => _openThread(view.above.first.id),
+                  child: Text(aboveWords(0, more: true)),
+                ),
+              ),
             ),
           for (final r in _allAbove ? view.above : [view.above.last])
             _tile(view, r, depth: 0),

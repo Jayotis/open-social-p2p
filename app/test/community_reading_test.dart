@@ -402,6 +402,48 @@ void main() {
       expect(find.textContaining('more repl'), findsNothing);
     });
 
+    testWidgets('far down, what is above goes on upwards too', (tester) async {
+      // Her node gives the nearest of what a reply stands under.
+      app.replies = (under, _) => switch (under) {
+        null => view([
+          said('w', text: 'one', answers: 1),
+          said('x', text: 'two', depth: 1, answers: 1),
+          said('y', text: 'three', depth: 2, answers: 1),
+          said('z', text: 'far down', depth: 3, answers: 1, left: 1),
+        ]),
+        'z' => view(
+          [said('zz', text: 'further down')],
+          above: [
+            said('m', text: 'half way'),
+            said('z', text: 'far down'),
+          ],
+          aboveMore: true,
+        ),
+        _ => view(
+          [said('n', text: 'after that')],
+          above: [
+            said('a', text: 'the first'),
+            said('m', text: 'half way'),
+          ],
+        ),
+      };
+      await thread(tester);
+      await tester.tap(find.text('Continue this thread'));
+      await tester.pumpAndSettle();
+      // How many there are isn't known.
+      await tester.tap(find.text('Show the replies above'));
+      await tester.pumpAndSettle();
+      expect(find.text('half way'), findsOneWidget);
+      await tester.tap(find.text('Show the replies above'));
+      await tester.pumpAndSettle();
+      expect(app.threadsAsked.last, ('m', null));
+      expect(find.text('after that'), findsOneWidget);
+      await tester.tap(find.text('Show 1 reply above'));
+      await tester.pumpAndSettle();
+      expect(find.text('the first'), findsOneWidget);
+      expect(find.text('Show the replies above'), findsNothing);
+    });
+
     testWidgets('past the fourth level it goes on in a page of its own', (
       tester,
     ) async {
@@ -469,6 +511,18 @@ void main() {
       await tester.tap(find.text('1 new'));
       await tester.pumpAndSettle();
       expect(find.text('Just now').hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('the first replies come by themselves', (tester) async {
+      var rows = <CommunityReplyItem>[];
+      app.replies = (_, _) => view(rows);
+      await thread(tester);
+      expect(find.text('No replies yet'), findsOneWidget);
+      rows = [said('first', text: 'The very first')];
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('The very first'), findsOneWidget);
+      expect(find.text('Show new replies'), findsNothing);
     });
 
     testWidgets('it says what the node has of it, and looks for more', (

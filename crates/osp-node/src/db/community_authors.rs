@@ -22,7 +22,7 @@
 use anyhow::{Context, Result};
 use iroh::PublicKey;
 use osp_proto::{BlobHash, Payload, SignedObject, community::CommunityId};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
 
@@ -43,6 +43,28 @@ pub(crate) const MAX_ASK_WAIT_MS: i64 = 24 * ASK_WAIT_MS;
 const POST: &str = "l.kind IN ('placement', 'fixture_note')
     AND (l.kind = 'fixture_note'
          OR EXISTS (SELECT 1 FROM community_content k WHERE k.record = l.id))";
+
+/// The name in the profile of `actor` that was passed on in a community, if
+/// one is held and has any.
+pub(super) fn passed_on_name(conn: &Connection, actor: &PublicKey) -> Result<Option<String>> {
+    let signed: Option<String> = conn
+        .query_row(
+            "SELECT signed FROM community_authors WHERE actor = ?1",
+            params![actor.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(signed) = signed else {
+        return Ok(None);
+    };
+    let profile: SignedObject =
+        serde_json::from_str(&signed).context("corrupt stored author's profile")?;
+    Ok(match profile.stored_payload()? {
+        Payload::Person(person) => Some(crate::trust::plain(&person.name)),
+        _ => None,
+    }
+    .filter(|name| !name.trim().is_empty()))
+}
 
 impl Db {
     /// Authors of `community`'s live posts to ask its peers about at
@@ -548,6 +570,42 @@ mod tests {
             published: osp_proto::rfc3339_from_ms(published_ms as u64),
         };
         SignedObject::sign(key, &Payload::Person(person)).unwrap()
+    }
+
+    /// Somebody the owner blocks in a community is listed by the name they
+    /// were shown by there. Where that says nothing, none is kept, and the
+    /// app shows the start of their ID.
+    #[test]
+    fn a_block_keeps_the_name_somebody_was_shown_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let me = SecretKey::generate().public();
+        let blocked = |name: Option<&str>| {
+            let who = SecretKey::generate();
+            if let Some(name) = name {
+                let person = Person {
+                    actor: who.public(),
+                    name: name.into(),
+                    summary: None,
+                    discoverable: false,
+                    nodes: Vec::new(),
+                    media_endpoints: Vec::new(),
+                    icon: None,
+                    attachment: Vec::new(),
+                    published: osp_proto::rfc3339_from_ms(1000),
+                };
+                let profile = SignedObject::sign(&who, &Payload::Person(person)).unwrap();
+                db.take_author_profile(&who.public(), &profile, 1000, 1000)
+                    .unwrap();
+            }
+            let actor = who.public();
+            let target = osp_proto::rpc::BlockTarget::Account { actor };
+            db.block(&target, &me).unwrap();
+            db.blocks().unwrap().remove(0).name
+        };
+        assert_eq!(blocked(Some("Bob")).as_deref(), Some("Bob"));
+        assert_eq!(blocked(Some("  ")), None);
+        assert_eq!(blocked(None), None);
     }
 
     /// Alice and Bob posted; Kim's own posts are never asked about. Alice,

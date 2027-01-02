@@ -2993,7 +2993,8 @@ pub struct CommunityThreadPage {
     #[serde(default)]
     pub reactions: Reactions,
     /// For a page `under` a reply: that reply, last, and before it what
-    /// it answers, from the top down, [`MAX_THREAD_ROWS`] at most.
+    /// it answers, from the top down. They count among the page's
+    /// [`MAX_THREAD_ROWS`], and take half of them at most.
     #[serde(default)]
     pub above: Vec<CommunityReply>,
     /// There is more above the first of those.
