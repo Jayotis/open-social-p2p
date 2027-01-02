@@ -13,10 +13,16 @@ import 'while_seen.dart';
 /// Under her own post, a line for each community it was to go to: where it
 /// stands there, and what she can do about it (Doc 46, R4).
 class PostPlaces extends StatefulWidget {
-  const PostPlaces({super.key, required this.node, required this.post});
+  const PostPlaces({
+    super.key,
+    required this.node,
+    required this.post,
+    this.padding = const EdgeInsets.fromLTRB(Space.m, 0, Space.xs, Space.xs),
+  });
 
   final HomeNode node;
   final Post post;
+  final EdgeInsets padding;
 
   @override
   State<PostPlaces> createState() => _PostPlacesState();
@@ -152,7 +158,7 @@ class _PostPlacesState extends State<PostPlaces> {
       final places = _node.placesOf(widget.post);
       if (places.isEmpty) return const SizedBox.shrink();
       final lines = Padding(
-        padding: const EdgeInsets.fromLTRB(Space.m, 0, Space.xs, Space.xs),
+        padding: widget.padding,
         child: Column(children: [for (final p in places) _line(context, p)]),
       );
       return places.any((p) => p.state == PostInState.waiting)

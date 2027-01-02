@@ -248,10 +248,10 @@ class _ActivityScreenState extends State<ActivityScreen>
         if (id == null) return null;
         final messenger = ScaffoldMessenger.of(context);
         try {
-          return ThreadScreen(
-            node: node,
-            post: await node.app.showPost(id: id),
-          );
+          final post = await node.app.showPost(id: id);
+          // Where it stands in communities is as new as that.
+          node.readNow([post]);
+          return ThreadScreen(node: node, post: post);
         } catch (_) {
           messenger.showSnackBar(
             const SnackBar(content: Text("That post isn't on your node.")),

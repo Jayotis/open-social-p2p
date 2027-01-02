@@ -10,8 +10,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
 
-/// Most entries kept. Past this, the oldest change goes.
+/// Most entries kept, those of answers in communities aside. Past this, the
+/// oldest change goes.
 pub const MAX_ACTIVITY: i64 = 1_000;
+
+/// Most entries kept of who answered the owner in communities. They're
+/// counted by themselves, since anybody can make up identities there: a crowd
+/// pushes out nothing but the like of it.
+pub const MAX_ANSWERS: i64 = 500;
 
 /// How the key of every entry about a community begins (ADR 0048 §5.7): an
 /// app is given those only if it asks for them.
@@ -48,15 +54,23 @@ pub(crate) fn suggested_key(community: &CommunityId, subject: &PublicKey) -> Str
     format!("{ABOUT_COMMUNITIES}suggested:{community}:{subject}")
 }
 
+/// How the key of every entry of who answered the owner in a community
+/// begins.
+const ANSWERS: &str = "community:answer";
+
+/// The two kinds of it: in words, and with a reaction.
+pub(crate) const ANSWERED: &str = "answer";
+pub(crate) const REACTED: &str = "answer_reaction";
+
 /// Somebody answered the owner's `post` in `community`, or `reply`, a reply
-/// of theirs in its thread: in words, or with a reaction.
+/// of theirs in its thread.
 pub(crate) fn answered_key(
     community: &CommunityId,
     post: &ObjectId,
     reply: Option<&ObjectId>,
     reacted: bool,
 ) -> String {
-    let what = if reacted { "reacted" } else { "replied" };
+    let what = if reacted { REACTED } else { ANSWERED };
     match reply {
         Some(reply) => format!("{ABOUT_COMMUNITIES}{what}:{community}:{post}:{reply}"),
         None => format!("{ABOUT_COMMUNITIES}{what}:{community}:{post}"),
@@ -86,6 +100,8 @@ pub(crate) struct ActivityRow {
     pub first_ms: i64,
     pub last_ms: i64,
     pub read: bool,
+    /// Of who answered the owner in a community: the last answer noted.
+    pub latest: Option<String>,
 }
 
 impl ActivityRow {
@@ -119,10 +135,28 @@ pub(crate) fn note(conn: &Connection, key: &str, again: bool, read: bool, now: i
         "INSERT INTO activity (key, first_ms, last_ms, read) VALUES (?1, ?2, ?3, ?4)",
         params![key, first, now, read],
     )?;
+    let answers = key.starts_with(ANSWERS);
     conn.execute(
         "DELETE FROM activity WHERE seq IN (
-             SELECT seq FROM activity ORDER BY seq DESC LIMIT -1 OFFSET ?1)",
-        params![MAX_ACTIVITY],
+             SELECT seq FROM activity WHERE (substr(key, 1, length(?1)) = ?1) = ?2
+             ORDER BY seq DESC LIMIT -1 OFFSET ?3)",
+        params![
+            ANSWERS,
+            answers,
+            if answers { MAX_ANSWERS } else { MAX_ACTIVITY }
+        ],
+    )?;
+    Ok(())
+}
+
+/// Notes `reply`, an answer to the owner in a community, under `key`
+/// (`answered_key`): the entry moves up, is unread, and keeps which answer it
+/// was. So whether it says anything is known by one look.
+pub(crate) fn note_answer(conn: &Connection, key: &str, reply: &ObjectId, now: i64) -> Result<()> {
+    note(conn, key, true, false, now)?;
+    conn.execute(
+        "UPDATE activity SET latest = ?2 WHERE key = ?1",
+        params![key, reply.to_string()],
     )?;
     Ok(())
 }
@@ -134,6 +168,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<ActivityRow> {
         first_ms: r.get(2)?,
         last_ms: r.get(3)?,
         read: r.get(4)?,
+        latest: r.get(5)?,
     })
 }
 
@@ -156,7 +191,7 @@ impl Db {
     ) -> Result<Vec<ActivityRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT key, seq, first_ms, last_ms, read FROM activity
+            "SELECT key, seq, first_ms, last_ms, read, latest FROM activity
              WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
         )?;
         let before = before.map_or(i64::MAX, |b| b.min(i64::MAX as u64) as i64);
@@ -170,7 +205,7 @@ impl Db {
     pub(crate) fn unread_activity(&self) -> Result<Vec<ActivityRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT key, seq, first_ms, last_ms, read FROM activity
+            "SELECT key, seq, first_ms, last_ms, read, latest FROM activity
              WHERE read = 0 ORDER BY seq DESC",
         )?;
         let rows = stmt
@@ -283,6 +318,31 @@ mod tests {
         assert!(unread[0].about_a_community());
         db.mark_activity_read(&[], Some(u64::MAX), true).unwrap();
         assert!(db.unread_activity().unwrap().is_empty());
+    }
+
+    /// A crowd answers a thousand things of the owner's in a community. Its
+    /// oldest entries go, and none of anybody else's.
+    #[test]
+    fn a_crowd_of_answers_pushes_out_only_its_own() {
+        let (_dir, db) = open();
+        let gardeners = CommunityId::from_bytes([1; 32]);
+        db.note_activity("liked:p", true, false, 1).unwrap();
+        db.note_activity(&earned_key(&gardeners), false, false, 2)
+            .unwrap();
+        for i in 0..MAX_ANSWERS + 20 {
+            let post = ObjectId::of(&i.to_be_bytes());
+            let key = answered_key(&gardeners, &post, None, i % 2 == 0);
+            note_answer(&db.conn(), &key, &post, 3 + i).unwrap();
+        }
+        let all = db.activity_rows(None, 5_000).unwrap();
+        assert_eq!(all.len() as i64, MAX_ANSWERS + 2);
+        let rest: Vec<&str> = keys(&all)
+            .into_iter()
+            .filter(|k| !k.starts_with(ANSWERS))
+            .collect();
+        assert_eq!(rest, [&earned_key(&gardeners), "liked:p"]);
+        let newest = ObjectId::of(&(MAX_ANSWERS + 19).to_be_bytes());
+        assert_eq!(all[0].latest, Some(newest.to_string()));
     }
 
     #[test]

@@ -2867,7 +2867,7 @@ fn stored_recognition(
 }
 
 /// `nominator`'s nominations stored in `community`.
-fn nominations_by(
+pub(super) fn nominations_by(
     conn: &Connection,
     community: &CommunityId,
     nominator: &iroh::PublicKey,

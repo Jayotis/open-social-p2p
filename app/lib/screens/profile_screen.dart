@@ -46,6 +46,27 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
+/// Opens somebody's profile, and whether she blocked them there.
+Future<bool> openProfile(
+  BuildContext context,
+  HomeNode node, {
+  required String identity,
+  required String name,
+  String? community,
+}) async {
+  final blocked = await Navigator.of(context).push(
+    MaterialPageRoute<bool>(
+      builder: (_) => ProfileScreen(
+        node: node,
+        identity: identity,
+        name: name,
+        community: community,
+      ),
+    ),
+  );
+  return blocked ?? false;
+}
+
 /// Follows somebody by the profile her node has of them, or by the one they
 /// show in [community].
 Future<void> followSomebody(
@@ -112,7 +133,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _profile = profile;
         _error = null;
       });
-      if (_lists[_list]!.posts.isEmpty) await _more();
+      if (!profile.fromCommunity && _lists[_list]!.posts.isEmpty) await _more();
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
     }
@@ -236,8 +257,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 slivers: [
                   _sky(context, profile),
                   SliverToBoxAdapter(child: _header(context, profile)),
-                  SliverToBoxAdapter(child: _choice(profile)),
-                  ..._items(context, profile),
+                  // Of somebody known only from a community nothing else is
+                  // on her node, and what they posted there is there.
+                  if (!profile.fromCommunity) ...[
+                    SliverToBoxAdapter(child: _choice(profile)),
+                    ..._items(context, profile),
+                  ],
                 ],
               ),
             ),
@@ -300,7 +325,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 identity: profile.identity,
                 name: profile.name,
               );
-              if (blocked && context.mounted) Navigator.of(context).pop();
+              // Whoever opened this shows nothing of theirs any more.
+              if (blocked && context.mounted) Navigator.of(context).pop(true);
             },
             itemBuilder: (_) => [
               // Only while the project's hide list is in use (ADR 0042 §6).
@@ -451,8 +477,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
             Padding(
               padding: const EdgeInsets.only(top: Space.s),
               child: Text(
-                'This is what your node has found of theirs. Follow them '
-                'to get everything they post from now on.',
+                profile.fromCommunity
+                    ? 'Your node knows them only from the community. Follow '
+                          'them to get everything they post from now on.'
+                    : 'This is what your node has found of theirs. Follow '
+                          'them to get everything they post from now on.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

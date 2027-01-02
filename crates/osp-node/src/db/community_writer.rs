@@ -20,7 +20,7 @@ use osp_proto::{
 };
 use rusqlite::{Transaction, params};
 
-use super::{Db, community_standing, community_vouching};
+use super::{Db, community::nominations_by, community_standing, community_vouching};
 
 pub(super) fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
@@ -166,10 +166,26 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let me = owner_standing(&tx, community, owner, now)?;
+        let live: Vec<PublicKey> = nominations_by(&tx, community, owner)?
+            .iter()
+            .filter(|n| n.live_at(now))
+            .map(|n| n.subject)
+            .collect();
         tx.commit()?;
         ensure!(
             is_member(&me),
             "only a member can nominate someone, and you aren't one there now"
+        );
+        // As whoever takes it would refuse it, and in the owner's terms.
+        ensure!(
+            !live.contains(subject),
+            "you've suggested them there already: that counts for 30 days"
+        );
+        ensure!(
+            live.len() < writer::MAX_LIVE_NOMINATIONS,
+            "you have {} suggestions there already, as many as count at once. Each counts for 30 \
+             days",
+            live.len()
         );
         Ok(())
     }
@@ -186,13 +202,7 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let me = owner_standing(&tx, community, owner, now)?;
-        let theirs = read_facts(
-            &tx,
-            "SELECT id, signed FROM community_records
-             WHERE community = ?1 AND actor = ?2 AND kind = 'nomination'",
-            params![community.to_string(), owner.to_string()],
-            NominationFacts::of,
-        )?;
+        let theirs = nominations_by(&tx, community, owner)?;
         tx.commit()?;
         Ok(is_member(&me).then(|| {
             theirs

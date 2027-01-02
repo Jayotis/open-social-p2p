@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../activity_notifications.dart' show hasActivityNotice;
 import '../communities.dart';
 import '../community_membership.dart' show membershipLine, offerWaitsWords;
 import '../community_words.dart';
@@ -336,7 +337,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
             contentPadding: EdgeInsets.zero,
             secondary: const Icon(Icons.notifications_outlined),
             title: const Text(tellRepliesTitle),
-            subtitle: const Text(tellRepliesWords),
+            subtitle: Text(tellRepliesWords(notified: hasActivityNotice)),
             value: _telling ?? tells,
             onChanged:
                 _telling == null &&

@@ -771,6 +771,44 @@ impl Db {
         Ok(Took::Kept)
     }
 
+    /// The request about `post` in `community` that waits for the owner, if
+    /// there's one.
+    pub(crate) fn asked_about(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        now: i64,
+    ) -> Result<Option<Asked>> {
+        Ok(rows(
+            &self.conn(),
+            &format!(
+                "SELECT {ASKED} FROM community_asked
+                 WHERE community = ?1 AND post = ?2 AND no_ms IS NULL AND until_ms > ?3"
+            ),
+            params![community.to_string(), post.to_string(), now],
+            asked,
+        )?
+        .pop())
+    }
+
+    /// The owner's `post` was placed in `community` with `sponsor`'s
+    /// sponsorship. If they had been asked and said no, or didn't answer in
+    /// time, that's how it stands now.
+    pub(crate) fn sponsored_after_all(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        sponsor: &PublicKey,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_asks SET state = 'done'
+             WHERE community = ?1 AND post = ?2 AND sponsor = ?3
+               AND state IN ('no', 'cant', 'one_open', 'out')",
+            params![community.to_string(), post.to_string(), sponsor.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// The requests that wait for the owner: those of people they know
     /// first, and the newest first.
     pub(crate) fn asked_open(&self, now: i64) -> Result<Vec<Asked>> {

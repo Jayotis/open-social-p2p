@@ -202,6 +202,28 @@ void main() {
       greaterThan(asked),
       reason: 'the menu goes by what her node says now',
     );
+    // It holds for what of his isn't read again either.
+    expect(await menu(tester, 'Bob'), isNot(contains('Follow Bob')));
+  });
+
+  testWidgets("blocked from their profile, somebody's words are gone", (
+    tester,
+  ) async {
+    await thread(tester);
+    expect(find.text('reply b'), findsOne);
+    await menu(tester, 'Bob');
+    await tester.tap(find.text('Profile'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Block'));
+    await tester.pumpAndSettle();
+    app.replies = (_, _) => view([]);
+    await tester.tap(find.widgetWithText(FilledButton, 'Block'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileScreen), findsNothing);
+    expect(find.text('reply b'), findsNothing);
+    expect(find.text('Show new replies'), findsNothing);
   });
 
   testWidgets('suggesting somebody says first that it is signed and seen', (
@@ -239,6 +261,7 @@ void main() {
     await tester.tap(find.text('Suggest'));
     await tester.pumpAndSettle();
     expect(app.did, ['suggest id-Bob in gardeners']);
+    expect(await menu(tester, 'Bob'), isNot(contains('Suggest as a Writer')));
   });
 
   testWidgets("a profile opens as it's shown there, and is followed by that", (
@@ -252,6 +275,10 @@ void main() {
     // Her node has no link to somebody it knows only from a community.
     expect(find.byTooltip('Share this profile'), findsNothing);
     expect(find.text('How are we connected?'), findsNothing);
+    // What he posted there is there, and nothing else of his is here.
+    expect(find.textContaining('only from the community'), findsOne);
+    expect(find.textContaining('Posts 0'), findsNothing);
+    expect(find.text('No posts here yet.'), findsNothing);
     await tester.tap(find.widgetWithText(FilledButton, 'Follow'));
     await tester.pumpAndSettle();
     expect(app.did, [
@@ -299,6 +326,8 @@ void main() {
       'Tell me about replies to me here',
     );
     expect(tester.widget<SwitchListTile>(tell).value, isTrue);
+    // No phone but an Android one has the notification.
+    expect(find.text('Reactions too, in Activity'), findsOne);
     await tester.tap(tell);
     await tester.pumpAndSettle();
     expect(app.did, ['tell false in gardeners']);

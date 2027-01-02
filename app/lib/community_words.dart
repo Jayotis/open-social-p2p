@@ -158,7 +158,9 @@ const stopShowingWords =
 
 /// Whether Activity tells of answers to her in a community, on its page.
 const tellRepliesTitle = 'Tell me about replies to me here';
-const tellRepliesWords = 'Reactions too, in Activity and as a notification';
+String tellRepliesWords({required bool notified}) => notified
+    ? 'Reactions too, in Activity and as a notification'
+    : 'Reactions too, in Activity';
 
 /// Her profile in a community, on its page.
 String profileHereWords(CommunityShowsProfile shows, String identity) =>

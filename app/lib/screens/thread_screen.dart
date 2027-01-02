@@ -9,6 +9,7 @@ import '../report.dart';
 import '../src/rust/api/osp.dart';
 import '../widgets/delete_bar.dart';
 import '../widgets/like_button.dart';
+import '../widgets/post_places.dart';
 import 'likers_screen.dart';
 import 'trust_screen.dart' show shownName;
 import '../widgets/sky_bar.dart';
@@ -277,6 +278,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 children: [
                   _PostSummary(post: widget.post),
+                  // Where it stands in communities, as under it in Home: what
+                  // Activity says of that leads here.
+                  if (_own && _node.frontPage)
+                    PostPlaces(
+                      node: _node,
+                      post: widget.post,
+                      padding: EdgeInsets.zero,
+                    ),
                   if (_opened) ...[
                     const SizedBox(height: 12),
                     _OpenedNote(

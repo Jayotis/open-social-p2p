@@ -303,7 +303,7 @@ impl Core {
     /// A placement of `post` was signed, in the turn its caller holds: with
     /// the sponsorship of `sponsor`, or by the owner's own right. What was
     /// asked is over. Somebody who was asked and isn't needed any more is
-    /// told so.
+    /// told so, and the owner that another sponsored it.
     pub(crate) fn ask_placed(
         &self,
         community: &CommunityId,
@@ -311,14 +311,26 @@ impl Core {
         authority: &Authority,
         now: i64,
     ) -> Result<()> {
+        let by = match authority {
+            Authority::Sponsorship { sponsor, .. } => Some(sponsor),
+            _ => None,
+        };
         let Some(ask) = self.db.open_ask_of(community, post)? else {
+            // By the owner's word, so they know.
+            if let Some(sponsor) = by {
+                self.db.sponsored_after_all(community, post, sponsor)?;
+            }
             return Ok(());
         };
-        let end = match authority {
-            Authority::Sponsorship { sponsor, .. } if *sponsor == ask.sponsor => AskState::Done,
-            _ => AskState::Back,
-        };
-        self.db.end_ask(community, post, end, now)?;
+        if by == Some(&ask.sponsor) {
+            self.db.end_ask(community, post, AskState::Done, now)?;
+            return Ok(());
+        }
+        self.db.end_ask(community, post, AskState::Back, now)?;
+        if let Some(sponsor) = by {
+            let key = sponsor_key(community, post, sponsor);
+            self.db.note_activity(&key, true, false, now)?;
+        }
         Ok(())
     }
 

@@ -11,14 +11,17 @@
 //! every reply is once, whichever way it came and however long it waited.
 //! There's one entry for each thing answered, so a crowd of new identities
 //! makes one line. What was here before and comes again isn't told again:
-//! not a reply this node had let go, nor what it reads once more after it
-//! made room for the community, nor an old one its owner looked for.
+//! - a reply this node let go for room, by the list it keeps of those, and
+//!   where that list fell back, every reply dated before it did;
+//! - what it reads once more after it paused the community for room, which
+//!   takes all its records: nothing dated before that pause;
+//! - an old one its owner looked for.
 
 use anyhow::Result;
 use iroh::PublicKey;
 use osp_proto::{
     ObjectId,
-    community::CommunityId,
+    community::{CommunityId, Scope, thread_id},
     placement::{UNCONFIRMED_FOR_MS, WITNESS_WITHIN_MS},
     reply::ReplyFacts,
     sponsorship::SponsorshipFacts,
@@ -34,10 +37,24 @@ use super::{
     hide,
 };
 
-/// The migration for the last part of stage 6.6: whether the owner is told
-/// of replies to them in a community.
+/// The migration for the last part of stage 6.6.
+///
+/// `community_subscriptions.tell_replies`: whether the owner is told of
+/// replies to them there. `news_from_ms`: when the node last paused the
+/// community for room, and let go of all its records. What's dated before
+/// was here then, or might have been.
+///
+/// `activity.latest`: of an entry of who answered the owner, the last answer
+/// noted.
+///
+/// The index finds the owner's own posts that wait for members' nodes among
+/// all those never confirmed.
 pub(super) const TELLING_STEP: &str = "
     ALTER TABLE community_subscriptions ADD COLUMN tell_replies INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE community_subscriptions ADD COLUMN news_from_ms INTEGER;
+    ALTER TABLE activity ADD COLUMN latest TEXT;
+    CREATE INDEX community_placements_unconfirmed
+        ON community_placements (community, author, published_ms) WHERE confirmed = 0;
 ";
 
 /// How long after a post's first day its author is told that too few
@@ -77,22 +94,29 @@ pub(super) fn note_answer(tx: &Transaction, r: &ReplyFacts, text: &str, now: i64
     let Some((post, reply)) = to else {
         return Ok(());
     };
-    // Dated before they subscribed, or while the node reads the community
-    // again, before it was paused: it was here then.
     let news: bool = tx
         .prepare_cached(
             "SELECT EXISTS (
                  SELECT 1 FROM community_subscriptions s
-                 WHERE s.community = ?1 AND s.tell_replies AND ?2 > s.since_ms
-                   AND (?2 > COALESCE(s.paused_ms, 0)
-                        OR NOT EXISTS (SELECT 1 FROM community_catch_up u
-                                       WHERE u.community = s.community)))
+                 WHERE s.community = ?1 AND s.tell_replies
+                   AND ?2 > MAX(s.since_ms, COALESCE(s.news_from_ms, 0)))
                AND NOT EXISTS (SELECT 1 FROM community_replies_gone g
-                               WHERE g.reply = unhex(?3))",
+                               WHERE g.reply = unhex(?3))
+               AND NOT EXISTS (
+                 SELECT 1 FROM community_threads_read t
+                 WHERE t.community = ?1 AND t.thread = ?4
+                   AND ?2 <= MAX(COALESCE(t.members_fell_ms, 0),
+                                 COALESCE(t.newcomers_fell_ms, 0)))",
         )?
-        .query_row(params![community, r.published_ms, r.id.to_string()], |r| {
-            r.get(0)
-        })?;
+        .query_row(
+            params![
+                community,
+                r.published_ms,
+                r.id.to_string(),
+                r.thread.to_string()
+            ],
+            |r| r.get(0),
+        )?;
     if !news
         || blocks::blocks_account(tx, &r.author.to_string())?
         || hide::hides_reply(tx, &r.id, &r.author)?
@@ -105,17 +129,34 @@ pub(super) fn note_answer(tx: &Transaction, r: &ReplyFacts, text: &str, now: i64
         reply.map(|id| id.parse()).transpose()?.as_ref(),
         community_lists::reacts(text),
     );
-    activity::note(tx, &key, true, false, now)
+    activity::note_answer(tx, &key, &r.id, now)
 }
 
-/// The sponsorship `s` was just stored: if it's of a post published here, and
-/// doesn't place that by itself, its author is told that it waits for their
-/// word.
+/// The sponsorship `s` was just stored: if it's of a post published here that
+/// isn't there yet, and doesn't place it by itself, its author is told that
+/// it waits for their word. Not of one dated before the node let go of all
+/// it had of the community: they were told of that then.
 pub(super) fn note_sponsored(tx: &Transaction, s: &SponsorshipFacts, now: i64) -> Result<()> {
-    let own: bool = tx
-        .prepare_cached("SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1)")?
-        .query_row(params![s.post.to_string()], |r| r.get(0))?;
-    if !own || community_asking::goes_sponsored(tx, &s.community, &s.post, &s.id, now)? {
+    let waits: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM community_subscriptions
+                                WHERE community = ?2 AND news_from_ms >= ?3)
+                AND NOT EXISTS (SELECT 1 FROM community_placements
+                                WHERE community = ?2 AND thread = ?4 AND author = ?5
+                                  AND gone_ms IS NULL AND (confirmed OR shown))",
+        )?
+        .query_row(
+            params![
+                s.post.to_string(),
+                s.community.to_string(),
+                s.published_ms,
+                thread_id(&s.community, &s.post).to_string(),
+                s.author.to_string()
+            ],
+            |r| r.get(0),
+        )?;
+    if !waits || community_asking::goes_sponsored(tx, &s.community, &s.post, &s.id, now)? {
         return Ok(());
     }
     let key = activity::sponsor_key(&s.community, &s.post, &s.sponsor);
@@ -231,8 +272,12 @@ impl Db {
     }
 
     /// Notes each post of `owner`'s in `community` whose first day is over
-    /// at `now` without two members' nodes having said that they saw it.
-    /// Each placement once: the same post posted there again is another.
+    /// at `now` without two members' nodes having said that they saw it, by
+    /// what this node read since. Each placement once: the same post posted
+    /// there again is another.
+    ///
+    /// Read every round, by an index of its own: as much in a long history as
+    /// in a short one (ADR 0052).
     pub(crate) fn note_not_confirmed(
         &self,
         community: &CommunityId,
@@ -243,7 +288,7 @@ impl Db {
             .conn()
             .prepare_cached(
                 "SELECT p.id FROM community_placements p
-                     INDEXED BY community_placements_open
+                     INDEXED BY community_placements_unconfirmed
                  WHERE p.community = ?1 AND p.confirmed = 0 AND p.author = ?2
                    AND p.gone_ms IS NULL AND p.published_ms <= ?3 AND p.published_ms > ?4",
             )?
@@ -269,7 +314,9 @@ impl Db {
 
     /// The post of `owner`'s that their `placement` put in `community`, and
     /// until when it's shown, if it stands there unconfirmed past its day,
-    /// and not by a later placement.
+    /// and not by a later placement. Nothing until a peer's list of posts was
+    /// read to its end after that day: what members' nodes said of it in time
+    /// may be there, as when this node had no connection meanwhile.
     pub(crate) fn not_confirmed(
         &self,
         community: &CommunityId,
@@ -301,7 +348,14 @@ impl Db {
                 && !s.confirmed
                 && s.placed_ms == placed_ms
         });
-        Ok((unconfirmed && now > placed_ms + WITNESS_WITHIN_MS)
+        let over = placed_ms + WITNESS_WITHIN_MS;
+        let read_since: bool = self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM community_lists_read
+                            WHERE community = ?1 AND scope = ?2 AND at_ms > ?3)",
+            params![community.to_string(), Scope::Content.as_str(), over],
+            |r| r.get(0),
+        )?;
+        Ok((unconfirmed && read_since && now > over)
             .then_some((post, placed_ms + UNCONFIRMED_FOR_MS)))
     }
 
@@ -503,7 +557,10 @@ mod tests {
 #[cfg(test)]
 mod answers {
     use iroh::SecretKey;
-    use osp_proto::{rpc::BlockTarget, standing::IssuerBasis};
+    use osp_proto::{
+        rpc::{BlockTarget, SubscriptionState},
+        standing::IssuerBasis,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -511,9 +568,11 @@ mod answers {
     use crate::db::{
         community::Came,
         community_asking::{Ask, AskState, Asked, BOUNDS, OPEN_FOR_MS, Took},
-        community_budget::Admission,
-        community_lists::{COUNTED, Under},
-        community_placements::tests::{HOUR, at, post, sponsor, take},
+        community_budget::{self, Admission},
+        community_discussion::Part,
+        community_lists::Under,
+        community_placements::tests::{HOUR, at, post, sponsor, take, take_placed},
+        community_reading::{self, WentForRoom},
         community_replies::tests::{Said, Talk, declare, key_of_peer, listening, say, talk},
         community_threads::tests::withdrawal,
         community_walk::tests::key,
@@ -605,7 +664,7 @@ mod answers {
                 None => Under::Post(&self.t.w.c, &self.t.thread),
             };
             self.db
-                .answerers(under, reacted, COUNTED)
+                .answerers(under, reacted, None)
                 .unwrap()
                 .map(|a| (a.count, a.latest, a.text))
         }
@@ -690,63 +749,82 @@ mod answers {
         assert_eq!(room.who(None, true), None);
     }
 
+    /// `said` goes for room. `half` is discussion's half, and with none of it
+    /// the thread's list of what went falls back.
+    fn goes(room: &Room, said: &Said, half: u64) {
+        let (c, id) = (room.t.w.c.to_string(), said.0.id().to_string());
+        let conn = room.db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        community_budget::remove_record(&tx, &c, &id).unwrap();
+        community_reading::note_let_go(
+            &tx,
+            &c,
+            &WentForRoom {
+                id: &id,
+                thread: &room.t.thread.to_string(),
+                author: &said.0.signer().to_string(),
+                published_ms: room.now,
+                part: Part::Members,
+            },
+            half,
+            room.now,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
     /// What was here before and comes again is no news: dated before Bob
-    /// subscribed; let go for room and back; or dated before the pause that
-    /// the node reads the community again after. What was said in that pause
-    /// is.
+    /// subscribed; let go for room and back, also where the list of what went
+    /// fell back; or here before the node paused Gardeners for room, which
+    /// takes all it has, and read once more after. What was said in that
+    /// pause is news.
     #[test]
     fn what_was_here_before_isnt_told_again() {
         let mut room = Room::new();
-        let (alice, kim) = (room.t.w.alice.clone(), room.t.w.kim.clone());
-        let c = room.t.w.c.to_string();
-        let set = |room: &Room, what: &str, to: i64| {
-            let sql =
-                format!("UPDATE community_subscriptions SET {what} = ?2 WHERE community = ?1");
-            room.db.conn().execute(&sql, params![c, to]).unwrap();
-        };
+        let (alice, kim, c) = (room.t.w.alice.clone(), room.t.w.kim.clone(), room.t.w.c);
         let old = room.says(&alice, None, "Before he came back");
-        set(&room, "since_ms", room.now);
-        room.hears(&old);
-        assert!(room.told().is_empty());
-
-        let gone = room.says(&alice, None, "It went for room");
-        room.db
-            .conn()
-            .execute_batch(&format!(
-                "INSERT OR IGNORE INTO community_threads_read (community, thread)
-                     VALUES ('{c}', '{}');
-                 INSERT INTO community_replies_gone
-                     (reply, thread, author, published_ms, gone_ms, newcomer)
-                 SELECT unhex('{}'), n, unhex('{}'), 1, 2, 0 FROM community_threads_read;",
-                room.t.thread,
-                gone.0.id(),
-                alice.public()
-            ))
-            .unwrap();
-        room.hears(&gone);
-        assert!(room.told().is_empty());
-
-        let before = room.says(&alice, None, "Before the pause");
-        set(&room, "paused_ms", room.now);
-        let during = room.says(&kim, None, "While it was paused");
         room.db
             .conn()
             .execute(
-                "INSERT INTO community_catch_up (community, scope) VALUES (?1, 'content')",
-                params![c],
+                "UPDATE community_subscriptions SET since_ms = ?1",
+                params![room.now],
             )
             .unwrap();
+        room.hears(&old);
+        assert!(room.told().is_empty());
+
+        for half in [1 << 20, 0] {
+            let gone = room.said(&alice, None, "It goes for room");
+            assert_eq!(room.told(), [room.key(None, false)]);
+            goes(&room, &gone, half);
+            room.hears(&gone);
+            assert!(room.told().is_empty(), "told again, with {half} bytes");
+        }
+        room.said(&alice, None, "And one after that");
+        assert_eq!(room.told(), [room.key(None, false)]);
+
+        let before = room.said(&alice, None, "Before the pause");
+        assert_eq!(room.told().len(), 1);
+        room.db.pause_for_room(&c, true, 1, room.now).unwrap();
+        assert_eq!(room.who(None, false), None, "all of it went");
+        let during = room.says(&kim, None, "While it was paused");
+        let resumed = room.db.move_subscription(
+            &c,
+            SubscriptionState::Paused,
+            SubscriptionState::Active,
+            room.now + HOUR,
+        );
+        assert!(resumed.unwrap());
+        take_placed(&room.db, &room.t.placed, &room.t.post, room.now).unwrap();
+        let declared = declare(&alice, &room.t, at(0) + HOUR);
+        take(&room.db, &declared, room.now).unwrap();
         room.hears(&before);
         assert!(room.told().is_empty());
         room.hears(&during);
         assert_eq!(room.told(), [room.key(None, false)]);
-        // Caught up: a pause long over says nothing of what comes late.
-        let late = room.says(&alice, None, "It took its time");
-        set(&room, "paused_ms", room.now);
-        room.db
-            .conn()
-            .execute("DELETE FROM community_catch_up", [])
-            .unwrap();
+        // It takes its time, and comes long after the pause.
+        let late = room.says(&alice, None, "Late");
+        room.now += 5 * HOUR;
         room.hears(&late);
         assert_eq!(room.told(), [room.key(None, false)]);
     }
@@ -764,6 +842,12 @@ mod answers {
             room.told()
         };
         let what = |t: i64| room.db.not_confirmed(&c, &bob, &placed, t).unwrap();
+        // Bob's node has had no connection since he posted it: what the
+        // others' nodes said of it may be waiting for him.
+        let read = |t: i64| room.db.list_read(&c, Scope::Content, t).unwrap();
+        read(at(1) + HOUR);
+        assert!(round(at(2) + 2 * HOUR).is_empty());
+        read(at(2) + 1);
         assert!(round(at(2) + HOUR - 1).is_empty());
         assert_eq!(
             round(at(2) + HOUR),

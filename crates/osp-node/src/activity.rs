@@ -20,13 +20,34 @@ use osp_proto::{
 };
 
 use crate::{
-    db::{Held, activity::ABOUT_COMMUNITIES},
+    db::{
+        Held,
+        activity::{ABOUT_COMMUNITIES, ActivityRow},
+    },
     node::Core,
     trust::plain,
 };
 
 /// How much of a post's text an entry carries, in characters.
 const POST_TEXT_CHARS: usize = 140;
+
+/// What an entry comes to when it's only counted.
+pub(crate) enum Counts {
+    Yes,
+    /// As `Shown::Quiet` and `Shown::Gone`.
+    No,
+    Gone,
+}
+
+impl From<Shown> for Counts {
+    fn from(shown: Shown) -> Self {
+        match shown {
+            Shown::Says(_) => Self::Yes,
+            Shown::Quiet => Self::No,
+            Shown::Gone => Self::Gone,
+        }
+    }
+}
 
 /// What an entry comes to when it's read.
 pub(crate) enum Shown {
@@ -81,7 +102,7 @@ impl Core {
                 if row.about_a_community() && !communities {
                     continue;
                 }
-                let what = match self.activity_what(&row.key, false)? {
+                let what = match self.activity_what(&row)? {
                     Shown::Says(what) => what,
                     Shown::Quiet => continue,
                     Shown::Gone => {
@@ -117,21 +138,26 @@ impl Core {
     pub(crate) fn unread_activity(&self) -> Result<Unread> {
         let mut unread = Unread::default();
         for row in self.db.unread_activity()? {
-            match self.activity_what(&row.key, true)? {
-                Shown::Says(_) if row.about_a_community() => unread.communities += 1,
-                Shown::Says(_) => unread.others += 1,
-                Shown::Quiet => {}
-                Shown::Gone => self.db.forget_activity(&row.key)?,
+            // Those an owner can have many of are only looked for.
+            let counts = match self.answer_counts(&row)? {
+                Some(counts) => counts,
+                None => self.activity_what(&row)?.into(),
+            };
+            match counts {
+                Counts::Yes if row.about_a_community() => unread.communities += 1,
+                Counts::Yes => unread.others += 1,
+                Counts::No => {}
+                Counts::Gone => self.db.forget_activity(&row.key)?,
             }
         }
         Ok(unread)
     }
 
-    /// What the entry `key` says now, if its subject is still there. One
-    /// that's only `counted` may say less than all of it.
-    fn activity_what(&self, key: &str, counted: bool) -> Result<Shown> {
+    /// What the entry `row` says now, if its subject is still there.
+    fn activity_what(&self, row: &ActivityRow) -> Result<Shown> {
+        let key = row.key.as_str();
         if let Some(key) = key.strip_prefix(ABOUT_COMMUNITIES) {
-            return self.community_entry(key, counted);
+            return self.community_entry(key, row.latest.as_deref());
         }
         let Some((kind, subject)) = key.split_once(':') else {
             return Ok(Shown::Gone);

@@ -507,6 +507,41 @@ async fn only_an_open_request_places_a_post_by_itself() {
         ),
         "{there:?}"
     );
+    // That he had said no first is over, wherever it's told.
+    assert_eq!(there.ask.unwrap().state, AskStanding::Sponsored);
+    let after_all = bob_said(beans, AskStanding::Sponsored, false, true);
+    assert_eq!(told(&kim).await[0], after_all);
+
+    // She asks him about another, and Alice sponsors it meanwhile. It's
+    // there by that, so Kim hears of it, and Bob has nothing to answer.
+    let leeks = post(&kim, "Leeks").await;
+    assert_eq!(asked(leeks).await, AskStanding::Asked);
+    let by_alice = ClientRequest::CommunitySponsor {
+        community: gardeners,
+        post: leeks,
+        author: k,
+    };
+    call(&alice, by_alice).await;
+    rounds().await;
+    let there = place(&kim, leeks).await.unwrap();
+    assert!(
+        matches!(
+            there.state,
+            PlacedState::Unconfirmed | PlacedState::Confirmed
+        ),
+        "{there:?}"
+    );
+    let sponsored = (AskStanding::Sponsored, false);
+    let nameless = String::new(); // She has never posted there.
+    assert_eq!(
+        told(&kim).await[0],
+        (leeks, Some(sponsored), nameless, true)
+    );
+    until("he isn't asked about the leeks any more", async || {
+        call(&kim, ClientRequest::Sync).await;
+        requests(&bob).await.is_empty()
+    })
+    .await;
     let turnips = post(&kim, "Turnips").await;
     assert_eq!(asked(turnips).await, AskStanding::Asked);
     answer(turnips, false).await;
@@ -605,10 +640,8 @@ async fn only_an_open_request_places_a_post_by_itself() {
     sponsor(onions).await;
     rounds().await;
     assert_eq!(place(&kim, onions).await, None);
-    assert!(
-        told(&kim).await.is_empty(),
-        "nothing of somebody she blocked"
-    );
+    let of_others: Vec<ObjectId> = told(&kim).await.into_iter().map(|t| t.0).collect();
+    assert_eq!(of_others, [leeks], "nothing of somebody she blocked");
     let unblock = ClientRequest::Unblock {
         target: bob_himself,
     };

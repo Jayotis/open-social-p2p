@@ -30,7 +30,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use osp_proto::{
     CommunityBody, ObjectId,
-    community::{CommunityId, CommunityRecord, thread_id},
+    community::{CommunityId, CommunityRecord, ThreadId, thread_id},
     rpc::{
         ActivityPerson, ActivityWhat, AskStanding, BlockTarget, CommunityAnswered,
         CommunityLeaving, LeavingState, MAX_ACTIVITY_NAMES, StoppedBy, SubscriptionState,
@@ -39,10 +39,11 @@ use osp_proto::{
 };
 
 use crate::{
-    activity::{Shown, start_of},
+    activity::{Counts, Shown, start_of},
     db::{
+        activity::{ABOUT_COMMUNITIES, ANSWERED, ActivityRow, REACTED},
         community_leads::TOLD_AFTER_MS,
-        community_lists::{COUNTED, Under},
+        community_lists::Under,
         membership_outbox::Delivery,
         now_ms,
         subscriptions::Subscription,
@@ -50,6 +51,38 @@ use crate::{
     node::Core,
     trust::plain,
 };
+
+/// What of the owner's was answered: their post, or their reply in its
+/// thread.
+struct Answered {
+    post: ObjectId,
+    reply: Option<ObjectId>,
+}
+
+impl Answered {
+    /// As the key of its entry names it (`db::activity::answered_key`).
+    fn of(about: &str) -> Option<Self> {
+        let (post, reply) = match about.split_once(':') {
+            Some((post, reply)) => (post, Some(reply)),
+            None => (about, None),
+        };
+        Some(Self {
+            post: post.parse().ok()?,
+            reply: reply.map(|r| r.parse()).transpose().ok()?,
+        })
+    }
+
+    fn thread(&self, community: &CommunityId) -> ThreadId {
+        thread_id(community, &self.post)
+    }
+
+    fn under<'a>(&'a self, community: &'a CommunityId, thread: &'a ThreadId) -> Under<'a> {
+        match &self.reply {
+            Some(reply) => Under::Reply(reply),
+            None => Under::Post(community, thread),
+        }
+    }
+}
 
 impl Core {
     /// Once a round, for each subscription: whether it stopped arriving,
@@ -151,9 +184,9 @@ impl Core {
     }
 
     /// What the entry with this key says now: `key` is what follows
-    /// `community:` (`db::activity`). If it's only `counted`, whether it
-    /// says anything is enough.
-    pub(crate) fn community_entry(&self, key: &str, counted: bool) -> Result<Shown> {
+    /// `community:` (`db::activity`). `latest` is the last answer noted, of
+    /// an entry of who answered the owner.
+    pub(crate) fn community_entry(&self, key: &str, latest: Option<&str>) -> Result<Shown> {
         let mut parts = key.splitn(3, ':');
         let (Some(kind), Some(Ok(community))) =
             (parts.next(), parts.next().map(|c| c.parse::<CommunityId>()))
@@ -223,13 +256,14 @@ impl Core {
                     None => self.not_found(&community)?,
                 }
             }
-            "replied" | "reacted" => {
-                let most = if counted { 1 } else { COUNTED };
-                let reacted = kind == "reacted";
-                match self.answered(community, community_name, about, reacted, most)? {
+            ANSWERED | REACTED => {
+                let reacted = kind == REACTED;
+                match self.answered(community, community_name, about, reacted, latest)? {
                     Some(told) if reacted => Shown::Says(ActivityWhat::CommunityReacted(told)),
                     Some(told) => Shown::Says(ActivityWhat::CommunityReplied(told)),
-                    None => self.not_found(&community)?,
+                    // Let go for room, say. What comes back isn't told anew,
+                    // so the entry waits for it.
+                    None => Shown::Quiet,
                 }
             }
             "asked" => self.asked_entry(community, community_name, about, now)?,
@@ -253,35 +287,59 @@ impl Core {
         })
     }
 
+    /// Whether the entry `row` counts, if it's of who answered the owner: no
+    /// more is read than that takes. None for any other.
+    pub(crate) fn answer_counts(&self, row: &ActivityRow) -> Result<Option<Counts>> {
+        let Some((kind, rest)) = row
+            .key
+            .strip_prefix(ABOUT_COMMUNITIES)
+            .and_then(|key| key.split_once(':'))
+            .filter(|(kind, _)| [ANSWERED, REACTED].contains(kind))
+        else {
+            return Ok(None);
+        };
+        let here = match rest.split_once(':') {
+            Some((community, about)) => {
+                let (community, about) = (community.parse().ok(), Answered::of(about));
+                community.zip(about)
+            }
+            None => None,
+        };
+        let Some((community, about)) = here else {
+            return Ok(Some(Counts::Gone));
+        };
+        if self.db.subscription(&community)?.is_none() {
+            return Ok(Some(Counts::Gone));
+        }
+        let (thread, latest) = (about.thread(&community), row.latest.as_deref());
+        let under = about.under(&community, &thread);
+        Ok(Some(
+            match self.db.is_answered(under, kind == REACTED, latest)? {
+                true => Counts::Yes,
+                false => Counts::No,
+            },
+        ))
+    }
+
     /// Who answered what `about` names, the owner's post or a reply of
-    /// theirs under it, by at most `most` of the answers. None if nobody the
-    /// owner would read did, or what was answered isn't here.
+    /// theirs under it. None if nobody's answer is shown now.
     fn answered(
         &self,
         community: CommunityId,
         community_name: Option<String>,
         about: &str,
         reacted: bool,
-        most: u32,
+        latest: Option<&str>,
     ) -> Result<Option<CommunityAnswered>> {
-        let (post, reply) = match about.split_once(':') {
-            Some((post, reply)) => (post, Some(reply)),
-            None => (about, None),
-        };
-        let (Ok(post), Ok(reply)) = (
-            post.parse::<ObjectId>(),
-            reply.map(|r| r.parse::<ObjectId>()).transpose(),
-        ) else {
+        let Some(about) = Answered::of(about) else {
             return Ok(None);
         };
-        let thread = thread_id(&community, &post);
-        let under = match &reply {
-            Some(reply) => Under::Reply(reply),
-            None => Under::Post(&community, &thread),
-        };
-        let Some(who) = self.db.answerers(under, reacted, most)? else {
+        let thread = about.thread(&community);
+        let under = about.under(&community, &thread);
+        let Some(who) = self.db.answerers(under, reacted, latest)? else {
             return Ok(None);
         };
+        let Answered { post, reply } = about;
         // A reaction says nothing by itself, so what it's to is named.
         let text = match (reacted, &reply) {
             (false, _) => Some(start_of(&who.text)),
@@ -314,11 +372,10 @@ impl Core {
         about: &str,
         now: i64,
     ) -> Result<Shown> {
-        let asked = self
-            .db
-            .asked_open(now)?
-            .into_iter()
-            .find(|a| a.community == community && a.post.to_string() == about);
+        let asked = match about.parse::<ObjectId>() {
+            Ok(post) => self.db.asked_about(&community, &post, now)?,
+            Err(_) => None,
+        };
         Ok(match asked {
             None => Shown::Gone,
             Some(asked) if !self.shows_asked(&asked, now)? => Shown::Quiet,
@@ -356,16 +413,27 @@ impl Core {
         if self.blocked(sponsor)? {
             return Ok(Shown::Quiet);
         }
-        let waits = self.sponsored_unasked(&community, &post, now)? == Some(sponsor);
-        let answer = match self.db.ask_of(&community, &post, &sponsor)? {
-            _ if waits => AskStanding::Sponsored,
+        // Whether they sponsored it, in the last 14 days: only then is it
+        // looked at whether that can place it.
+        let sponsored = self.db.sponsored_by(&community, &post, &sponsor, now)?;
+        let waits = sponsored && self.sponsored_unasked(&community, &post, now)? == Some(sponsor);
+        let me = self.signer.identity();
+        let there = sponsored && self.db.stands_in(&community, &post, &me)?.is_some();
+        let asked = match self.db.ask_of(&community, &post, &sponsor)? {
+            Some(ask) => Some(self.ask_info(&ask)?.state),
+            None => None,
+        };
+        let answer = match asked {
+            // Whatever they had said before.
+            _ if waits || there => AskStanding::Sponsored,
+            Some(AskStanding::OnItsWay | AskStanding::Asked | AskStanding::Unknown) => {
+                return Ok(Shown::Quiet);
+            }
+            Some(end) => end,
+            // They sponsored it, and what makes them a Writer is still being
+            // checked here, say.
+            None if sponsored => return Ok(Shown::Quiet),
             None => return self.not_found(&community),
-            Some(ask) => match self.ask_info(&ask)?.state {
-                AskStanding::OnItsWay | AskStanding::Asked | AskStanding::Unknown => {
-                    return Ok(Shown::Quiet);
-                }
-                end => end,
-            },
         };
         Ok(Shown::Says(ActivityWhat::SponsorAnswered {
             sponsor: self.person_told(&community, sponsor)?,

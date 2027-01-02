@@ -356,6 +356,9 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_cursors", "reopened_ms"),
     // Not asked whether their profile goes with what they reply there.
     ("community_subscriptions", "show_profile"),
+    // Never paused for room since this is kept, and nobody's answer noted.
+    ("community_subscriptions", "news_from_ms"),
+    ("activity", "latest"),
 ];
 
 /// Columns a migration added since with a value that every row from
