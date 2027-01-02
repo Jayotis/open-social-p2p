@@ -232,6 +232,7 @@ const kim = Profile(
   summary: 'Allotments, bikes and the odd bit of soldering. Leeds.',
   links: [ProfileLinkEntry(name: 'Blog', url: 'https://example.org/kim')],
   picture: null,
+  fromCommunity: false,
   own: false,
   followed: true,
   known: true,

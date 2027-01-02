@@ -39,7 +39,7 @@ use super::{
     community_placements::{self, Keeping, Taking},
     community_reading,
     community_replies::{self, Checked},
-    community_sponsorship, community_standing, community_threads, community_walk,
+    community_sponsorship, community_standing, community_threads, community_told, community_walk,
 };
 pub use crate::community::Received;
 
@@ -1089,6 +1089,10 @@ impl Db {
                 Some(owner) => owner == r.author.to_string(),
                 None => from.is_none(),
             };
+            // Before it's stored: whether it was here once is gone after.
+            if let (false, None, Some(text)) = (own, &older, text) {
+                community_told::note_answer(tx, r, &text.text, now)?;
+            }
             community_replies::stored(
                 tx,
                 r,
@@ -1139,6 +1143,7 @@ impl Db {
         }
         if let Some(s) = SponsorshipFacts::of(id, &record) {
             super::community_asking::keep_sponsored(tx, &s)?;
+            community_told::note_sponsored(tx, &s, now)?;
         }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.

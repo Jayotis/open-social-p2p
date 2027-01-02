@@ -39,8 +39,8 @@ use osp_proto::{
     SOCIAL_ALPN, SecretKey, SignedObject,
     community::FixtureFounding,
     rpc::{
-        AskInfo, AskStanding, BlockTarget, ClientRequest, ClientResponse, MayPost, NotGiven,
-        NotPlacedYet, PlacedIn, PlacedState, SponsorRequest,
+        ActivityWhat, AskInfo, AskStanding, BlockTarget, ClientRequest, ClientResponse, MayPost,
+        NotGiven, NotPlacedYet, PlacedIn, PlacedState, SponsorRequest,
     },
     social::{SocialRequest, SocialResponse, SponsorAnswer},
 };
@@ -168,6 +168,31 @@ fn community_rows(node: &Node) -> Vec<(String, u64)> {
     let mut rows = node.community_table_rows().unwrap();
     rows.retain(|(table, _)| table.starts_with("community_record"));
     rows
+}
+
+/// What `node`'s Activity says of sponsors, the latest change first: a post
+/// to sponsor, or what came of a request, and whether it's unread.
+async fn told(node: &Node) -> Vec<(ObjectId, Option<(AskStanding, bool)>, String, bool)> {
+    let req = ClientRequest::Activity {
+        before: None,
+        limit: None,
+        communities: true,
+    };
+    let ClientResponse::Activity { entries, .. } = call(node, req).await else {
+        panic!("not a page of Activity");
+    };
+    let about = entries.into_iter().filter_map(|e| match e.what {
+        ActivityWhat::SponsorAsked { post, author, .. } => Some((post, None, author.name, !e.read)),
+        ActivityWhat::SponsorAnswered {
+            post,
+            sponsor,
+            answer,
+            waits,
+            ..
+        } => Some((post, Some((answer, waits)), sponsor.name, !e.read)),
+        _ => None,
+    });
+    about.collect()
 }
 
 /// Waits for what one node tells another by itself.
@@ -300,6 +325,10 @@ async fn only_an_open_request_places_a_post_by_itself() {
     assert_eq!(there.ask, Some(first));
     assert_eq!(there.sponsored_by, None);
 
+    // His Activity tells him, and nobody else's.
+    let to_bob = (tomatoes, None, "Kim".to_string(), true);
+    assert_eq!(told(&bob).await, [to_bob]);
+    assert!(told(&alice).await.is_empty() && told(&kim).await.is_empty());
     let all = requests(&bob).await;
     assert_eq!(all.len(), 1, "{all:?}");
     let SponsorRequest {
@@ -352,6 +381,20 @@ async fn only_an_open_request_places_a_post_by_itself() {
         "{there:?}"
     );
     assert_eq!(there.ask.unwrap().state, AskStanding::Sponsored);
+    // That's told too, and he has nothing left to answer. What she read as
+    // she asked isn't new to her.
+    let bob_said = |post, answer, waits, unread| {
+        let who = "Bob".to_string();
+        (post, Some((answer, waits)), who, unread)
+    };
+    assert!(told(&bob).await.is_empty());
+    assert_eq!(
+        told(&kim).await,
+        [
+            bob_said(tomatoes, AskStanding::Sponsored, false, true),
+            bob_said(beans, AskStanding::OneOpen, false, false),
+        ]
+    );
     let it_is_there = ask(tomatoes, "").await;
     assert!(
         matches!(it_is_there, ClientResponse::Error { .. }),
@@ -424,6 +467,8 @@ async fn only_an_open_request_places_a_post_by_itself() {
         assert_eq!(there.state, PlacedState::NotThere, "{there:?}");
         let by = there.sponsored_by.clone().unwrap();
         assert_eq!(by.name.as_deref(), Some("Bob"));
+        let waits = bob_said(post, AskStanding::Sponsored, true, true);
+        assert_eq!(told(&kim).await[0], waits, "she's asked to say so");
         rounds().await;
         assert_eq!(place(&kim, post).await.unwrap(), there);
     };
@@ -443,6 +488,8 @@ async fn only_an_open_request_places_a_post_by_itself() {
         )
     })
     .await;
+    let no = bob_said(beans, AskStanding::No, false, true);
+    assert_eq!(told(&kim).await[0], no);
     places_nothing(beans).await;
     // Asked again, his node says it again, and he isn't bothered.
     // And then she says so herself.
@@ -531,7 +578,7 @@ async fn only_an_open_request_places_a_post_by_itself() {
     call(&bob, pause).await;
     let onions = post(&kim, "Onions").await;
     assert_eq!(asked(onions).await, AskStanding::Asked);
-    assert!(requests(&bob).await.is_empty());
+    assert!(requests(&bob).await.is_empty() && told(&bob).await.is_empty());
     let resume = ClientRequest::CommunityResume {
         community: gardeners,
     };
@@ -541,6 +588,7 @@ async fn only_an_open_request_places_a_post_by_itself() {
         requests(&bob).await.len() == 1
     })
     .await;
+    assert_eq!(told(&bob).await.len(), 1);
     // She blocks him: nothing more is asked of him, and what he sponsors
     // isn't offered to her.
     let bob_himself = BlockTarget::Account { actor: b };
@@ -557,6 +605,10 @@ async fn only_an_open_request_places_a_post_by_itself() {
     sponsor(onions).await;
     rounds().await;
     assert_eq!(place(&kim, onions).await, None);
+    assert!(
+        told(&kim).await.is_empty(),
+        "nothing of somebody she blocked"
+    );
     let unblock = ClientRequest::Unblock {
         target: bob_himself,
     };

@@ -1210,7 +1210,12 @@ pub(in crate::db) mod tests {
         t
     }
 
-    fn withdrawal(by: &SecretKey, t: &Talk, placed: &SignedObject, at: i64) -> SignedObject {
+    pub(in crate::db) fn withdrawal(
+        by: &SecretKey,
+        t: &Talk,
+        placed: &SignedObject,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::PlacementWithdrawal(PlacementWithdrawal {
             placement: placed.id(),
         });

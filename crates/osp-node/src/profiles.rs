@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{PublicKey, endpoint::RecvStream};
 use osp_proto::{
-    BlobRef, ObjectId, Payload, ProfileLink,
+    BlobRef, CommunityId, ObjectId, Payload, Person, ProfileLink,
     rpc::{ClientResponse, IconChange, MAX_PROFILE_PAGE, ProfileInfo, ProfileItemKind, Upload},
     types::{MAX_NAME_BYTES, MAX_PROFILE_LINKS, MAX_SUMMARY_BYTES},
 };
@@ -230,6 +230,38 @@ impl Core {
             person.actor == *actor,
             "the stored profile is someone else's"
         );
+        self.profile_shown(person).await
+    }
+
+    /// Answers `CommunityProfile`: the same, as `actor` shows themselves in
+    /// `community`.
+    pub(crate) async fn community_profile(
+        &self,
+        community: &CommunityId,
+        actor: &PublicKey,
+    ) -> Result<ProfileInfo> {
+        if *actor == self.signer.identity() {
+            return self.profile_info(actor).await;
+        }
+        let person = self.person_in(community, actor)?;
+        self.profile_shown(person).await
+    }
+
+    /// `actor`, as they show themselves in `community`
+    /// (`Core::community_person`).
+    pub(crate) fn person_in(&self, community: &CommunityId, actor: &PublicKey) -> Result<Person> {
+        self.community_person(community, actor)?.with_context(|| {
+            format!(
+                "this node has no profile of {} to show in that community",
+                actor.fmt_short()
+            )
+        })
+    }
+
+    /// A profile, with what this node holds of whose it is.
+    async fn profile_shown(&self, person: Person) -> Result<ProfileInfo> {
+        let me = self.signer.identity();
+        let actor = &person.actor.clone();
         let icon_local = match &person.icon {
             Some(icon) => self.store.has(&icon.blob).await?,
             None => false,
@@ -251,6 +283,7 @@ impl Core {
                 true => Some(self.db.follows()?.len() as u64),
                 false => None,
             },
+            from_community: !own && self.db.profile(actor)?.is_none(),
             person,
         })
     }

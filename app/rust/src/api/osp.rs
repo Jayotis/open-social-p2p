@@ -355,25 +355,36 @@ pub struct ActivityItem {
     /// `reply_published`. About a community: `writer_offer`,
     /// `writer_suggested`, `membership_earned`, `community_no_node`,
     /// `community_no_room`, `community_stopped`, `leaving_undelivered` (no
-    /// other node confirmed it) or `leaving_few_confirmed` (fewer than 3
-    /// did). `unknown` for one from a later node.
+    /// other node confirmed it), `leaving_few_confirmed` (fewer than 3 did),
+    /// `community_replied`, `community_reacted`, `sponsor_asked` (somebody
+    /// asks the owner), `post_not_confirmed`, and what came of asking for a
+    /// sponsor: `sponsored`, `sponsored_waits` (it's placed once the owner
+    /// says so), `sponsor_no`, `sponsor_cant`, `sponsor_busy` (they have
+    /// another request of the owner's there), `sponsor_silent` (no answer in
+    /// 14 days). `unknown` for one from a later node.
     pub kind: String,
     /// The post it's about, for all but `followed`, `knows_you` and those
-    /// about a community.
+    /// about a community as a whole.
     pub post: Option<String>,
     /// The start of the owner's post's text (`reply`, `liked`, `reshared`).
     pub post_text: String,
-    /// The reply, for `reply` and `reply_published`.
+    /// The reply, for `reply` and `reply_published`. For `community_replied`
+    /// and `community_reacted`, the owner's that was answered: none if their
+    /// post was.
     pub reply: Option<String>,
     /// Who: the replier, the latest likers or resharers, the follower if
     /// their node is known for sure (else none), the person who says they
     /// know the owner, or the creator whose thread has the owner's reply.
-    /// About a community: the moderator who made the offer, or whom members
-    /// suggested.
+    /// About a community: the moderator who made the offer, whom members
+    /// suggested, who answered last, who asks for a sponsor, or who was
+    /// asked.
     pub people: Vec<ActivityName>,
-    /// How many like or reshared it; 1 for the rest.
+    /// How many like or reshared it, or answered it in a community; 1 for
+    /// the rest.
     pub count: u32,
-    /// The reply's text, or the note sent with "says they know you".
+    /// The reply's text, or the note sent with "says they know you". For
+    /// `community_replied` the start of what was said last, and for
+    /// `community_reacted` of what the reactions are to.
     pub text: String,
     /// A reply waiting for the owner to let it in.
     pub waiting: bool,
@@ -387,9 +398,9 @@ pub struct ActivityItem {
 pub struct ActivityCommunity {
     pub id: String,
     pub name: Option<String>,
-    /// For `writer_offer`: the last moment it can be accepted, in Unix
-    /// milliseconds.
-    pub open_until_ms: Option<i64>,
+    /// In Unix milliseconds: for `writer_offer`, the last moment it can be
+    /// accepted; for `post_not_confirmed`, until when it's shown.
+    pub until_ms: Option<i64>,
     /// Nothing's left to do about it: the owner accepted the offer, or a
     /// moderator has recognized the one members suggested.
     pub done: bool,
@@ -495,6 +506,9 @@ pub struct Profile {
     /// how many they follow. Nobody else's are known.
     pub followers: Option<i64>,
     pub following: Option<i64>,
+    /// The node knows them only from a community, so there's no link to them
+    /// to share.
+    pub from_community: bool,
 }
 
 pub struct ProfileLinkEntry {
@@ -2291,6 +2305,49 @@ impl OspApp {
         .await
     }
 
+    /// Whether Activity tells of replies and reactions to the owner in this
+    /// community.
+    pub async fn community_tell_replies(&self, id: String, on: bool) -> Result<()> {
+        self.ok(ClientRequest::CommunityTellReplies {
+            community: community_id(&id)?,
+            on,
+        })
+        .await
+    }
+
+    /// Somebody's profile, as they show themselves in this community.
+    pub async fn community_profile(&self, id: String, identity: String) -> Result<Profile> {
+        let request = ClientRequest::CommunityProfile {
+            community: community_id(&id)?,
+            actor: identity.parse()?,
+        };
+        let ClientResponse::Profile { profile } = self.client.request(&request).await? else {
+            bail!("unexpected reply to CommunityProfile");
+        };
+        Ok(self.profile_of(*profile))
+    }
+
+    /// Follows somebody by that profile. Their own node is asked before
+    /// anything of theirs reaches the feed.
+    pub async fn community_follow(&self, id: String, identity: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityFollow {
+            community: community_id(&id)?,
+            actor: identity.parse()?,
+        })
+        .await
+    }
+
+    /// Suggests somebody to this community's moderators as a Writer. It's
+    /// signed, and other members' nodes get it: the app says so before it
+    /// asks.
+    pub async fn community_suggest_writer(&self, id: String, identity: String) -> Result<()> {
+        self.ok(ClientRequest::CommunityNominate {
+            community: community_id(&id)?,
+            subject: identity.parse()?,
+        })
+        .await
+    }
+
     /// Closes a thread to new replies, as a founder, or opens it again.
     pub async fn community_close_thread(
         &self,
@@ -2340,6 +2397,7 @@ impl OspApp {
             replies_since_ms: discussion.since_ms,
             no_longer_fits: discussion.no_longer_fits,
             profile: about.profile.into(),
+            tells_replies: about.tells_replies,
         })
     }
 
@@ -2378,6 +2436,9 @@ impl OspApp {
             replies: p.replies,
             new_replies: p.new_replies,
             may_lack: p.may_lack,
+            has_profile: p.author_can.profile && !listed,
+            can_follow: p.author_can.follow && !listed,
+            can_suggest: p.author_can.suggest && !listed,
         }
     }
 
@@ -2411,6 +2472,9 @@ impl OspApp {
                     answers_left: r.answers_left,
                     reactions: kinds,
                     other_reactions: others,
+                    has_profile: r.author_can.profile,
+                    can_follow: r.author_can.follow,
+                    can_suggest: r.author_can.suggest,
                 }
             })
             .collect()
@@ -3152,7 +3216,13 @@ impl OspApp {
                     url: l.value,
                 })
                 .collect(),
-            picture: p.person.icon.map(|i| i.blob.to_string()),
+            // Of somebody known only from a community it shows where the node
+            // has it already: none is fetched through a community (Doc 46).
+            picture: p
+                .person
+                .icon
+                .filter(|_| p.icon_local || !p.from_community)
+                .map(|i| i.blob.to_string()),
             own,
             followed: p.followed,
             known: p.known,
@@ -3161,6 +3231,7 @@ impl OspApp {
             reshares: p.reshares as i64,
             followers: p.followers.map(|n| n as i64),
             following: p.following.map(|n| n as i64),
+            from_community: p.from_community,
         }
     }
 
@@ -3320,7 +3391,7 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
         Some(ActivityCommunity {
             id: id.to_string(),
             name,
-            open_until_ms: None,
+            until_ms: None,
             done: false,
         })
     };
@@ -3406,7 +3477,7 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             item.community = Some(ActivityCommunity {
                 id: community.to_string(),
                 name: community_name,
-                open_until_ms: Some(open_until_ms),
+                until_ms: Some(open_until_ms),
                 done: accepted,
             });
         }
@@ -3421,7 +3492,7 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             item.community = Some(ActivityCommunity {
                 id: community.to_string(),
                 name: community_name,
-                open_until_ms: None,
+                until_ms: None,
                 done: recognized,
             });
         }
@@ -3457,9 +3528,87 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             .into();
             item.community = about(community, community_name);
         }
+        ActivityWhat::CommunityReplied(a) => {
+            item.kind = "community_replied".into();
+            answered(&mut item, a);
+        }
+        ActivityWhat::CommunityReacted(a) => {
+            item.kind = "community_reacted".into();
+            answered(&mut item, a);
+        }
+        ActivityWhat::SponsorAsked {
+            community,
+            community_name,
+            post,
+            author,
+        } => {
+            item.kind = "sponsor_asked".into();
+            item.post = Some(post.to_string());
+            item.people = vec![named(author)];
+            item.community = about(community, community_name);
+        }
+        ActivityWhat::SponsorAnswered {
+            community,
+            community_name,
+            post,
+            sponsor,
+            answer,
+            waits,
+        } => {
+            item.kind = match answer {
+                rpc::AskStanding::Sponsored if waits => "sponsored_waits",
+                rpc::AskStanding::Sponsored => "sponsored",
+                rpc::AskStanding::No => "sponsor_no",
+                rpc::AskStanding::Cant => "sponsor_cant",
+                rpc::AskStanding::OneOpen => "sponsor_busy",
+                rpc::AskStanding::OutOfTime => "sponsor_silent",
+                rpc::AskStanding::OnItsWay
+                | rpc::AskStanding::Asked
+                | rpc::AskStanding::Unknown => "unknown",
+            }
+            .into();
+            item.post = Some(post.to_string());
+            item.people = vec![named(sponsor)];
+            item.community = about(community, community_name);
+        }
+        ActivityWhat::PostNotConfirmed {
+            community,
+            community_name,
+            post,
+            until_ms,
+        } => {
+            item.kind = "post_not_confirmed".into();
+            item.post = Some(post.to_string());
+            item.community = about(community, community_name).map(|about| ActivityCommunity {
+                until_ms: Some(until_ms),
+                ..about
+            });
+        }
         ActivityWhat::Unknown => item.kind = "unknown".into(),
     }
     item
+}
+
+/// Who answered something of the owner's in a community, in `item`.
+fn answered(item: &mut ActivityItem, a: rpc::CommunityAnswered) {
+    item.post = Some(a.post.to_string());
+    item.reply = a.reply.map(|r| r.to_string());
+    item.people = a
+        .people
+        .into_iter()
+        .map(|p| ActivityName {
+            identity: p.actor.to_string(),
+            name: p.name,
+        })
+        .collect();
+    item.count = a.count.min(u32::MAX as u64) as u32;
+    item.text = a.text;
+    item.community = Some(ActivityCommunity {
+        id: a.community.to_string(),
+        name: a.community_name,
+        until_ms: None,
+        done: false,
+    });
 }
 
 fn node_info(p: Pairing) -> NodeInfo {
@@ -4454,6 +4603,11 @@ pub struct CommunityPostItem {
     pub new_replies: Option<u32>,
     /// There may be more than the node holds: "24+ replies".
     pub may_lack: bool,
+    /// The owner can look at its author's profile, follow them, and suggest
+    /// them as a Writer.
+    pub has_profile: bool,
+    pub can_follow: bool,
+    pub can_suggest: bool,
 }
 
 pub struct CommunityReaction {
@@ -4486,6 +4640,11 @@ pub struct CommunityReplyItem {
     pub reactions: Vec<CommunityReaction>,
     /// Reactions of more kinds than are listed.
     pub other_reactions: u32,
+    /// The owner can look at its author's profile, follow them, and suggest
+    /// them as a Writer.
+    pub has_profile: bool,
+    pub can_follow: bool,
+    pub can_suggest: bool,
 }
 
 /// What the node has of a thread (ADR 0049, 6.0h). None of it is a fault.
@@ -4904,6 +5063,9 @@ pub struct CommunityAboutView {
     /// can't any more.
     pub no_longer_fits: bool,
     pub profile: CommunityShowsProfile,
+    /// Activity tells of replies to the owner here. None from a node that
+    /// doesn't tell of any.
+    pub tells_replies: Option<bool>,
 }
 
 fn reactions(r: rpc::Reactions) -> (Vec<CommunityReaction>, u32) {

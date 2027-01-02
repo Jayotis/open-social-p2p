@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `named`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `answered`, `block_target`, `carrier_state`, `community_id`, `community_in`, `community_name`, `community_post_item`, `community_replies`, `forget_read`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `named`, `no_name`, `node_code`, `node_info`, `object_id`, `ok`, `one`, `path_hop`, `post`, `posts_page`, `profile_of`, `progress`, `reactions`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `thread_view`, `trust_entry`, `universe_event`, `universe`, `unix_ms`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -174,6 +174,10 @@ abstract class OspApp implements RustOpaqueInterface {
   /// it. Nobody is asked.
   bool communityEmojiReply({required String text});
 
+  /// Follows somebody by that profile. Their own node is asked before
+  /// anything of theirs reaches the feed.
+  Future<void> communityFollow({required String id, required String identity});
+
   /// She opened a link into a community her node carries: what of it is on
   /// the node. A reply the node lacks is asked for first, with what it
   /// answers, of its peers and then of the link's `nodes`, which takes a
@@ -240,6 +244,12 @@ abstract class OspApp implements RustOpaqueInterface {
     required bool newest,
     CommunityPostPlace? after,
     required int limit,
+  });
+
+  /// Somebody's profile, as they show themselves in this community.
+  Future<Profile> communityProfile({
+    required String id,
+    required String identity,
   });
 
   /// Offers `identity`, a Reader, to be a Writer. It's public and can't be
@@ -310,8 +320,20 @@ abstract class OspApp implements RustOpaqueInterface {
   /// (Doc 44, R2), and those she left that aren't done with.
   Future<CommunityList> communitySubscriptions();
 
+  /// Suggests somebody to this community's moderators as a Writer. It's
+  /// signed, and other members' nodes get it: the app says so before it
+  /// asks.
+  Future<void> communitySuggestWriter({
+    required String id,
+    required String identity,
+  });
+
   /// Takes the owner's post out of a community. The thread stays there.
   Future<void> communityTakeOut({required String id, required String post});
+
+  /// Whether Activity tells of replies and reactions to the owner in this
+  /// community.
+  Future<void> communityTellReplies({required String id, required bool on_});
 
   /// A page of the thread a post starts in a community (Doc 46, R3): the
   /// answers to the post, or to the reply `under`. `after` is the last
@@ -681,9 +703,9 @@ class ActivityCommunity {
   final String id;
   final String? name;
 
-  /// For `writer_offer`: the last moment it can be accepted, in Unix
-  /// milliseconds.
-  final PlatformInt64? openUntilMs;
+  /// In Unix milliseconds: for `writer_offer`, the last moment it can be
+  /// accepted; for `post_not_confirmed`, until when it's shown.
+  final PlatformInt64? untilMs;
 
   /// Nothing's left to do about it: the owner accepted the offer, or a
   /// moderator has recognized the one members suggested.
@@ -692,13 +714,13 @@ class ActivityCommunity {
   const ActivityCommunity({
     required this.id,
     this.name,
-    this.openUntilMs,
+    this.untilMs,
     required this.done,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ name.hashCode ^ openUntilMs.hashCode ^ done.hashCode;
+      id.hashCode ^ name.hashCode ^ untilMs.hashCode ^ done.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -707,7 +729,7 @@ class ActivityCommunity {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
-          openUntilMs == other.openUntilMs &&
+          untilMs == other.untilMs &&
           done == other.done;
 }
 
@@ -728,31 +750,42 @@ class ActivityItem {
   /// `reply_published`. About a community: `writer_offer`,
   /// `writer_suggested`, `membership_earned`, `community_no_node`,
   /// `community_no_room`, `community_stopped`, `leaving_undelivered` (no
-  /// other node confirmed it) or `leaving_few_confirmed` (fewer than 3
-  /// did). `unknown` for one from a later node.
+  /// other node confirmed it), `leaving_few_confirmed` (fewer than 3 did),
+  /// `community_replied`, `community_reacted`, `sponsor_asked` (somebody
+  /// asks the owner), `post_not_confirmed`, and what came of asking for a
+  /// sponsor: `sponsored`, `sponsored_waits` (it's placed once the owner
+  /// says so), `sponsor_no`, `sponsor_cant`, `sponsor_busy` (they have
+  /// another request of the owner's there), `sponsor_silent` (no answer in
+  /// 14 days). `unknown` for one from a later node.
   final String kind;
 
   /// The post it's about, for all but `followed`, `knows_you` and those
-  /// about a community.
+  /// about a community as a whole.
   final String? post;
 
   /// The start of the owner's post's text (`reply`, `liked`, `reshared`).
   final String postText;
 
-  /// The reply, for `reply` and `reply_published`.
+  /// The reply, for `reply` and `reply_published`. For `community_replied`
+  /// and `community_reacted`, the owner's that was answered: none if their
+  /// post was.
   final String? reply;
 
   /// Who: the replier, the latest likers or resharers, the follower if
   /// their node is known for sure (else none), the person who says they
   /// know the owner, or the creator whose thread has the owner's reply.
-  /// About a community: the moderator who made the offer, or whom members
-  /// suggested.
+  /// About a community: the moderator who made the offer, whom members
+  /// suggested, who answered last, who asks for a sponsor, or who was
+  /// asked.
   final List<ActivityName> people;
 
-  /// How many like or reshared it; 1 for the rest.
+  /// How many like or reshared it, or answered it in a community; 1 for
+  /// the rest.
   final int count;
 
-  /// The reply's text, or the note sent with "says they know you".
+  /// The reply's text, or the note sent with "says they know you". For
+  /// `community_replied` the start of what was said last, and for
+  /// `community_reacted` of what the reactions are to.
   final String text;
 
   /// A reply waiting for the owner to let it in.
@@ -1099,6 +1132,10 @@ class CommunityAboutView {
   final bool noLongerFits;
   final CommunityShowsProfile profile;
 
+  /// Activity tells of replies to the owner here. None from a node that
+  /// doesn't tell of any.
+  final bool? tellsReplies;
+
   const CommunityAboutView({
     this.name,
     this.foundedMs,
@@ -1107,6 +1144,7 @@ class CommunityAboutView {
     this.repliesSinceMs,
     required this.noLongerFits,
     required this.profile,
+    this.tellsReplies,
   });
 
   @override
@@ -1117,7 +1155,8 @@ class CommunityAboutView {
       rules.hashCode ^
       repliesSinceMs.hashCode ^
       noLongerFits.hashCode ^
-      profile.hashCode;
+      profile.hashCode ^
+      tellsReplies.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1130,7 +1169,8 @@ class CommunityAboutView {
           rules == other.rules &&
           repliesSinceMs == other.repliesSinceMs &&
           noLongerFits == other.noLongerFits &&
-          profile == other.profile;
+          profile == other.profile &&
+          tellsReplies == other.tellsReplies;
 }
 
 /// The community budget (Doc 44, R3): counted figures, not disk use.
@@ -1703,6 +1743,12 @@ class CommunityPostItem {
   /// There may be more than the node holds: "24+ replies".
   final bool mayLack;
 
+  /// The owner can look at its author's profile, follow them, and suggest
+  /// them as a Writer.
+  final bool hasProfile;
+  final bool canFollow;
+  final bool canSuggest;
+
   const CommunityPostItem({
     required this.community,
     required this.communityName,
@@ -1718,6 +1764,9 @@ class CommunityPostItem {
     required this.replies,
     this.newReplies,
     required this.mayLack,
+    required this.hasProfile,
+    required this.canFollow,
+    required this.canSuggest,
   });
 
   @override
@@ -1735,7 +1784,10 @@ class CommunityPostItem {
       closedMs.hashCode ^
       replies.hashCode ^
       newReplies.hashCode ^
-      mayLack.hashCode;
+      mayLack.hashCode ^
+      hasProfile.hashCode ^
+      canFollow.hashCode ^
+      canSuggest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1755,7 +1807,10 @@ class CommunityPostItem {
           closedMs == other.closedMs &&
           replies == other.replies &&
           newReplies == other.newReplies &&
-          mayLack == other.mayLack;
+          mayLack == other.mayLack &&
+          hasProfile == other.hasProfile &&
+          canFollow == other.canFollow &&
+          canSuggest == other.canSuggest;
 }
 
 /// A community's ID, as the app holds it.
@@ -1856,6 +1911,12 @@ class CommunityReplyItem {
   /// Reactions of more kinds than are listed.
   final int otherReactions;
 
+  /// The owner can look at its author's profile, follow them, and suggest
+  /// them as a Writer.
+  final bool hasProfile;
+  final bool canFollow;
+  final bool canSuggest;
+
   const CommunityReplyItem({
     required this.id,
     this.parent,
@@ -1873,6 +1934,9 @@ class CommunityReplyItem {
     required this.answersLeft,
     required this.reactions,
     required this.otherReactions,
+    required this.hasProfile,
+    required this.canFollow,
+    required this.canSuggest,
   });
 
   @override
@@ -1892,7 +1956,10 @@ class CommunityReplyItem {
       answers.hashCode ^
       answersLeft.hashCode ^
       reactions.hashCode ^
-      otherReactions.hashCode;
+      otherReactions.hashCode ^
+      hasProfile.hashCode ^
+      canFollow.hashCode ^
+      canSuggest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1914,7 +1981,10 @@ class CommunityReplyItem {
           answers == other.answers &&
           answersLeft == other.answersLeft &&
           reactions == other.reactions &&
-          otherReactions == other.otherReactions;
+          otherReactions == other.otherReactions &&
+          hasProfile == other.hasProfile &&
+          canFollow == other.canFollow &&
+          canSuggest == other.canSuggest;
 }
 
 /// Where a page of answers ended, for the next one.
@@ -3604,6 +3674,10 @@ class Profile {
   final PlatformInt64? followers;
   final PlatformInt64? following;
 
+  /// The node knows them only from a community, so there's no link to them
+  /// to share.
+  final bool fromCommunity;
+
   const Profile({
     required this.identity,
     required this.name,
@@ -3618,6 +3692,7 @@ class Profile {
     required this.reshares,
     this.followers,
     this.following,
+    required this.fromCommunity,
   });
 
   @override
@@ -3634,7 +3709,8 @@ class Profile {
       media.hashCode ^
       reshares.hashCode ^
       followers.hashCode ^
-      following.hashCode;
+      following.hashCode ^
+      fromCommunity.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3653,7 +3729,8 @@ class Profile {
           media == other.media &&
           reshares == other.reshares &&
           followers == other.followers &&
-          following == other.following;
+          following == other.following &&
+          fromCommunity == other.fromCommunity;
 }
 
 class ProfileLinkEntry {

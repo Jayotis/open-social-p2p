@@ -49,6 +49,7 @@ use tracing::{debug, info, warn};
 use crate::{
     community_lists::Names,
     db::{
+        activity::sponsor_key,
         community_asking::{Ask, AskState, Asked, BOUNDS, OPEN_FOR_MS, Took},
         community_posting::NotPlaced,
         now_ms,
@@ -228,7 +229,13 @@ impl Core {
             }
         }
         let now = self.db.last_asks(post)?.remove(community);
-        self.ask_info(&now.context("the request was taken back")?)
+        let ask = self.ask_info(&now.context("the request was taken back")?)?;
+        // What came of it already, the owner is told here.
+        if !matches!(ask.state, AskStanding::OnItsWay | AskStanding::Asked) {
+            let key = sponsor_key(community, post, &sponsor);
+            self.db.mark_activity_read(&[key], None, true)?;
+        }
+        Ok(ask)
     }
 
     /// The owner takes back the request for `post` in `community`, and with it
@@ -685,15 +692,12 @@ impl Core {
         let me = self.signer.identity();
         let mut all = Vec::new();
         for asked in self.db.asked_open(now)? {
+            if !self.shows_asked(&asked, now)? {
+                continue;
+            }
             let Some(signed) = &asked.signed else {
                 continue;
             };
-            if self.membership_ready(&asked.community).is_err()
-                || !self.db.can_sponsor(&asked.community, &me, now)?
-                || self.db.post_not_shown(signed)?.is_some()
-            {
-                continue;
-            }
             let Payload::Note(words) = signed.stored_payload()? else {
                 continue;
             };
@@ -725,6 +729,19 @@ impl Core {
             });
         }
         Ok(all)
+    }
+
+    /// Whether the owner is shown the open request `asked`: they can sponsor
+    /// there now, and the post isn't of somebody they blocked, nor hidden by
+    /// the project's list.
+    pub(crate) fn shows_asked(&self, asked: &Asked, now: i64) -> Result<bool> {
+        let Some(signed) = &asked.signed else {
+            return Ok(false);
+        };
+        let me = self.signer.identity();
+        Ok(self.membership_ready(&asked.community).is_ok()
+            && self.db.can_sponsor(&asked.community, &me, now)?
+            && self.db.post_not_shown(signed)?.is_none())
     }
 
     /// The owner sponsors the post of a request, or says no to it.

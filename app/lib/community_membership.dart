@@ -345,6 +345,17 @@ String? leavingEndsRoleWords(CommunityMembership? m) => switch (m?.role) {
         'Reader.',
 };
 
+/// What suggesting somebody as a Writer does, said before she does (Doc 46,
+/// R3).
+List<String> suggestingWords(String community) => [
+  "It tells $community's moderators that you think they should be a Writer. "
+      '$writerWords',
+  "It's signed with your ID, and others there can see it. It counts for 30 "
+      'days, and makes nobody a Writer by itself: a moderator decides.',
+];
+
+const suggestedNowWords = 'Suggested. A moderator decides.';
+
 /// Over the list a moderator sees of who might be a Writer.
 const suggestedWords =
     'Readers whom members suggested, and Readers whose nodes helped yours. '

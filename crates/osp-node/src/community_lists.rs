@@ -14,7 +14,7 @@
 //! and would tell them what the owner looks at. So a file that only
 //! communities' posts name here never goes that way, whoever asks for it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use osp_proto::{
@@ -22,8 +22,8 @@ use osp_proto::{
     community::{CommunityId, thread_id},
     rpc::{
         CommunityAboutInfo, CommunityPerson, CommunityPost, CommunityReply, CommunityThreadPage,
-        MAX_POSTS_PAGE, MAX_THREAD_ROWS, NotShown, PostOrder, PostPlace, Reactions, ReplyOrder,
-        ReplyPlace, SubscriptionState,
+        MAX_POSTS_PAGE, MAX_THREAD_ROWS, NotShown, PersonCan, PostOrder, PostPlace, Reactions,
+        ReplyOrder, ReplyPlace, SubscriptionState,
     },
 };
 use tracing::debug;
@@ -60,9 +60,18 @@ const ON_THE_WAY_CHECK: std::time::Duration = std::time::Duration::from_millis(2
 /// What the app is told of a file that didn't come.
 const NOT_HERE_NOW: &str = "no node that has this file could send it just now";
 
-/// People's names and pictures, each looked up once a page.
+/// What a page says of the people on it, each looked up once: their names
+/// and pictures, and what the owner can do about them.
 #[derive(Default)]
-pub(crate) struct Names(HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>);
+pub(crate) struct Names {
+    shown: HashMap<(CommunityId, PublicKey), (Option<String>, Option<BlobHash>)>,
+    can: HashMap<(CommunityId, PublicKey), PersonCan>,
+    /// Whom the owner follows.
+    follows: Option<HashSet<PublicKey>>,
+    /// Whom they've suggested as a Writer in each community, and none where
+    /// they can't suggest anybody.
+    suggested: HashMap<CommunityId, Option<BTreeSet<PublicKey>>>,
+}
 
 /// A post as it's kept beside its placement, and whether that's confirmed.
 type Placed = (SignedObject, bool);
@@ -213,6 +222,10 @@ impl Core {
             new_replies,
             may_lack: reading.look_for_more() || more,
             talk_ms: head.talk_ms,
+            author_can: match not_shown {
+                None => self.person_can(community, &head.author, names)?,
+                Some(_) => PersonCan::default(),
+            },
         })
     }
 
@@ -381,6 +394,10 @@ impl Core {
             Some(_) => (None, None),
         };
         Ok(CommunityReply {
+            author_can: match row.not_shown {
+                None => self.person_can(community, &row.author, names)?,
+                Some(_) => PersonCan::default(),
+            },
             reactions: match row.not_shown {
                 None => self.db.reactions(Under::Reply(&row.id))?,
                 Some(_) => Reactions::default(),
@@ -410,7 +427,7 @@ impl Core {
         names: &mut Names,
     ) -> Result<(Option<String>, Option<BlobHash>)> {
         let key = (*community, *actor);
-        if let Some(known) = names.0.get(&key) {
+        if let Some(known) = names.shown.get(&key) {
             return Ok(known.clone());
         }
         let name = self.community_person_name(community, actor)?;
@@ -418,8 +435,49 @@ impl Core {
             Some((blob, _)) if name.is_some() && self.store.has(&blob).await? => Some(blob),
             _ => None,
         };
-        names.0.insert(key, (name.clone(), picture));
+        names.shown.insert(key, (name.clone(), picture));
         Ok((name, picture))
+    }
+
+    /// What the owner can do about `actor`, whose words they read in
+    /// `community`.
+    fn person_can(
+        &self,
+        community: &CommunityId,
+        actor: &PublicKey,
+        names: &mut Names,
+    ) -> Result<PersonCan> {
+        let me = self.signer.identity();
+        if *actor == me {
+            return Ok(PersonCan::default());
+        }
+        let key = (*community, *actor);
+        if let Some(known) = names.can.get(&key) {
+            return Ok(*known);
+        }
+        if names.follows.is_none() {
+            names.follows = Some(self.db.follows()?.iter().map(|f| f.actor).collect());
+        }
+        let followed = names.follows.as_ref().is_some_and(|f| f.contains(actor));
+        if !names.suggested.contains_key(community) {
+            let may = self.membership_ready(community).is_ok();
+            let theirs = match may {
+                true => self.db.suggested_by(community, &me, now_ms())?,
+                false => None,
+            };
+            names.suggested.insert(*community, theirs);
+        }
+        let person = self.community_person(community, actor)?;
+        let can = PersonCan {
+            profile: person.is_some(),
+            follow: !followed && person.is_some_and(|person| !person.nodes.is_empty()),
+            suggest: match &names.suggested[community] {
+                Some(theirs) => !theirs.contains(actor) && self.db.is_reader(community, actor)?,
+                None => false,
+            },
+        };
+        names.can.insert(key, can);
+        Ok(can)
     }
 
     /// The name `actor` gives themselves, as `community_person` has them. Not
@@ -500,7 +558,15 @@ impl Core {
             rules,
             discussion: self.discussion_kept(community)?,
             profile: self.db.shows_profile(community, &self.signer.identity())?,
+            tells_replies: Some(self.db.tells_replies(community)?),
         })
+    }
+
+    /// The owner wants Activity to tell of replies to them in `community`, or
+    /// not.
+    pub(crate) fn tell_replies(&self, community: &CommunityId, on: bool) -> Result<()> {
+        self.subscribed_here(community)?;
+        self.db.set_tells_replies(community, on)
     }
 
     /// The founders a founding record names, or the founding members where

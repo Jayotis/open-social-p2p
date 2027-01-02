@@ -170,7 +170,7 @@ impl Core {
 
     /// Who sponsored `post` in `community`, if it could be placed there with
     /// that, and only once the owner says so.
-    fn sponsored_unasked(
+    pub(crate) fn sponsored_unasked(
         &self,
         community: &CommunityId,
         post: &ObjectId,

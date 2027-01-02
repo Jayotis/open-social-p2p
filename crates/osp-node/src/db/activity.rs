@@ -48,6 +48,36 @@ pub(crate) fn suggested_key(community: &CommunityId, subject: &PublicKey) -> Str
     format!("{ABOUT_COMMUNITIES}suggested:{community}:{subject}")
 }
 
+/// Somebody answered the owner's `post` in `community`, or `reply`, a reply
+/// of theirs in its thread: in words, or with a reaction.
+pub(crate) fn answered_key(
+    community: &CommunityId,
+    post: &ObjectId,
+    reply: Option<&ObjectId>,
+    reacted: bool,
+) -> String {
+    let what = if reacted { "reacted" } else { "replied" };
+    match reply {
+        Some(reply) => format!("{ABOUT_COMMUNITIES}{what}:{community}:{post}:{reply}"),
+        None => format!("{ABOUT_COMMUNITIES}{what}:{community}:{post}"),
+    }
+}
+
+/// Somebody asks the owner to sponsor `post` in `community`.
+pub(crate) fn asked_key(community: &CommunityId, post: &ObjectId) -> String {
+    format!("{ABOUT_COMMUNITIES}asked:{community}:{post}")
+}
+
+/// What `sponsor` said of the owner's `post` in `community`.
+pub(crate) fn sponsor_key(community: &CommunityId, post: &ObjectId, sponsor: &PublicKey) -> String {
+    format!("{ABOUT_COMMUNITIES}sponsor:{community}:{post}:{sponsor}")
+}
+
+/// The owner's `placement` in `community` wasn't confirmed in its day.
+pub(crate) fn not_confirmed_key(community: &CommunityId, placement: &ObjectId) -> String {
+    format!("{ABOUT_COMMUNITIES}unconfirmed:{community}:{placement}")
+}
+
 /// An Activity entry, as it's kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActivityRow {

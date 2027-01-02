@@ -32,7 +32,8 @@ use osp_proto::{
     Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityRequest, CommunityResponse, FixtureFounding},
     rpc::{
-        ClientRequest, ClientResponse, CommunityPost, CommunityThreadPage, PostOrder, ReplyOrder,
+        ActivityWhat, ClientRequest, ClientResponse, CommunityPost, CommunityThreadPage, PersonCan,
+        PostOrder, ReplyOrder,
     },
 };
 
@@ -494,6 +495,217 @@ async fn a_repliers_profile_goes_with_their_yes_and_stops_with_their_no() {
     assert_eq!(page.replies.iter().filter(|r| r.own).count(), 2);
     assert!(!gives(&kims).await);
     for node in [alice, kim, jimmy, bob] {
+        node.shutdown().await.unwrap();
+    }
+}
+
+/// Alice's post in Gardeners is answered, and a reply of hers under it. Her
+/// Activity has one entry for each, as the answers come: with Kim's name
+/// once Kim shows who she is there, and with how many people it was. An app
+/// that doesn't ask for entries about communities gets none of it, in its
+/// pages or its count. Turned off for Gardeners, nothing new is told.
+///
+/// From what Kim shows there, Alice opens her profile and follows her,
+/// though her node knows her from nowhere else. Until Kim says yes she can
+/// do neither, nor ever through another community. And she can suggest Kim
+/// as a Writer, who is a Reader, once; Jimmy, who isn't a member, not at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_answers_her_is_told_and_followed_by_what_they_show_there() {
+    osp_node::community::set_network_wait(Duration::from_millis(500));
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(674);
+    let alice = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let jimmy = start(dir.path(), &net, "Jimmy").await;
+    let (a, k, j) = (alice.identity(), kim.identity(), jimmy.identity());
+    let community = found(&alice, vec![a], vec![a, k]).await;
+    for node in [&kim, &jimmy] {
+        node.subscribe_community(&community, Some(media(&alice).await))
+            .await
+            .unwrap();
+    }
+    for endpoint in [media(&kim).await, media(&jimmy).await] {
+        let contact = ClientRequest::CommunityContact {
+            community,
+            endpoint,
+        };
+        call(&alice, contact).await;
+    }
+    let tomatoes = post_photo(&alice, dir.path(), "Tomatoes").await;
+    let place = ClientRequest::CommunityPlace {
+        community,
+        post: tomatoes,
+    };
+    call(&alice, place).await;
+    pull(&[&kim, &jimmy, &alice, &kim, &jimmy]).await;
+
+    // What Alice's Activity says of Gardeners, the latest change first: what
+    // was answered, how, by how many, who last, and the words.
+    type Told = (
+        Option<ObjectId>,
+        bool,
+        u64,
+        Vec<(PublicKey, String)>,
+        String,
+    );
+    let activity = async |communities: bool| -> (Vec<Told>, u64) {
+        let req = ClientRequest::Activity {
+            before: None,
+            limit: None,
+            communities,
+        };
+        let ClientResponse::Activity {
+            entries, unread, ..
+        } = call(&alice, req).await
+        else {
+            panic!("not a page of Activity");
+        };
+        let told = entries.into_iter().filter_map(|e| {
+            let (reacted, of) = match e.what {
+                ActivityWhat::CommunityReplied(of) => (false, of),
+                ActivityWhat::CommunityReacted(of) => (true, of),
+                _ => return None,
+            };
+            assert_eq!((of.community, of.post), (community, tomatoes));
+            assert_eq!(of.community_name.as_deref(), Some("Gardeners"));
+            let people = of.people.into_iter().map(|p| (p.actor, p.name));
+            Some((of.reply, reacted, of.count, people.collect(), of.text))
+        });
+        (told.collect(), unread)
+    };
+    let nobody = String::new();
+    assert_eq!(activity(true).await.0, []);
+
+    let mine = reply(&kim, community, tomatoes, None, "Mine too").await;
+    reply(&jimmy, community, tomatoes, None, "🍅").await;
+    pull(&[&alice]).await;
+    let (told, unread) = activity(true).await;
+    let of_kim = (None, false, 1, vec![(k, nobody.clone())], "Mine too".into());
+    let of_jimmy = (None, true, 1, vec![(j, nobody.clone())], "Tomatoes".into());
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told.contains(&of_kim) && told.contains(&of_jimmy),
+        "{told:?}"
+    );
+    assert!(unread >= 2);
+    assert_eq!(activity(false).await, (Vec::new(), 0));
+
+    // What she can do about each of them.
+    let can = async |who: PublicKey| -> PersonCan {
+        let page = thread(&alice, community, tomatoes, None).await;
+        let of = page.replies.iter().rfind(|r| r.author == who);
+        of.map_or(PersonCan::default(), |r| r.author_can)
+    };
+    let suggest_only = PersonCan {
+        suggest: true,
+        ..PersonCan::default()
+    };
+    assert_eq!(can(k).await, suggest_only, "Kim hasn't shown who she is");
+    pull(&[&jimmy]).await;
+    reply(&jimmy, community, tomatoes, Some(mine), "🥕").await;
+    pull(&[&alice]).await;
+    assert_eq!(activity(true).await.0.len(), 2, "that was to Kim");
+    let about_kim = async |req: ClientRequest| match alice.handle(req).await {
+        ClientResponse::Error { message } => Err(message),
+        ClientResponse::Profile { profile } => Ok(Some(*profile)),
+        ClientResponse::Ok => Ok(None),
+        other => panic!("{other:?}"),
+    };
+    let profile_in = |community| ClientRequest::CommunityProfile {
+        community,
+        actor: k,
+    };
+    let follow_in = |community| ClientRequest::CommunityFollow {
+        community,
+        actor: k,
+    };
+    for req in [profile_in(community), follow_in(community)] {
+        let refused = about_kim(req).await.unwrap_err();
+        assert!(refused.contains("no profile"), "{refused}");
+    }
+
+    // Alice answers Kim, who answers that, and shows who she is.
+    let hers = reply(&alice, community, tomatoes, Some(mine), "How many?").await;
+    pull(&[&kim]).await;
+    let yes = ClientRequest::CommunityShowProfile {
+        community,
+        show: true,
+    };
+    call(&kim, yes).await;
+    reply(&kim, community, tomatoes, Some(hers), "Three rows").await;
+    pull(&[&alice]).await;
+    let (told, _) = activity(true).await;
+    let named = vec![(k, "Kim".to_string())];
+    assert_eq!(
+        told[0],
+        (Some(hers), false, 1, named, "Three rows".into()),
+        "{told:?}"
+    );
+    assert_eq!(told.len(), 3);
+
+    // Who she is in Gardeners is no matter of another community's.
+    let birds = found(&alice, vec![a], vec![a]).await;
+    assert!(about_kim(profile_in(birds)).await.is_err());
+    assert!(about_kim(follow_in(birds)).await.is_err());
+    let nowhere_else = ClientRequest::Profile { actor: k };
+    assert!(about_kim(nowhere_else).await.is_err());
+    let profile = about_kim(profile_in(community)).await.unwrap().unwrap();
+    assert_eq!(
+        (profile.person.name.as_str(), profile.person.actor),
+        ("Kim", k)
+    );
+    assert!(profile.from_community && !profile.followed);
+
+    let both = PersonCan {
+        profile: true,
+        follow: true,
+        suggest: true,
+    };
+    assert_eq!(can(k).await, both);
+    let suggestion = ClientRequest::CommunityNominate {
+        community,
+        subject: k,
+    };
+    for req in [suggestion, follow_in(community)] {
+        assert!(about_kim(req).await.unwrap().is_none());
+    }
+    assert_eq!(
+        can(k).await,
+        PersonCan {
+            profile: true,
+            ..PersonCan::default()
+        }
+    );
+    let ClientResponse::Following { follows } = call(&alice, ClientRequest::Following).await else {
+        panic!("not whom she follows");
+    };
+    let followed: Vec<PublicKey> = follows.iter().map(|f| f.actor).collect();
+    assert_eq!(followed, [k]);
+
+    // Turned off, what comes is on the page and not in Activity.
+    let tell = |on| ClientRequest::CommunityTellReplies { community, on };
+    call(&alice, tell(false)).await;
+    let ClientResponse::CommunityAbout(about) =
+        call(&alice, ClientRequest::CommunityAbout { community }).await
+    else {
+        panic!("nothing about Gardeners");
+    };
+    assert_eq!(about.tells_replies, Some(false));
+    let read = ClientRequest::ActivityRead {
+        keys: Vec::new(),
+        through: Some(u64::MAX),
+        communities: true,
+    };
+    call(&alice, read).await;
+    reply(&kim, community, tomatoes, None, "And basil").await;
+    pull(&[&alice]).await;
+    let (told, unread) = activity(true).await;
+    assert_eq!((told.len(), unread), (3, 0), "{told:?}");
+    call(&alice, tell(true)).await;
+    reply(&jimmy, community, tomatoes, None, "🥬").await;
+    pull(&[&alice]).await;
+    assert_eq!(activity(true).await.1, 1);
+    for node in [alice, kim, jimmy] {
         node.shutdown().await.unwrap();
     }
 }

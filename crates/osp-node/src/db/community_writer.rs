@@ -174,6 +174,41 @@ impl Db {
         Ok(())
     }
 
+    /// Whom `owner` has suggested as a Writer in `community` and may not
+    /// again yet. None if they can't suggest anybody: they aren't a member
+    /// there now.
+    pub(crate) fn suggested_by(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        now: i64,
+    ) -> Result<Option<BTreeSet<PublicKey>>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let me = owner_standing(&tx, community, owner, now)?;
+        let theirs = read_facts(
+            &tx,
+            "SELECT id, signed FROM community_records
+             WHERE community = ?1 AND actor = ?2 AND kind = 'nomination'",
+            params![community.to_string(), owner.to_string()],
+            NominationFacts::of,
+        )?;
+        tx.commit()?;
+        Ok(is_member(&me).then(|| {
+            theirs
+                .iter()
+                .filter(|n| n.live_at(now))
+                .map(|n| n.subject)
+                .collect()
+        }))
+    }
+
+    /// Whether `who` is a Reader of `community`, and no more, by the records
+    /// here: somebody who can be made a Writer.
+    pub(crate) fn is_reader(&self, community: &CommunityId, who: &PublicKey) -> Result<bool> {
+        Ok(community_standing::read(&self.conn(), community, who)?.level == Level::Reader)
+    }
+
     /// Before the owner recognizes `subject` as a Writer: a founder with
     /// standing now (moderators by revision come with 7.4), and `subject`
     /// a Reader who isn't a Writer already, with no offer of the owner's

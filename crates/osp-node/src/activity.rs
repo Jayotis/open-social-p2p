@@ -81,7 +81,7 @@ impl Core {
                 if row.about_a_community() && !communities {
                     continue;
                 }
-                let what = match self.activity_what(&row.key)? {
+                let what = match self.activity_what(&row.key, false)? {
                     Shown::Says(what) => what,
                     Shown::Quiet => continue,
                     Shown::Gone => {
@@ -117,7 +117,7 @@ impl Core {
     pub(crate) fn unread_activity(&self) -> Result<Unread> {
         let mut unread = Unread::default();
         for row in self.db.unread_activity()? {
-            match self.activity_what(&row.key)? {
+            match self.activity_what(&row.key, true)? {
                 Shown::Says(_) if row.about_a_community() => unread.communities += 1,
                 Shown::Says(_) => unread.others += 1,
                 Shown::Quiet => {}
@@ -127,10 +127,11 @@ impl Core {
         Ok(unread)
     }
 
-    /// What the entry `key` says now, if its subject is still there.
-    fn activity_what(&self, key: &str) -> Result<Shown> {
+    /// What the entry `key` says now, if its subject is still there. One
+    /// that's only `counted` may say less than all of it.
+    fn activity_what(&self, key: &str, counted: bool) -> Result<Shown> {
         if let Some(key) = key.strip_prefix(ABOUT_COMMUNITIES) {
-            return self.community_entry(key);
+            return self.community_entry(key, counted);
         }
         let Some((kind, subject)) = key.split_once(':') else {
             return Ok(Shown::Gone);
@@ -297,15 +298,18 @@ impl Core {
     }
 
     /// The start of one of the owner's posts' text, if it's still there.
-    fn own_post_text(&self, post: &ObjectId) -> Result<Option<String>> {
+    pub(crate) fn own_post_text(&self, post: &ObjectId) -> Result<Option<String>> {
         let me = self.signer.identity();
         Ok(match self.db.outbox_object(post)?.map(|o| o.verify()) {
-            Some(Ok(Payload::Note(n))) if n.actor == me => {
-                Some(n.content.chars().take(POST_TEXT_CHARS).collect())
-            }
+            Some(Ok(Payload::Note(n))) if n.actor == me => Some(start_of(&n.content)),
             _ => None,
         })
     }
+}
+
+/// As much of a text as an entry carries.
+pub(crate) fn start_of(text: &str) -> String {
+    text.chars().take(POST_TEXT_CHARS).collect()
 }
 
 /// The name in a signed profile, made plain; empty if it isn't one.

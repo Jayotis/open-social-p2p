@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../communities.dart';
+import '../community_membership.dart' show membershipLine, offerWaitsWords;
 import '../community_words.dart';
 import '../format.dart';
 import '../node.dart';
@@ -19,8 +21,9 @@ import 'compose_screen.dart';
 import 'sponsoring_screen.dart';
 import 'subscriptions_screen.dart';
 
-/// A community's page (Doc 46, R2): its posts, what it says of itself, and
-/// its rules. No count of members or subscribers: no node knows it.
+/// A community's page (Doc 46, R2): where she stands there, its posts, what
+/// it says of itself, and its rules. No count of members or subscribers: no
+/// node knows it.
 class CommunityScreen extends StatefulWidget {
   const CommunityScreen({
     super.key,
@@ -61,8 +64,45 @@ class _CommunityScreenState extends State<CommunityScreen> {
         _error = null;
       });
       unawaited(_readSponsored());
+      // Where she stands there.
+      unawaited(widget.node.communities.refresh());
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
+    }
+  }
+
+  /// Where she stands there, in one line, as her node last said. Null until
+  /// it has, or where only her subscription's page can say it.
+  static String? _standing(Communities c, CommunitySubscription? s) =>
+      switch (s?.membership) {
+        null => null,
+        final m => membershipLine(
+          m,
+          paused: s!.state == SubscriptionState.paused,
+          now: c.now,
+        ),
+      };
+
+  CommunitySubscription? get _subscription =>
+      widget.node.communities.find(widget.id);
+
+  /// Her wish to be told of replies to her here, while it's on its way.
+  bool? _telling;
+
+  Future<void> _tellReplies(bool on) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _telling = on);
+    try {
+      await widget.node.app.communityTellReplies(id: widget.id, on_: on);
+      await _load();
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't reach your node: ${describeError(e)}"),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _telling = null);
     }
   }
 
@@ -147,7 +187,32 @@ class _CommunityScreenState extends State<CommunityScreen> {
     child: Scaffold(
       appBar: SkyBar(
         AppBar(
-          title: Text(_about?.name ?? widget.name),
+          // Its name over her line, which larger letters need more room for.
+          toolbarHeight: 64,
+          title: ListenableBuilder(
+            listenable: widget.node.communities,
+            builder: (context, _) {
+              final standing = _standing(
+                widget.node.communities,
+                _subscription,
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _about?.name ?? widget.name,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (standing != null)
+                    Text(
+                      standing,
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                ],
+              );
+            },
+          ),
           actions: [
             ListenableBuilder(
               listenable: widget.node,
@@ -264,6 +329,22 @@ class _CommunityScreenState extends State<CommunityScreen> {
             ? null
             : () => _changeProfile(about),
       ),
+      if (about.tellsReplies case final tells?)
+        ListenableBuilder(
+          listenable: widget.node,
+          builder: (context, _) => SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.notifications_outlined),
+            title: const Text(tellRepliesTitle),
+            subtitle: const Text(tellRepliesWords),
+            value: _telling ?? tells,
+            onChanged:
+                _telling == null &&
+                    widget.node.reachability == Reachability.online
+                ? _tellReplies
+                : null,
+          ),
+        ),
       if (_sponsored)
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -281,16 +362,25 @@ class _CommunityScreenState extends State<CommunityScreen> {
             ),
           ),
         ),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.dns_outlined),
-        title: const Text('Your subscription'),
-        subtitle: const Text('What your node does for it, its room, leaving'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) =>
-                SubscriptionScreen(communities: communities, id: widget.id),
+      ListenableBuilder(
+        listenable: communities,
+        builder: (context, _) => ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.dns_outlined),
+          title: const Text('Your subscription'),
+          subtitle: Text(
+            [
+              'Your membership, what your node does for it, its room, leaving',
+              if (_subscription?.membership?.offers.isNotEmpty ?? false)
+                offerWaitsWords,
+            ].join('\n'),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  SubscriptionScreen(communities: communities, id: widget.id),
+            ),
           ),
         ),
       ),

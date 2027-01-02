@@ -598,6 +598,12 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         vouch: OnOff,
     },
+    /// Whether `osp activity` tells of replies and reactions to what you
+    /// wrote in a community: on unless you turn it off
+    TellReplies {
+        community: osp_proto::CommunityId,
+        tell: OnOff,
+    },
     /// Suggest someone to the community's moderators as a Writer. It grants
     /// nothing; you can have one live a person, and 10 at once
     Nominate {
@@ -1259,6 +1265,13 @@ async fn main() -> Result<()> {
             ClientRequest::CommunityVouching {
                 community,
                 on: matches!(vouch, OnOff::On),
+            }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::TellReplies { community, tell }) => {
+            ClientRequest::CommunityTellReplies {
+                community,
+                on: matches!(tell, OnOff::On),
             }
         }
         #[cfg(feature = "community-fixtures")]
@@ -3359,6 +3372,9 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             for line in about.rules.lines() {
                 println!("{}", plain(line));
             }
+            if about.tells_replies == Some(false) {
+                println!("Activity doesn't tell of replies to you here.");
+            }
         }
         ClientResponse::CommunityThread { replies, reading } => {
             for line in thread_reading_lines(&reading) {
@@ -4757,6 +4773,73 @@ fn print_activity(entry: &ActivityEntry) {
             "You left {}: {}",
             place(community, community_name),
             given_up_words(*confirmed)
+        ),
+        ActivityWhat::CommunityReplied(a) => format!(
+            "{} replied to your {} in {}: {}. See osp community thread {} {}",
+            names(&a.people, a.count),
+            a.reply.map_or("post", |_| "reply"),
+            place(&a.community, &a.community_name),
+            said(&a.text),
+            a.community,
+            a.post
+        ),
+        ActivityWhat::CommunityReacted(a) => format!(
+            "{} reacted to your {} in {}: {}",
+            names(&a.people, a.count),
+            a.reply.map_or("post", |_| "reply"),
+            place(&a.community, &a.community_name),
+            said(&a.text)
+        ),
+        ActivityWhat::SponsorAsked {
+            community,
+            community_name,
+            author,
+            ..
+        } => format!(
+            "{} asks you to sponsor a post in {}. See osp community sponsor-requests",
+            who(&author.name),
+            place(community, community_name)
+        ),
+        ActivityWhat::SponsorAnswered {
+            community,
+            community_name,
+            post,
+            sponsor,
+            answer,
+            waits,
+        } => {
+            let (who, place) = (who(&sponsor.name), place(community, community_name));
+            match answer {
+                AskStanding::Sponsored if *waits => format!(
+                    "{who} sponsored your post {post} in {place}. To post it there: osp \
+                     community place {community} {post}"
+                ),
+                AskStanding::Sponsored => format!("{who} sponsored your post {post} in {place}"),
+                AskStanding::No => format!("{who} didn't take on your post {post} in {place}"),
+                AskStanding::Cant => {
+                    format!("{who} can't sponsor your post {post} in {place}")
+                }
+                AskStanding::OneOpen => format!(
+                    "{who} has another request of yours in {place} already, so not post {post}"
+                ),
+                AskStanding::OutOfTime => {
+                    format!("{who} didn't answer in 14 days about your post {post} in {place}")
+                }
+                AskStanding::OnItsWay | AskStanding::Asked | AskStanding::Unknown => {
+                    format!("Something new about your post {post} in {place}")
+                }
+            }
+        }
+        ActivityWhat::PostNotConfirmed {
+            community,
+            community_name,
+            post,
+            until_ms,
+        } => format!(
+            "Your post {post} in {} wasn't confirmed: too few members' nodes saw it in its \
+             first day. It's shown until {}",
+            place(community, community_name),
+            osp_proto::rfc3339_from_ms(*until_ms as u64)
         ),
         ActivityWhat::Unknown => "Something this osp can't show; update it".to_string(),
     };

@@ -172,14 +172,27 @@ impl Head {
     }
 }
 
+/// Who answered something, as [`Db::answerers`] finds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answerers {
+    /// How many people did.
+    pub count: usize,
+    /// Those whose answers came last, the latest first.
+    pub latest: Vec<PublicKey>,
+    /// What came last.
+    pub text: String,
+}
+
+/// Whether a reply that says `text` is a reaction, while nothing answers it.
+pub(super) fn reacts(text: &str) -> bool {
+    text.len() <= 2 * 35 && osp_proto::emoji::single_emoji(text)
+}
+
 /// Gives `conn` the two functions the queries here use.
 pub(super) fn functions(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("single_emoji", 1, flags, |of| {
-        Ok(of
-            .get_raw(0)
-            .as_str_or_null()?
-            .is_some_and(|text| text.len() <= 2 * 35 && osp_proto::emoji::single_emoji(text)))
+        Ok(of.get_raw(0).as_str_or_null()?.is_some_and(reacts))
     })?;
     conn.create_scalar_function("hide_entry", 1, flags, |of| {
         let id: String = of.get(0)?;
@@ -518,6 +531,62 @@ impl Db {
                 .collect::<Result<_>>()?,
             others,
         })
+    }
+
+    /// The people who answered `under`, in words or with a reaction: what's
+    /// shown of it, by others than the owner. None if nobody did. At most
+    /// `most` answers are looked at, those dated last.
+    pub(crate) fn answerers(
+        &self,
+        under: Under<'_>,
+        reacted: bool,
+        most: u32,
+    ) -> Result<Option<Answerers>> {
+        let (a, b) = under.params();
+        let which = match reacted {
+            true => reaction(),
+            false => open_reply(),
+        };
+        let mut rows: Vec<(String, String, i64)> = self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT r.author, r.text,
+                        COALESCE((SELECT q.seq FROM community_records q WHERE q.id = r.id), 0)
+                 FROM community_replies r
+                 WHERE {} AND NOT r.own AND {which}
+                 ORDER BY r.published_ms DESC, r.id LIMIT {most}",
+                under.sql(),
+            ))?
+            .query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.sort_by_key(|(_, _, seq)| std::cmp::Reverse(*seq));
+        let Some((_, text, _)) = rows.first() else {
+            return Ok(None);
+        };
+        let text = text.clone();
+        let mut latest: Vec<PublicKey> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (author, _, _) in &rows {
+            if seen.insert(author) {
+                latest.push(author.parse()?);
+            }
+        }
+        Ok(Some(Answerers {
+            count: latest.len(),
+            latest,
+            text,
+        }))
+    }
+
+    /// What the owner's own reply `id` says, if it's here and they haven't
+    /// taken it back.
+    pub(crate) fn own_reply_text(&self, id: &ObjectId) -> Result<Option<String>> {
+        let text: Option<Option<String>> = self
+            .conn()
+            .prepare_cached("SELECT text FROM community_replies WHERE id = ?1 AND own")?
+            .query_row(params![id.to_string()], |r| r.get(0))
+            .optional()?;
+        Ok(text.flatten())
     }
 
     /// The owner's reaction `emoji` to `under`, if they have it there.

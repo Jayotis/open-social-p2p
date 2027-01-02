@@ -43,7 +43,7 @@ use osp_proto::{
 };
 use rusqlite::{Connection, Row, Transaction, params};
 
-use super::{Db, community_placements, community_sponsorship, community_standing};
+use super::{Db, activity, community_placements, community_sponsorship, community_standing};
 
 /// The migration for step 5 of stage 6.6.
 ///
@@ -514,6 +514,11 @@ impl Db {
             "DELETE FROM community_placing WHERE community = ?1 AND post = ?2",
             params![c, p],
         )?;
+        // What came of it is news to whoever asked, unless they ended it.
+        if end != AskState::Back {
+            let key = activity::sponsor_key(community, post, &was.sponsor);
+            activity::note(&tx, &key, true, false, now)?;
+        }
         tx.commit()?;
         Ok(Some(was))
     }
@@ -634,6 +639,26 @@ impl Db {
         goes_sponsored(&self.conn(), community, post, sponsorship, now)
     }
 
+    /// The owner's last request to `sponsor` about `post` in `community`,
+    /// however it stands.
+    pub(crate) fn ask_of(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        sponsor: &PublicKey,
+    ) -> Result<Option<Ask>> {
+        Ok(rows(
+            &self.conn(),
+            &format!(
+                "SELECT {ASK} FROM community_asks
+                 WHERE community = ?1 AND post = ?2 AND sponsor = ?3"
+            ),
+            params![community.to_string(), post.to_string(), sponsor.to_string()],
+            ask,
+        )?
+        .pop())
+    }
+
     /// The communities with a sponsorship of `post` here, whether or not it
     /// counts.
     pub(crate) fn sponsored_in(&self, post: &ObjectId) -> Result<BTreeSet<CommunityId>> {
@@ -740,6 +765,8 @@ impl Db {
             "INSERT INTO community_asked_hour (at_ms, author, known) VALUES (?1, ?2, ?3)",
             params![now, author, new.known],
         )?;
+        let key = activity::asked_key(&new.community, &new.post);
+        activity::note(&tx, &key, true, false, now)?;
         tx.commit()?;
         Ok(Took::Kept)
     }

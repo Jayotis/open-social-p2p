@@ -28,6 +28,7 @@ class ProfileScreen extends StatefulWidget {
     required this.node,
     required this.identity,
     this.name = '',
+    this.community,
   });
 
   final HomeNode node;
@@ -37,9 +38,26 @@ class ProfileScreen extends StatefulWidget {
   /// profile arrives.
   final String name;
 
+  /// The community she reads them in, where she does: they're shown as they
+  /// show themselves there, which her node may know them from alone.
+  final String? community;
+
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
+
+/// Follows somebody by the profile her node has of them, or by the one they
+/// show in [community].
+Future<void> followSomebody(
+  HomeNode node,
+  String identity, {
+  String? community,
+}) => community == null
+    ? node.app.followPerson(identity: identity)
+    : node.app.communityFollow(id: community, identity: identity);
+
+String followingWords(String name) =>
+    'Following $name. Their posts reach Home once their node answers.';
 
 /// The three lists a profile shows.
 enum ProfileList {
@@ -82,7 +100,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _load() async {
     try {
-      final profile = await _node.app.profile(identity: widget.identity);
+      final community = widget.community;
+      final profile = community == null
+          ? await _node.app.profile(identity: widget.identity)
+          : await _node.app.communityProfile(
+              id: community,
+              identity: widget.identity,
+            );
       if (!mounted) return;
       setState(() {
         _profile = profile;
@@ -147,8 +171,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String get _name => shownName(_profile?.name ?? widget.name);
 
   Future<void> _follow() => _do(
-    () => _node.app.followPerson(identity: widget.identity),
-    'Following $_name. Their posts reach Home once their node answers.',
+    () => followSomebody(_node, widget.identity, community: widget.community),
+    followingWords(_name),
   );
 
   Future<void> _unfollow() => _do(
@@ -238,17 +262,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
       title: Text(profile.own ? 'You' : shownName(profile.name)),
       actions: [
         // An OSP code for them, with words for those without OSP
-        // (ADR 0039 §4).
-        IconButton(
-          tooltip: profile.own ? 'Share your profile' : 'Share this profile',
-          onPressed: () => shareProfile(
-            context,
-            widget.node,
-            identity: profile.identity,
-            name: shownName(profile.name),
+        // (ADR 0039 §4). Her node has none for somebody it knows only from
+        // a community, where alone they showed who they are.
+        if (!profile.fromCommunity)
+          IconButton(
+            tooltip: profile.own ? 'Share your profile' : 'Share this profile',
+            onPressed: () => shareProfile(
+              context,
+              widget.node,
+              identity: profile.identity,
+              name: shownName(profile.name),
+            ),
+            icon: const Icon(Icons.share),
           ),
-          icon: const Icon(Icons.share),
-        ),
         if (!profile.own)
           PopupMenuButton<String>(
             tooltip: 'More',
@@ -415,7 +441,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
           const SizedBox(height: Space.m),
           _actions(profile),
-          if (!profile.own)
+          if (!profile.own && !profile.fromCommunity)
             TextButton.icon(
               onPressed: () => _howConnected(profile),
               icon: const Icon(Icons.route),
