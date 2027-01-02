@@ -8,7 +8,7 @@ import 'package:osp_app/screens/community_budget_screen.dart';
 import 'package:osp_app/screens/subscribe_sheet.dart';
 import 'package:osp_app/screens/subscriptions_screen.dart';
 
-import 'community_fixture.dart';
+import 'subscriptions_fixture.dart';
 
 const _sub = subscription;
 const _as = changed;

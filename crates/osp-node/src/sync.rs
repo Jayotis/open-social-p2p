@@ -406,6 +406,11 @@ impl Core {
                         debug!(%actor, "skipping a like in an outbox");
                         continue;
                     }
+                    // Only ever an answer to `worker` (ADR 0048, 5.1).
+                    Payload::Serves(_) => {
+                        debug!(%actor, "skipping an endpoint's owner in an outbox");
+                        continue;
+                    }
                     // Carried only by community sync (ADR 0045).
                     Payload::Community(_) => {
                         debug!(%actor, "skipping a community record in an outbox");
@@ -466,6 +471,7 @@ impl Core {
                     | Payload::Vouch(_)
                     | Payload::Like(_)
                     | Payload::Undo(_)
+                    | Payload::Serves(_)
                     | Payload::Community(_) => {}
                 }
             }

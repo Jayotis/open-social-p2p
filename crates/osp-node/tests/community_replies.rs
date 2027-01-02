@@ -160,15 +160,16 @@ async fn a_thread_is_answered_and_reads_the_same_on_every_node() {
     }
 
     // Ten a day from Jo, and her node signs no eleventh.
+    // (Two emoji: one alone would be the same reaction each time.)
     for _ in 0..8 {
-        reply(&jo, community, tomatoes, None, "🍅").await;
+        reply(&jo, community, tomatoes, None, "🍅🍅").await;
     }
-    refused(&jo, say(community, tomatoes, None, "🍅"), "ten a day").await;
+    refused(&jo, say(community, tomatoes, None, "🍅🍅"), "ten a day").await;
     assert_eq!(lines(&jo, community, tomatoes).await.len(), 11);
     // Taking one back gives her no place back: it took one of the day's.
     // Carrying her delete is nobody's work either.
     unsay(&jo, community, seedling).await;
-    refused(&jo, say(community, tomatoes, None, "🍅"), "ten a day").await;
+    refused(&jo, say(community, tomatoes, None, "🍅🍅"), "ten a day").await;
     alice.take_standing_events();
     hears(&alice, community, &[&jo]).await;
     assert_eq!(text_of(&alice, community, tomatoes, seedling).await, None);

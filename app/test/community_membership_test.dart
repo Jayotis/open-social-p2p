@@ -7,7 +7,7 @@ import 'package:osp_app/community_membership.dart';
 import 'package:osp_app/screens/subscriptions_screen.dart';
 import 'package:osp_app/screens/suggested_writers_screen.dart';
 
-import 'community_fixture.dart';
+import 'subscriptions_fixture.dart';
 
 /// Kim, a member of Gardeners as [role].
 CommunityMembership _member({

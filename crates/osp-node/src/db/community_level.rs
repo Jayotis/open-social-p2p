@@ -1521,6 +1521,7 @@ pub(in crate::db) mod tests {
                 declaration: declaration.id(),
                 basis: None,
                 text: text.hash().unwrap(),
+                profile: false,
             }),
         );
         let smallest = (reply.clone(), text);

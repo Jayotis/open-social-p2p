@@ -287,7 +287,7 @@ pub enum StandingEvent {
         arrived_ms: i64,
         at_ms: i64,
     },
-    /// A signed object the events below name by ID (a worker's profile),
+    /// A signed object the events below name by ID (a worker's word, say),
     /// logged once a session, the first time it's named.
     Evidence { id: ObjectId, object: SignedObject },
     /// A community record `peer` sent, asked for or not, and what became
@@ -381,8 +381,8 @@ pub enum StandingEvent {
         day: i64,
         why: String,
         refused: bool,
-        /// A refused answer's signed assignment and its profile's ID, if
-        /// it was one.
+        /// A refused answer's signed assignment and the ID of the word with
+        /// it, if it was one.
         answer: Option<(DayAssignment, ObjectId)>,
         at_ms: i64,
     },
@@ -397,10 +397,10 @@ pub enum StandingEvent {
         /// table's scope.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<AtLimit>,
-        /// The signed assignment, and the ID of the profile it came with
-        /// (an `Evidence` event).
+        /// The signed assignment, and the ID of the worker's word that it
+        /// came with (an `Evidence` event).
         assignment: DayAssignment,
-        profile: ObjectId,
+        word: ObjectId,
         at_ms: i64,
     },
     /// A day credited to `subject`, from `endpoint` (empty for a

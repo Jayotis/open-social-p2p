@@ -41,10 +41,11 @@ use osp_proto::{
     framing::{read_frame, write_frame},
     machine::MAX_LISTED_POSTS,
     rpc::{
-        ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest, ClientResponse,
-        DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, PeerRecord,
-        ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus,
-        SentReplyInfo, SentStatus, StatusInfo, StoppedBy, TrustInfo,
+        ActivityEntry, ActivityPerson, ActivityWhat, AskInfo, AskStanding, BlockTarget,
+        ClientRequest, ClientResponse, DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer,
+        IconChange, LinkedReply, NamedPerson, NotGiven, PeerRecord, ProfileInfo, ProfileItemKind,
+        Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, SentReplyInfo, SentStatus,
+        StatusInfo, StoppedBy, TrustInfo,
     },
     social::ReplyPolicy,
 };
@@ -227,6 +228,9 @@ enum Command {
         /// Image or video to attach (repeatable). Transcoded to 720p before publishing.
         #[arg(long, short)]
         attach: Vec<PathBuf>,
+        /// A community to place it in as well (repeatable)
+        #[arg(long = "in", value_name = "COMMUNITY")]
+        communities: Vec<osp_proto::CommunityId>,
     },
     /// Show your feed, newest first
     Feed {
@@ -624,6 +628,35 @@ enum CommunityCommand {
         post: osp_proto::ObjectId,
         author: PublicKey,
     },
+    /// The people who can sponsor a post there and whom you can ask
+    Sponsors { community: osp_proto::CommunityId },
+    /// Ask one of them to sponsor a post of yours. It goes to their node and
+    /// to no other, with your profile and the note. While it's open, for 14
+    /// days at most, your node places the post once it's sponsored
+    AskSponsor {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        sponsor: PublicKey,
+        /// A note for them, of 200 characters at most
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Take that back: no sponsorship that still comes places the post by
+    /// itself
+    AskSponsorBack {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
+    /// What others ask you to sponsor
+    SponsorRequests,
+    /// Sponsor the post of such a request, or say no to it
+    SponsorAnswer {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        answer: YesNo,
+    },
+    /// The sponsorships you gave there
+    Sponsorships { community: osp_proto::CommunityId },
     /// Place a post of yours in the community as a thread. You must be a
     /// Writer, moderator or founder there, or hold a sponsorship of the
     /// post from the last 14 days. It stays once two other members' nodes
@@ -650,6 +683,24 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         reply: osp_proto::ObjectId,
     },
+    /// The posts your node shows in a community, or in every one you
+    /// subscribe to, the latest talk first, as the app lists them
+    Posts {
+        community: Option<osp_proto::CommunityId>,
+        /// The newest post first
+        #[arg(long)]
+        newest: bool,
+    },
+    /// A page of a post's thread as the app shows it: 20 answers to the
+    /// post, or to the reply --under names, with the first under each
+    Page {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        #[arg(long)]
+        under: Option<osp_proto::ObjectId>,
+    },
+    /// What a community says of itself
+    About { community: osp_proto::CommunityId },
     /// The replies your node holds under a post placed in the community
     Thread {
         community: osp_proto::CommunityId,
@@ -671,11 +722,17 @@ enum CommunityCommand {
     },
     /// Forget what `visit` read of a community
     Unvisit { community: osp_proto::CommunityId },
+    /// The communities you looked at without subscribing that your node still
+    /// holds something of
+    Visits,
     /// Fetch a thread's earlier replies, 100 at a time: those older than
-    /// your node keeps. Run it again to read on
+    /// your node keeps. Run it again to read on. With --reply, only that one
+    /// and what it answers
     Open {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
+        #[arg(long)]
+        reply: Option<osp_proto::ObjectId>,
     },
     /// Take back a placement you asked for that your node hasn't signed
     /// yet
@@ -1239,6 +1296,42 @@ async fn main() -> Result<()> {
             author,
         },
         #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Sponsors { community }) => {
+            ClientRequest::CommunitySponsors { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::AskSponsor {
+            community,
+            post,
+            sponsor,
+            note,
+        }) => ClientRequest::CommunityAskSponsor {
+            community,
+            post,
+            sponsor,
+            note,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::AskSponsorBack { community, post }) => {
+            ClientRequest::CommunityAskSponsorBack { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::SponsorRequests) => ClientRequest::SponsorRequests,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::SponsorAnswer {
+            community,
+            post,
+            answer,
+        }) => ClientRequest::SponsorAnswer {
+            community,
+            post,
+            yes: matches!(answer, YesNo::Yes),
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Sponsorships { community }) => {
+            ClientRequest::CommunitySponsorships { community }
+        }
+        #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Place { community, post }) => {
             ClientRequest::CommunityPlace { community, post }
         }
@@ -1253,10 +1346,40 @@ async fn main() -> Result<()> {
             post,
             parent: under,
             text,
+            named: false,
+            salt: None,
         },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unreply { community, reply }) => {
             ClientRequest::CommunityReplyDelete { community, reply }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Posts { community, newest }) => {
+            ClientRequest::CommunityPosts {
+                community,
+                order: match newest {
+                    true => osp_proto::rpc::PostOrder::Newest,
+                    false => osp_proto::rpc::PostOrder::Talk,
+                },
+                after: None,
+                limit: osp_proto::rpc::MAX_POSTS_PAGE,
+            }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Page {
+            community,
+            post,
+            under,
+        }) => ClientRequest::CommunityThreadPage {
+            community,
+            post,
+            under,
+            order: osp_proto::rpc::ReplyOrder::Oldest,
+            after: None,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::About { community }) => {
+            ClientRequest::CommunityAbout { community }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Thread { community, post }) => {
@@ -1280,9 +1403,21 @@ async fn main() -> Result<()> {
             ClientRequest::CommunityVisitForget { community }
         }
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Open { community, post }) => {
-            ClientRequest::CommunityThreadOpen { community, post }
-        }
+        Command::Community(CommunityCommand::Visits) => ClientRequest::CommunityVisits,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Open {
+            community,
+            post,
+            reply,
+        }) => match reply {
+            Some(reply) => ClientRequest::CommunityLinked {
+                community,
+                post,
+                reply: Some(reply),
+                from: Vec::new(),
+            },
+            None => ClientRequest::CommunityThreadOpen { community, post },
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Unplace { community, post }) => {
             ClientRequest::CommunityPlaceCancel { community, post }
@@ -1340,16 +1475,33 @@ async fn main() -> Result<()> {
             }
             ClientRequest::ShareCard { named }
         }
-        Command::Post { text, attach } => ClientRequest::Post {
-            content: text,
+        Command::Post {
+            text: content,
+            attach,
+            communities,
+        } => {
             // The daemon has its own working directory, so send absolute paths.
-            attachments: attach
+            let attachments = attach
                 .iter()
                 .map(|p| p.canonicalize().with_context(|| format!("{}", p.display())))
-                .collect::<Result<_>>()?,
-            uploads: Vec::new(),
-            upload: None,
-        },
+                .collect::<Result<_>>()?;
+            let (uploads, upload) = (Vec::new(), None);
+            match communities.is_empty() {
+                true => ClientRequest::Post {
+                    content,
+                    attachments,
+                    uploads,
+                    upload,
+                },
+                false => ClientRequest::PostIn {
+                    communities,
+                    content,
+                    attachments,
+                    uploads,
+                    upload,
+                },
+            }
+        }
         Command::Feed { limit } => ClientRequest::Feed { limit },
         Command::Show { id } => ClientRequest::Show { id },
         Command::Search { words, limit } => ClientRequest::Search {
@@ -2680,6 +2832,32 @@ fn print_universe(snapshot: &osp_proto::universe::Snapshot) {
     }
 }
 
+/// Somebody, by their name if it's known.
+fn person(p: &NamedPerson) -> String {
+    match &p.name {
+        Some(name) => plain(name),
+        None => p.identity.fmt_short().to_string(),
+    }
+}
+
+/// How a request for a sponsor stands.
+fn ask_line(ask: &AskInfo) -> String {
+    let who = person(&ask.sponsor);
+    let day = osp_proto::rfc3339_from_ms(ask.asked_ms.max(0) as u64);
+    match ask.state {
+        AskStanding::OnItsWay => format!("asking {who}: their node hasn't answered yet"),
+        AskStanding::Asked => format!("asked {who} on {}", &day[..10]),
+        AskStanding::Sponsored => format!("{who} sponsored it"),
+        AskStanding::No => format!("{who} didn't take it on"),
+        AskStanding::Cant => format!("{who} can't sponsor there"),
+        AskStanding::OneOpen => {
+            format!("{who} had another request of yours there, and takes one at a time")
+        }
+        AskStanding::OutOfTime => format!("no answer from {who} in 14 days"),
+        AskStanding::Unknown => format!("asked {who}"),
+    }
+}
+
 fn print(resp: ClientResponse, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(&resp)?);
@@ -2936,6 +3114,73 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Sponsored. To withdraw it: osp community unsponsor <community> {sponsorship}"
             );
         }
+        ClientResponse::SponsorsToAsk { people } => {
+            if people.is_empty() {
+                println!("Your node knows nobody to ask there.");
+            }
+            for p in people {
+                let follows = if p.followed { " (you follow them)" } else { "" };
+                println!("{}  {}{follows}", p.person.identity, person(&p.person));
+            }
+        }
+        ClientResponse::SponsorAsk { ask } => println!("{}", ask_line(&ask)),
+        ClientResponse::SponsorRequests { requests } => {
+            if requests.is_empty() {
+                println!("Nobody asks you to sponsor a post.");
+            }
+            for r in requests {
+                let community = r
+                    .community_name
+                    .map_or_else(|| r.community.to_string(), |name| plain(&name));
+                // A name is what somebody calls themselves.
+                let known = match (r.followed, r.member) {
+                    (true, _) => "you follow them",
+                    (false, true) => "a member there, and you don't follow them",
+                    (false, false) => "no member there, and you don't follow them",
+                };
+                println!(
+                    "{} ({}: {known}) asks about {} in {community}:",
+                    person(&r.author),
+                    r.author.identity.fmt_short(),
+                    r.post
+                );
+                println!("  {}", plain(&r.content));
+                if !r.note.is_empty() {
+                    println!("  Note: {}", plain(&r.note));
+                }
+                if let Some(at) = r.again_ms {
+                    let at = osp_proto::rfc3339_from_ms(at.max(0) as u64);
+                    println!("  You can sponsor there again from {at}.");
+                }
+            }
+        }
+        ClientResponse::NotGiven { why, again_ms } => println!(
+            "Not sponsored: {}",
+            match (why, again_ms) {
+                (NotGiven::Limit, Some(at)) => format!(
+                    "that's all for now. You can again from {}.",
+                    osp_proto::rfc3339_from_ms(at.max(0) as u64)
+                ),
+                (NotGiven::Limit, None) => "that's all for now.".into(),
+                (NotGiven::Cant, _) => "you can't sponsor there now.".into(),
+                (NotGiven::Gone, _) => {
+                    "that request is over: answered or taken back, or it ran out.".into()
+                }
+                (NotGiven::Unknown, _) => "your node didn't say why.".into(),
+            }
+        ),
+        ClientResponse::SponsorshipsGiven { given, again_ms } => {
+            for g in given {
+                let by = g
+                    .name
+                    .map_or_else(|| g.author.fmt_short().to_string(), |name| plain(&name));
+                println!("{}  {} by {by}: {:?}", g.sponsorship, g.post, g.state);
+            }
+            if let Some(at) = again_ms {
+                let at = osp_proto::rfc3339_from_ms(at.max(0) as u64);
+                println!("You can sponsor there again from {at}.");
+            }
+        }
         ClientResponse::Placed { placement } => {
             println!(
                 "Placed: {placement}. It stays once two other members' nodes have seen it; \
@@ -2947,6 +3192,14 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Replied: {reply}. To take it back: osp community unreply <community> {reply}"
             );
         }
+        // Only an app's composer asks for it.
+        ClientResponse::CommunityDestinations { communities } => {
+            for to in communities {
+                println!("{}: {:?}", to.community, to.may);
+            }
+        }
+        // Only an app asks for the reason by name.
+        ClientResponse::NotReplied { why, .. } => println!("Your reply wasn't signed: {why:?}"),
         ClientResponse::CommunityVisited {
             name,
             threads,
@@ -3011,6 +3264,32 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 println!("There are more: run it again to read on.");
             }
         }
+        ClientResponse::CommunityLinked { post, reply } => println!(
+            "{}",
+            match reply {
+                _ if !post => "Your node holds no placement of that post in the community.",
+                Some(LinkedReply::Here) => "That reply is on your node.",
+                Some(LinkedReply::Checking) =>
+                    "That reply came, and your node is still checking it.",
+                Some(LinkedReply::NotKept) =>
+                    "That reply was found and not kept: your node has no room for it, or it \
+                     didn't pass its checks.",
+                Some(LinkedReply::Nowhere) => "That reply isn't here: no node asked gave it.",
+                Some(LinkedReply::NotAsked | LinkedReply::Unknown) =>
+                    "That reply isn't here, and no node could be asked for it just now.",
+                None => "That post is on your node.",
+            }
+        ),
+        ClientResponse::CommunityVisits { visits } => {
+            if visits.is_empty() {
+                println!("Your node holds nothing of a community you only looked at.");
+            }
+            for v in visits {
+                let until = osp_proto::rfc3339_from_ms(v.until_ms.max(0) as u64);
+                let name = v.name.unwrap_or_else(|| v.community.to_string());
+                println!("{name}: {} bytes, until {until}", v.bytes);
+            }
+        }
         ClientResponse::CommunityThreadOpened {
             not_kept,
             replies,
@@ -3023,6 +3302,62 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             }
             for line in thread_reading_lines(&reading) {
                 println!("{line}");
+            }
+        }
+        ClientResponse::CommunityPosts { posts, next } => {
+            if posts.is_empty() {
+                println!("Your node shows no posts there.");
+            }
+            for p in &posts {
+                println!("{}", community_post_line(p));
+            }
+            if next.is_some() {
+                println!("There are more.");
+            }
+        }
+        ClientResponse::CommunityThreadPage(page) => {
+            println!("{}", community_post_line(&page.post));
+            print_reactions("", &page.reactions);
+            for line in thread_reading_lines(&page.reading) {
+                println!("{line}");
+            }
+            for r in page.above.iter().chain(&page.replies) {
+                let indent = "  ".repeat(r.depth as usize + 1);
+                println!(
+                    "{indent}{}  {}: {}{}",
+                    r.reply,
+                    r.author_name
+                        .as_deref()
+                        .map_or_else(|| r.author.fmt_short().to_string(), plain),
+                    match (&r.text, r.not_shown) {
+                        (Some(text), _) => plain(text),
+                        (None, why) => not_shown_words(why),
+                    },
+                    if r.is_new { " [new]" } else { "" }
+                );
+                print_reactions(&indent, &r.reactions);
+                if r.answers_left > 0 {
+                    println!("{indent}  {} more under it", r.answers_left);
+                }
+            }
+            if page.next.is_some() {
+                println!("There are more.");
+            }
+        }
+        ClientResponse::CommunityAbout(about) => {
+            println!(
+                "{}",
+                about.name.as_deref().map_or("No name here".into(), plain)
+            );
+            for p in &about.founders {
+                println!(
+                    "Founded by {} ({})",
+                    p.name.as_deref().map_or("somebody".into(), plain),
+                    p.actor.fmt_short()
+                );
+            }
+            for line in about.rules.lines() {
+                println!("{}", plain(line));
             }
         }
         ClientResponse::CommunityThread { replies, reading } => {
@@ -4179,6 +4514,59 @@ fn print_peers(peers: &[PeerRecord]) {
 }
 
 /// A reply as shown in a terminal, its words made plain.
+/// A post in a community, in one line.
+fn community_post_line(p: &osp_proto::rpc::CommunityPost) -> String {
+    let said = match &p.item {
+        Some(item) => plain(&item.content),
+        None => not_shown_words(p.not_shown),
+    };
+    let more = if p.may_lack { "+" } else { "" };
+    let new = match p.new_replies {
+        Some(n) if n > 0 => format!(", {n} new"),
+        _ => String::new(),
+    };
+    let closed = if p.closed_ms.is_some() {
+        ", closed"
+    } else {
+        ""
+    };
+    format!(
+        "{}  {}: {said} [{}{more} replies{new}{closed}]",
+        p.post,
+        p.item
+            .as_ref()
+            .and_then(|i| i.actor_name.as_deref())
+            .map_or_else(|| p.author.fmt_short().to_string(), plain),
+        p.replies
+    )
+}
+
+/// Why something isn't shown where it stands.
+fn not_shown_words(why: Option<osp_proto::rpc::NotShown>) -> String {
+    use osp_proto::rpc::NotShown;
+    match why {
+        Some(NotShown::Deleted) => "[Deleted]",
+        Some(NotShown::Withdrawn) => "[Taken out by its author]",
+        Some(NotShown::Unconfirmed) => "[Not confirmed]",
+        Some(NotShown::Blocked) => "[Someone you blocked]",
+        Some(NotShown::Listed) => "[On the project's hide list]",
+        Some(NotShown::Unknown) | None => "[Not shown]",
+    }
+    .into()
+}
+
+fn print_reactions(indent: &str, r: &osp_proto::rpc::Reactions) {
+    if r.kinds.is_empty() {
+        return;
+    }
+    let kinds: Vec<String> = r
+        .kinds
+        .iter()
+        .map(|k| format!("{} {}", plain(&k.emoji), k.count))
+        .collect();
+    println!("{indent}  {}", kinds.join("  "));
+}
+
 fn print_reply(r: &ReplyInfo) {
     let hidden = match r.state {
         ReplyStatus::Hidden => "  [hidden]",
@@ -4616,6 +5004,24 @@ fn item_text(item: &FeedItem) -> String {
             let _ = writeln!(out, "  reshared by {n} people");
         }
         _ => {}
+    }
+    for place in &item.places {
+        let name = match &place.name {
+            Some(name) => plain(name),
+            None => place.community.fmt_short().to_string(),
+        };
+        let why = place.why.map(|w| format!(", {w:?}")).unwrap_or_default();
+        let _ = writeln!(out, "  in {name}: {:?}{why}", place.state);
+        if let Some(ask) = &place.ask {
+            let _ = writeln!(out, "    {}", ask_line(ask));
+        }
+        if let Some(by) = &place.sponsored_by {
+            let by = person(by);
+            let _ = writeln!(
+                out,
+                "    sponsored by {by}: `osp community place` posts it there"
+            );
+        }
     }
     if !item.found_reshares.is_empty() {
         let names: Vec<String> = item
@@ -5252,6 +5658,7 @@ mod tests {
             reshared: None,
             opened: false,
             actor_picture: None,
+            places: Vec::new(),
             found_reshares: vec![ResharedBy {
                 actor,
                 name: Some(format!("Jimmy{escape}")),

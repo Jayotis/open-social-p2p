@@ -88,7 +88,7 @@ impl Core {
             .db
             .writer_offers(community, &self.signer.identity(), now_ms())?;
         for offer in &mut offers {
-            offer.moderator_name = self.community_person_name(&offer.moderator)?;
+            offer.moderator_name = self.community_person_name(community, &offer.moderator)?;
         }
         Ok(offers)
     }
@@ -142,7 +142,7 @@ impl Core {
             self.db
                 .writer_suggestions(community, &self.signer.identity(), now_ms())?;
         for s in &mut suggestions {
-            s.name = self.community_person_name(&s.subject)?;
+            s.name = self.community_person_name(community, &s.subject)?;
         }
         Ok(suggestions)
     }

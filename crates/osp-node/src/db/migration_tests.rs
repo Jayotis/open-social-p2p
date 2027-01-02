@@ -354,6 +354,8 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_peers", "joined_ms"),
     ("community_pending", "actor"),
     ("community_cursors", "reopened_ms"),
+    // Not asked whether their profile goes with what they reply there.
+    ("community_subscriptions", "show_profile"),
 ];
 
 /// Columns a migration added since with a value that every row from
@@ -370,6 +372,8 @@ const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] = &[
     ("community_cursors", "reopened_tried", 0),
     ("community_cursors", "reopened_until", 0),
     ("community_cursors", "reopened_short", 0),
+    // No reply from before says that its author's profile may go with it.
+    ("community_replies", "profile", 0),
 ];
 
 /// Columns a migration added since that every row from before holds
@@ -1016,6 +1020,7 @@ fn a_subscription_paused_before_pause_times_resumes_as_it_would_have() {
 /// migration, and the budget's count of discussion matches the rows.
 #[test]
 fn a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_parts() {
+    let added = [COLUMNS_ADDED_SINCE, &[("community_replies", "profile")]].concat();
     use iroh::{EndpointId, SecretKey};
     use osp_proto::{
         CommunityId, ObjectId,
@@ -1122,7 +1127,7 @@ fn a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_p
             )
             .unwrap();
         }
-        let mut before = contents_but(&conn, COLUMNS_ADDED_SINCE);
+        let mut before = contents_but(&conn, &added);
         // The table this step makes again, and the one it adds.
         before.remove("community_threads_read");
         before
@@ -1224,7 +1229,7 @@ fn a_thread_that_let_replies_go_before_is_carried_over_as_fallen_back_for_both_p
 
     // Everything else is as it was.
     let conn = open_raw(&path);
-    let mut after = contents_but(&conn, COLUMNS_ADDED_SINCE);
+    let mut after = contents_but(&conn, &added);
     for made in ["community_threads_read", "community_replies_gone"] {
         after.remove(made);
     }

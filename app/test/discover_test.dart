@@ -33,6 +33,15 @@ class FakeApp implements OspApp {
         : const DiscoverPage(groups: [], dismissed: [], more: false);
   }
 
+  /// Joined, the tab's other view, has nothing in it here.
+  @override
+  Future<CommunityPostsPage> communityPosts({
+    String? id,
+    required bool newest,
+    CommunityPostPlace? after,
+    required int limit,
+  }) async => const CommunityPostsPage(posts: []);
+
   @override
   Future<void> answerGroup({
     required BigInt handle,
@@ -148,6 +157,8 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discover'));
     await tester.pumpAndSettle();
   }
 

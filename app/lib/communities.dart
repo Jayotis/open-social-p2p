@@ -199,10 +199,14 @@ class ShortOfNodes {
 /// A community's code, read: whose it is, and the nodes to ask for it.
 @immutable
 class CommunityCode {
-  const CommunityCode(this.id, [this.nodes = const []]);
+  const CommunityCode(this.id, [this.nodes = const [], this.post, this.reply]);
 
   final String id;
   final List<String> nodes;
+
+  /// What a link names in it, if that's where the code is from.
+  final String? post;
+  final String? reply;
 
   /// As it's written, for the node or for someone else.
   String get text => [id, ...nodes].join(' ');

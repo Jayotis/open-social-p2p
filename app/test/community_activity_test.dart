@@ -15,7 +15,7 @@ import 'package:osp_app/screens/suggested_writers_screen.dart';
 import 'package:osp_app/src/rust/api/osp.dart';
 import 'package:osp_app/uploads.dart';
 
-import 'community_fixture.dart' show expectHonestWords;
+import 'subscriptions_fixture.dart' show expectHonestWords;
 
 const _gardeners =
     '1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e';

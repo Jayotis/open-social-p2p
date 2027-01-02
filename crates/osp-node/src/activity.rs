@@ -309,7 +309,7 @@ impl Core {
 }
 
 /// The name in a signed profile, made plain; empty if it isn't one.
-pub(crate) fn name_in(profile: &SignedObject) -> String {
+fn name_in(profile: &SignedObject) -> String {
     match profile.verify() {
         Ok(Payload::Person(Person { name, .. })) => plain(&name),
         _ => String::new(),

@@ -113,7 +113,11 @@ pub(super) fn check(
 
 /// The owner's sponsorships in `community`, as the issuing limits read
 /// them, and the IDs of those they withdrew.
-fn issued_by(tx: &Transaction, community: &CommunityId, owner: &PublicKey) -> Result<Vec<Issued>> {
+pub(super) fn issued_by(
+    tx: &Transaction,
+    community: &CommunityId,
+    owner: &PublicKey,
+) -> Result<Vec<Issued>> {
     let rows: Vec<(String, String, String)> = tx
         .prepare(
             "SELECT id, kind, signed FROM community_records

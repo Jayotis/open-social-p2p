@@ -69,10 +69,12 @@ class RegionSheet extends StatefulWidget {
 }
 
 class _RegionSheetState extends State<RegionSheet> {
-  late final Future<Found> _found = widget.node.app.regionItems(
-    region: widget.region,
-    limit: 50,
-  );
+  late final Future<Found> _found = widget.node.app
+      .regionItems(region: widget.region, limit: 50)
+      .then((f) {
+        widget.node.readNow(f.posts);
+        return f;
+      });
 
   @override
   Widget build(BuildContext context) {

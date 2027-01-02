@@ -1,6 +1,6 @@
 # P12 stage 6.6: app requirements
 
-**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work).
+**Status:** Accepted by the maintainer on 2027-01-01, after an external review, with two corrections that are in it: [someone's profile is passed on for a reply or a reaction only if they said yes](#whether-her-profile-goes-with-it), and [a request for a sponsor](#r5-asking-for-a-sponsor) says what's public and what's private, and posts nothing once it's over. [The answers](#the-maintainers-answers-2027-01-01) to the draft's seven questions are below. Building is authorized since that day, beside stage 6.5's formal round, [steps 1 to 3 first](#order-of-work). **[All five steps are built](#as-built)** and merged the same day, and [checked on two phones](testing/p12-6-6-device-checklist.md). What builds on stage 5.7 comes once that's merged: replies and sponsors in Activity, *Follow*, and *Suggest as a Writer*.
 
 This document sets stage 6.6 of the [build plan](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) against stage 6 [as built](decisions/0049-community-threads-and-replies.md#as-built), as [Doc 44](44-p12-4-7-app-requirements.md) did for 4.7. Product scope: [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), parts C to F, and [Doc 28](28-p12-8-front-page-interface.md), parts A, C, D, E, H and I. Doc 45 is stage 5.7's, in [a draft of its own](https://github.com/Jayotis/open-social-p2p/pull/619).
 
@@ -310,6 +310,143 @@ Each of these shows in Activity and as the phone's notification, in the same wor
 | 5. Sponsors | The request between nodes | Asking, deciding, his sponsorships | Step 3 |
 
 Each step is one or two pull requests. **The first three come first** (the maintainer, 2027-01-01): with them, members can read, reply and post on their phones. Steps 4 and 5 follow.
+
+## As built
+
+[The check on two phones](testing/p12-6-6-device-checklist.md) goes through [how 6.6 is judged done](#how-66-is-judged-done), one condition after the other.
+
+### Step 1: reading (2027-01-01)
+
+Joined, a community's page and a thread, with their photos and videos. On the node: `crates/osp-node/src/community_lists.rs` for the answers and `db/community_lists.rs` for what's read. In the app: `community_post_list.dart`, `community_screen.dart`, `community_thread_screen.dart`, and every sentence in `community_words.dart`.
+
+**Read where the requirements left room:**
+
+- **When a post was placed** is the date of its first placement there. Posting it again there, after taking it out, doesn't bring it up as new.
+- **"New" goes by when a reply came to her node,** not by its date. A reply written on Monday that arrives on Wednesday is new on Wednesday.
+- **A reply that isn't shown and has nothing under it is left out.** A line that stands in for it is there for what people answered.
+- **A blocked or listed person's reactions aren't counted.**
+- **Counting stops at 1,000:** "1000+ replies". It also stops after 2,000 lines of a thread, reactions among them, and then says "+" too.
+- **A thread is listed once,** by the placement whose post is here. Anyone can sign a placement of somebody else's post, and a node keeps it without showing anything for it.
+- **An empty list fills by itself.** The button for what's new is there so that nothing moves under her finger, and there nothing can.
+- **On a page about one reply** the post is a line that opens the whole thread, and only the reply it goes on from stands at the top. The ones above it show when she asks.
+- **Opening a photo or video in a community asks the nodes that carry it, and nobody else,** also when she follows its author and has the post in Home. The app says in which community a file is opened, and the ordinary way isn't taken from there. A test on real nodes has a followed person's node stand by, which would notice.
+- **It comes beside the rounds.** Neither waits for the other, and nothing on its way is fetched twice.
+- **Going on with one branch on its own page** doesn't count as having looked at the thread: what's new elsewhere in it stays new.
+
+**Seen on two phones,** one on Android 16 and one on Android 12, with four temporary nodes on one computer: a photo and a video placed in a community came to the others in the next round and opened there; 24 replies, read a page at a time; a branch six deep, followed to its end on a page of its own; someone new could react, and was refused text.
+
+**Costs more than it will have to,** and is on the list for later with its figures: the list of posts reads one line for every placed post of the communities it shows, and a page of a thread reads past every reaction among its answers.
+
+**Corrected with it:** a member's profile could be passed on though they had never posted ([ADR 0047's amendment of 2027-01-01](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so)).
+
+**What she read last while her node can't be reached** ([R9](#r9-honest-state-and-the-phone-away-from-its-node)) came [after step 3](#what-she-read-last-while-her-node-is-away-2027-01-01).
+
+### Step 2: writing (2027-01-01)
+
+The reply field and its question, reactions, deleting, closing and reopening. On the node: `community_replies.rs` and `db/community_writing.rs` for what she may write, why not, and whether her profile goes along, and `community_authors.rs` for the names of those who said yes. In the app: `thread_rows.dart`, `community_notes.dart`, and under `widgets/` `reply_bar.dart`, `emoji_sheet.dart` and `show_profile.dart`.
+
+**Words added to the question about her profile,** because without them it promised too much: "People who know you already, as those who follow you, see your name either way." They have her profile from her own node. For the same reason the line under her first reaction says "People who don't know you see 8a88e3dd74", and not "Others".
+
+**Read where the requirements left room:**
+
+- **"+" opens six reactions and a field,** with the phone's keyboard under it. An app can't open that keyboard at its emoji.
+- **A name comes with the next round.** Her node asks for a replier's profile from the node that handed it the reply ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#as-built-2027-01-01)).
+- **A profile's picture shows where her node has it already.** It isn't fetched through a community.
+- **What she was writing is kept on the phone,** one draft for each page she wrote on, the 50 she left last. Her node isn't told.
+- **A reply whose answer got lost on the way isn't signed twice.** The phone picks its salt, and sends the same one until her node has answered, also after the app was stopped. A reaction she has somewhere already isn't signed a second time either.
+- **Her words stay in the field while they can't be sent:** when the thread closes, the day is used up or the community is paused as she writes. The reason stands above them.
+- **She can always take a reaction back,** in a closed thread too, as she can a reply.
+- **The founder's *Close* and *Reopen*** are offered to founders alone.
+
+**Not in it yet:** replies in Activity, *Follow* and *Suggest as a Writer* on a person's name. All three build on 5.7, and come once that's merged.
+
+### Step 3: posting (2027-01-01)
+
+The composer's *Where*, the lines under her own posts, *Post in a community* in a post's menu, and *New post* on a community's page. On the node: `community_posting.rs` and `db/community_posting.rs`. In the app, under `widgets/`: `where_to_post.dart` and `post_places.dart`. The command line has it as `osp post --in`.
+
+**The communities are part of the post's request to the node.** The post, its place in what followers get, the communities it waits for and what became of its upload are kept in one step, or none of them is. So a node that stops can't publish it twice, lose a community, or hold a post that nobody gets. A video that's still being prepared takes its communities along, also without the phone. Each community then goes its own way: one that waits or refuses holds up no other.
+
+**A community she has left isn't posted in later.** If she unsubscribes while a post is on its way, it's left out there, she's told, and nothing of it waits for her to come back.
+
+**Read where the requirements left room:**
+
+- **A post goes to at most 20 communities at once** (provisional).
+- **The list has every community she subscribes to.** One she can't post in is switched off and says why.
+- **She's told once what goes along:** where her profile goes already, because she posted there or said yes for her replies, nothing is asked.
+- **Four more things a post can wait for have words:** the next round ("On its way to Gardeners"), a pause ("Gardeners is paused. Your node posts it there once you resume it."), a node that's still checking what she may do there, and one that has no room for her own post.
+- **Deleting says what happens in each community:** it goes from the ones it's in, from a paused one once she resumes it, and isn't posted where it was still waiting.
+- **After a refusal she can change the post,** its communities as well, and post it again. One that lost contact stays as it was, since her node may have it.
+- **"Post discarded" is said when her node has answered.** If it didn't, she reads that it may have the post already. Her node takes nothing more of a post she discarded, whatever still arrives of it.
+- **"Your node is preparing your post" is said once her node has all of it,** and not when the phone has handed it to its own network.
+- **The line of a post on its way follows by itself.** One that's there and not confirmed yet changes when the list is read again.
+- **Right after posting she reads where it waits,** if it does.
+- **What the node refuses afterwards** is said in the node's own words.
+
+**Corrected with it, a fault in every post without files,** since phones first posted: if the phone lost contact as she tapped *Post*, the app went on with it as with an upload, and the node answered "an upload needs at least one file". *Try again* did the same each time, so that the post could never go, and nobody could tell whether it was out already. Now the node records such a post as it does one with files, and publishes it once, however often it's asked. What a finished upload said isn't kept beside the post any more, so that deleting the post leaves no copy of its words there.
+
+**Seen on the two phones:** a post from Home and one from a community's page; each way a community can stand in the list; the wait in a new community and its end, without a tap; confirmed, taken out and put back; the post on the other phone within a minute, with its author's name; and one written while the node was off, which was out and in its community seven seconds after the node was back.
+
+**Not in it yet:** asking for a sponsor (step 5).
+
+### What she read last, while her node is away (2027-01-01)
+
+[R9's](#r9-honest-state-and-the-phone-away-from-its-node) last part: `osp-client/src/read_lately.rs`, and the two screens.
+
+- **Kept on the phone:** the first page of Joined, and the first page of each thread she opened, as the node gave them. 20 MB at most, and the thread read longest ago goes first. Nothing of it goes anywhere.
+- **Shown at once when the phone knows that her node is away,** under "Your node can't be reached now. This is what was here at 10:50." Nothing that needs the node can be tapped. When the node is back, what it says now takes its place by itself. A page that was on the screen already as the node went away says the same.
+- **Where nothing was kept, that's said at once too,** and not after the 20 seconds a question takes to fail.
+- **A node that answers isn't away.** What was kept never stands in for a refusal.
+- **What she deletes goes from it at once,** and so does a post she took out and everything of a community she left. A block empties it. What others delete goes when the page is read again.
+- **Not kept:** a community's own page, a page about one reply, and photos and videos.
+
+### Step 4: links, and looking first (2027-01-01)
+
+*Share* on a community's page, on a thread and in each reply's menu; opening such a link; and the pages for looking without subscribing. The code is `OspCode::Community` in `osp-proto/src/code.rs`. On the node: `Core::open_linked` in `community_reading.rs`, and the list of what was looked at in `db/visits.rs`. In the app: `osp_codes.dart`, `looked_thread.dart` and `screens/community_look_screen.dart`. The command line has `osp community open --reply` and `osp community visits`.
+
+**The code** is `osp:community/<community>/<post>/<reply>?from=<node>`, as short as what it's about. What goes with it in the message is the community's name and the first lines, and nobody's name: a visitor doesn't get names either.
+
+**Read where the requirements left room:**
+
+- **A post that her node lacks** gets a line of its own: "Your node doesn't have that post in Gardeners. If it was posted just now, try again in a few minutes."
+- **Why a reply doesn't show is told apart:** nobody has it; nobody could be asked just now; her node has it and is still checking it; or it was found and not kept, for want of room. The line goes once the reply is there, and a button leads to it.
+- **Her node asks its own peers first, and then the node the link names.** That one surely has the reply, which may be new. It comes last because asking it tells its owner that somebody opened the link.
+- **An old reply from a link counts as one from a thread she opened.** So it takes the place of nothing newer.
+- **Names of people whose words are on her node only because she opened an older thread** aren't asked for. They show by the start of their ID, unless she knows them otherwise. The question for a profile names her node, and would tell its peers what she opened. ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#amendment-2027-01-01-a-profile-goes-with-a-reply-only-if-its-author-said-so))
+- **Which node shows it to a visitor:** the one it was read from before, if the link names it, as another would begin it again. Then the others, in the link's order. While that's going on, the page says which node is asked.
+- **A post or reply further down** is read for by itself, ten times at most. After that it says that it isn't there, and she can read on.
+- **A linked reply is at the top for a visitor too,** with the post in one line and what it answers folded above it. *See the whole thread* shows the rest.
+- **A visit that has run out begins again by itself** when she reads on, from the same node.
+- **While a new subscription is still being checked** she can look at the community as before. There's nothing of it on her node yet.
+- **A paused community can't be shared.** Her node gives nothing of it then, and the link would lead nowhere.
+- **Reactions** are counted under what they're on, as for a subscriber, and can't be tapped.
+- ***Look first* is at the top of the sheet,** before everything that subscribing means. It takes the sheet's place, and *Subscribe* on the visitor's pages opens it again.
+- **Out of room:** the node has let go of the other communities by then, so the list mostly holds the one she's reading. Forgetting that one closes its pages, and only those.
+- **With the Front Page off** a link says where to turn it on, and shows nothing else.
+
+### Step 5: sponsors (2027-01-01)
+
+Asking from a post's menu, the line under the post, *Posts to sponsor* for the one who's asked, and what somebody sponsored on the community's page. In the app: `screens/ask_sponsor_screen.dart` and `screens/sponsoring_screen.dart`. On the node: `community_asking.rs`; [ADR 0048](decisions/0048-community-standing-and-sponsorship.md#asking-for-a-sponsor-2027-01-01) has its rules. The command line has `osp community ask-sponsor`, `ask-sponsor-back`, `sponsors`, `sponsor-requests`, `sponsor-answer` and `sponsorships`.
+
+**Read where the requirements left room:**
+
+- **She asks for a post that's out.** In the composer a community that needs a sponsor is still switched off, and says that she can ask once the post is out. From the post's menu it can be picked, and leads to the people.
+- **One more sentence before it goes:** "Once the post is sponsored, your node posts it there. You can take the request back until then." And before her first post in a community she reads there, as for any post, what of her profile goes along.
+- **Nobody to ask** has words: her node gets to know people by what they post.
+- **Three more things her line can say:** their node hasn't answered yet; they can't sponsor there; they had another request of hers there.
+- **From the line itself she can ask as well,** where it says that the post needs a sponsor: when she picked the community before her node knew what she can do there, and when one she took out takes a sponsor by now.
+- **Somebody else can sponsor it meanwhile,** and then it's posted as well. Whoever was asked is told that it's over.
+- **After a no, that person's node says no again by itself** for the rest of the 14 days, if she asks about the same post.
+- **The limits are for people he knows and for others apart,** 10 new ones an hour each, and 3 from one person, so that a crowd of made-up people keeps out no member.
+- **Who asks** is shown with the start of their ID, and with whether he follows them and whether they're a member there. If he doesn't follow them: "only they say who they are".
+- **A community he paused** hides its requests until he resumes it. An empty list says so.
+- **Where the one who's asked reads it:** in a row at the top of *Joined*, "1 post to sponsor", which is there only while somebody asks. Activity has it too once stage 5.7's entries are merged, and with it "Bob sponsored your post" and "Bob didn't take it on". Until then the line under her post says both.
+- **The post opens from its author's node,** with its photos. Its words are there at once: they came with the request.
+
+### Corrected after the check on two phones (2027-01-01)
+
+- **No answer about a thread holds more than 100 replies.** A page about one reply also has those it stands under, and they came on top: 104 rows were seen, and 200 were possible. They're counted in now, and take half at most.
+- **What's further up than that has a button,** *Show the replies above*, to a page about the first of those shown. Until now there was only "…".
+- **Four smaller ones:** a blocked person's name under You → Blocked; which community a refused post was for; the reason of any refused post, which the keyboard hid; and the first replies to a thread, which come by themselves ([the check](testing/p12-6-6-device-checklist.md#corrected-on-the-way)).
 
 ## Not in 6.6
 

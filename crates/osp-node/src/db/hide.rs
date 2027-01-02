@@ -55,6 +55,11 @@ fn hex(h: &[u8; 32]) -> String {
     data_encoding::HEXLOWER.encode(h)
 }
 
+/// How the list would name the post or reply `id`.
+pub(super) fn post_hex(id: &ObjectId) -> String {
+    hex(&post_entry(id))
+}
+
 fn listed(conn: &Connection, kind: HideKind, h: &[u8; 32]) -> Result<bool> {
     Ok(conn
         .query_row(

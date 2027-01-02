@@ -21,6 +21,7 @@ use iroh::{
 };
 use osp_proto::{
     BlobHash, PairingRelays, PairingTicket,
+    community::CommunityId,
     framing::{UPDATE_YOUR_NODE, is_unknown_message, read_frame_max, write_frame},
     rpc::{
         ClientRequest, ClientResponse, DeviceInfo, IconChange, MAX_PAIR_REQUEST_LEN,
@@ -30,7 +31,10 @@ use osp_proto::{
 use tokio::sync::{Semaphore, watch};
 use tracing::{debug, info};
 
-use crate::{config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download};
+use crate::{
+    config::RelayChoice, control::Origin, db::BlobClass, node::Core, store::Download,
+    uploads::NewPost,
+};
 
 /// How long a pairing ticket works.
 const PAIRING_TTL: Duration = Duration::from_secs(600);
@@ -179,17 +183,45 @@ async fn serve_stream(
         write_frame(&mut send, &resp).await?;
     } else {
         match req {
-            ClientRequest::ReadBlob { blob, offset, len } => {
-                core.send_blob(&blob, offset, len, &mut send).await?;
+            ClientRequest::ReadBlob {
+                blob,
+                offset,
+                len,
+                community,
+            } => {
+                core.send_blob(&blob, offset, len, community, &mut send)
+                    .await?;
             }
             ClientRequest::Post {
                 content,
                 attachments,
                 uploads,
                 upload,
-            } if attachments.is_empty() && !uploads.is_empty() => {
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
                 let resp = reply(
-                    core.receive_post(device, upload, content, &uploads, &mut recv)
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
+                        .await
+                        .map(|id| ClientResponse::Posted { id }),
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::PostIn {
+                communities,
+                content,
+                attachments,
+                uploads,
+                upload,
+            } if attachments.is_empty() && (!uploads.is_empty() || upload.is_some()) => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
+                let resp = reply(
+                    core.receive_post(device, upload, post, &uploads, &mut recv)
                         .await
                         .map(|id| ClientResponse::Posted { id }),
                 );
@@ -199,9 +231,31 @@ async fn serve_stream(
                 upload,
                 content,
                 uploads,
+                again,
             } => {
+                let post = NewPost {
+                    content,
+                    communities: Vec::new(),
+                };
                 let resp = reply(
-                    core.resume_upload(device, upload, content, &uploads, &mut send, &mut recv)
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
+                        .await,
+                );
+                write_frame(&mut send, &resp).await?;
+            }
+            ClientRequest::ResumePostIn {
+                communities,
+                upload,
+                content,
+                uploads,
+                again,
+            } => {
+                let post = NewPost {
+                    content,
+                    communities,
+                };
+                let resp = reply(
+                    core.resume_upload(device, upload, post, &uploads, again, &mut send, &mut recv)
                         .await,
                 );
                 write_frame(&mut send, &resp).await?;
@@ -432,6 +486,7 @@ impl Core {
         blob: &BlobHash,
         offset: u64,
         len: Option<u64>,
+        community: Option<CommunityId>,
         send: &mut SendStream,
     ) -> Result<()> {
         // The size, and the download if the blob isn't all here.
@@ -445,17 +500,19 @@ impl Core {
                 );
                 return Ok((size, None));
             }
-            // The device only names the blob; our posts say how big it is.
-            let size = self
-                .db
-                .declared_size(blob)?
-                .with_context(|| format!("no post on this node includes {}", blob.fmt_short()))?;
+            // The device only names the blob; our posts say how big it is:
+            // those of the community it's opened in, if it is in one.
+            let size = match &community {
+                Some(community) => self.db.community_file_size(community, blob)?,
+                None => self.db.declared_size(blob)?,
+            }
+            .with_context(|| format!("no post on this node includes {}", blob.fmt_short()))?;
             ensure!(
                 offset <= size,
                 "offset {offset} is past the end of {} ({size} bytes)",
                 blob.fmt_short()
             );
-            let mut download = self.open_blob(blob, size);
+            let mut download = self.open_blob(blob, size, community);
             let mut arriving = self.store.arriving(blob).await?;
             if offset < size {
                 tokio::select! {
@@ -499,8 +556,14 @@ impl Core {
 
     /// Starts fetching a blob a device opened, or joins the fetch under
     /// way, so devices reading it at the same time share one download. The
-    /// receiver says when it's over.
-    fn open_blob(self: &Arc<Self>, blob: &BlobHash, declared: u64) -> watch::Receiver<Download> {
+    /// receiver says when it's over. One opened in a `community` comes by
+    /// that community's way, and no other.
+    fn open_blob(
+        self: &Arc<Self>,
+        blob: &BlobHash,
+        declared: u64,
+        community: Option<CommunityId>,
+    ) -> watch::Receiver<Download> {
         let mut opening = self.lock_opening();
         // A download whose task is gone without saying how it ended is
         // started again.
@@ -513,7 +576,10 @@ impl Core {
         opening.insert(*blob, rx.clone());
         let (core, blob) = (self.clone(), *blob);
         tokio::spawn(async move {
-            let fetched = core.ensure_blob(&blob, BlobClass::Cache, declared).await;
+            let fetched = match community {
+                Some(community) => core.open_community_file(&community, &blob).await,
+                None => core.ensure_blob(&blob, BlobClass::Cache, declared).await,
+            };
             core.lock_opening().remove(&blob);
             tx.send_replace(match fetched {
                 Ok(_) => {
@@ -612,10 +678,17 @@ mod tests {
             uploads: uploads.clone(),
             upload: Some(upload),
         };
-        let resume = ClientRequest::ResumeUpload {
+        // `PostIn` and `ResumeUpload` carry less than this one does.
+        let communities = vec![
+            osp_proto::CommunityId::from_bytes([0xff; 32]);
+            osp_proto::rpc::MAX_POST_COMMUNITIES
+        ];
+        let resume = ClientRequest::ResumePostIn {
+            communities,
             upload,
             content,
             uploads,
+            again: true,
         };
         for req in [post, resume] {
             let len = serde_json::to_vec(&req).unwrap().len();

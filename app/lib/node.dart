@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'activity_notifications.dart';
 import 'communities.dart';
 import 'community_bridge.dart';
+import 'community_notes.dart';
 import 'connection_lights.dart';
 import 'device_key.dart';
 import 'format.dart';
@@ -40,6 +41,9 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Where the files of a post being sent are kept.
   final UploadsFolder uploads;
+
+  /// What she was writing in communities. None in tests that don't set it.
+  CommunityNotes? notes;
 
   NodeInfo? paired;
   Reachability _reachability = Reachability.unknown;
@@ -84,6 +88,30 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// What to do once a waiting delete is sent, by what it deletes: close
   /// its Undo, which can't keep the post from then on.
   final Map<String, void Function()> _onSending = {};
+
+  /// Where her posts stand in communities, for those she did something about
+  /// since they were read: a list read before doesn't know.
+  final Map<String, List<PostInCommunity>> _places = {};
+
+  /// Where her [post] stands in each community it was to go to.
+  List<PostInCommunity> placesOf(Post post) =>
+      _places[post.id] ?? post.places ?? const [];
+
+  /// Asks the node where her post stands now.
+  Future<List<PostInCommunity>> readPlaces(String post) async {
+    final places = await app.postPlaces(post: post);
+    _places[post] = places;
+    notifyListeners();
+    return places;
+  }
+
+  /// [posts] were read just now, and say best where they stand.
+  List<Post> readNow(List<Post> posts) {
+    for (final p in posts) {
+      if (_places.containsKey(p.id)) _places[p.id] = p.places ?? const [];
+    }
+    return posts;
+  }
 
   /// The feed, less the posts whose delete is waiting.
   List<Post> get visiblePosts =>
@@ -258,6 +286,21 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// turned on in Advanced (Doc 42). Kept on this phone as a file; the node
   /// isn't told.
   bool frontPage = false;
+
+  /// How often she blocked somebody, or took something of the hide list's
+  /// back, since the app started: what a screen shows is from before then.
+  int blocked = 0;
+
+  /// Communities' posts by when they were placed, not by the latest talk, as
+  /// she last chose. Kept on the phone.
+  bool newestPostsFirst = false;
+  File? _newestPostsFile;
+
+  void setNewestPostsFirst(bool on) {
+    newestPostsFirst = on;
+    _keepSwitch(_newestPostsFile, on);
+  }
+
   File? _frontPageFile;
 
   /// The file in the app's own directory [dir] that's there while the Front
@@ -266,16 +309,21 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
 
   void setFrontPage(bool on) {
     frontPage = on;
+    _keepSwitch(_frontPageFile, on);
+    notifyListeners();
+  }
+
+  /// Keeps a switch as a file that's there while it's on.
+  static void _keepSwitch(File? file, bool on) {
     try {
       if (on) {
-        _frontPageFile?.writeAsStringSync('on');
-      } else if (_frontPageFile?.existsSync() ?? false) {
-        _frontPageFile!.deleteSync();
+        file?.writeAsStringSync('on');
+      } else if (file?.existsSync() ?? false) {
+        file!.deleteSync();
       }
     } on FileSystemException catch (e) {
-      debugPrint('Front Page switch not kept: $e');
+      debugPrint('a switch not kept: $e');
     }
-    notifyListeners();
   }
 
   /// Whether this phone told its owner about the project's hide list (ADR
@@ -393,12 +441,15 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     node._zoomHintShown = File('$dir/zoom-hint-shown');
     node._askedToNotify = File('$dir/asked-to-notify');
     node.warning = NodeWarning(dir);
+    node.notes = CommunityNotes(File('$dir/community-notes.json'));
     node.zoomHintDue = !node._zoomHintShown!.existsSync();
     node._termsFile = File('$dir/terms-agreed');
     node._hideListFile = File('$dir/hide-list-answer');
     node._hideListTold = node._hideListFile!.existsSync();
     node._frontPageFile = frontPageSwitch(dir);
     node.frontPage = node._frontPageFile!.existsSync();
+    node._newestPostsFile = File('$dir/newest-posts-first');
+    node.newestPostsFirst = node._newestPostsFile!.existsSync();
     try {
       node._termsAgreed =
           int.tryParse(node._termsFile!.readAsStringSync().trim()) ?? 0;
@@ -555,6 +606,13 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(warning?.answered());
   }
 
+  /// The node answered something else than its status. If it was thought to
+  /// be away, its status is asked for now: the next poll may be 20 seconds
+  /// off, and until then nothing that needs the node could be tapped.
+  Future<void> heard() async {
+    if (reachability != Reachability.online) await checkStatus();
+  }
+
   void _failed(Object e) {
     reachability = Reachability.offline;
     lastError = describeError(e);
@@ -582,7 +640,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       status = await app.status();
       if (watchingUniverse) unawaited(loadUniverse());
       if (status?.overTor ?? false) {
-        posts = await app.feed(limit: 100);
+        posts = readNow(await app.feed(limit: 100));
         savedAt = null;
       }
       _reached();
@@ -605,7 +663,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       if (sync) await app.sync_();
       // First, so the app hides what the list holds in what follows.
       await loadHideList();
-      posts = await app.feed(limit: 100);
+      posts = readNow(await app.feed(limit: 100));
       savedAt = null;
       _reached();
       status = await app.status();
@@ -914,13 +972,17 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Stops and discards the post that didn't finish sending, on the phone
-  /// and the node. Fails with the node's reason if it's too late.
-  Future<void> discardPost() async {
+  /// and the node. Whether the node heard. Fails with its reason if it's too
+  /// late. The phone's copies of its files go with it, unless they're to be
+  /// posted again ([keepFiles]): the next post takes them over.
+  Future<bool> discardPost({bool keepFiles = false}) async {
     final files = [...?app.pendingPost()?.files.map((f) => f.path)];
     try {
-      await app.discardPost();
+      return await app.discardPost();
     } finally {
-      if (app.pendingPost() == null) await uploads.release(files);
+      if (app.pendingPost() == null && !keepFiles) {
+        await uploads.release(files);
+      }
       checkUnsent();
     }
   }
@@ -932,6 +994,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     await warning?.answered();
     await app.forget();
     await uploads.clean();
+    notes?.forget();
     unsent = null;
     unsentStatus = null;
     unsentPublished = false;
@@ -958,11 +1021,19 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// A local URL for a blob on the node, for the player and images.
-  Future<String> mediaUrl(String blob, String mediaType) {
+  /// A local URL for a blob on the node, for the player and images. One of
+  /// a post in a [community] comes from that community's nodes, if hers
+  /// lacks it, and nobody else hears that she opened it.
+  Future<String> mediaUrl(String blob, String mediaType, {String? community}) {
     return _urls.putIfAbsent(
-      blob,
-      () => app.mediaUrl(blob: blob, mediaType: mediaType),
+      community == null ? blob : '$community/$blob',
+      () => community == null
+          ? app.mediaUrl(blob: blob, mediaType: mediaType)
+          : app.communityMediaUrl(
+              id: community,
+              blob: blob,
+              mediaType: mediaType,
+            ),
     );
   }
 

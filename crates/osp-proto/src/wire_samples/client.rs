@@ -103,6 +103,7 @@ fn feed_item() -> FeedItem {
                 profile: "v1-image".into(),
             },
             local: true,
+            still: false,
         }],
         reshared_by: Some(resharer()),
         found_through: Some("Kim".into()),
@@ -115,6 +116,7 @@ fn feed_item() -> FeedItem {
         opened: true,
         regions: vec!["eu".into()],
         actor_picture: Some(blob(1)),
+        places: Vec::new(),
     }
 }
 
@@ -138,6 +140,7 @@ fn feed_item_bare() -> FeedItem {
         opened: false,
         regions: Vec::new(),
         actor_picture: None,
+        places: Vec::new(),
     }
 }
 
@@ -502,6 +505,39 @@ fn requests() -> Vec<Sample> {
             &Q::CommunityWriterSuggestions { community: c },
         ),
         sent(
+            "App CommunitySponsors",
+            &Q::CommunitySponsors { community: c },
+        ),
+        sent(
+            "App CommunityAskSponsor",
+            &Q::CommunityAskSponsor {
+                community: c,
+                post: id(49),
+                sponsor: key(2).public(),
+                note: "Could you have a look?".into(),
+            },
+        ),
+        sent(
+            "App CommunityAskSponsorBack",
+            &Q::CommunityAskSponsorBack {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent("App SponsorRequests", &Q::SponsorRequests),
+        sent(
+            "App SponsorAnswer",
+            &Q::SponsorAnswer {
+                community: c,
+                post: id(49),
+                yes: true,
+            },
+        ),
+        sent(
+            "App CommunitySponsorships",
+            &Q::CommunitySponsorships { community: c },
+        ),
+        sent(
             "App CommunitySponsor",
             &Q::CommunitySponsor {
                 community: c,
@@ -556,6 +592,88 @@ fn requests() -> Vec<Sample> {
             "App CommunityVisitForget",
             &Q::CommunityVisitForget { community: c },
         ),
+        sent("App CommunityVisits", &Q::CommunityVisits),
+        sent(
+            "App CommunityLinked",
+            &Q::CommunityLinked {
+                community: c,
+                post: id(49),
+                reply: Some(id(53)),
+                from: vec![key(12).public()],
+            },
+        ),
+        sent(
+            "App CommunityReply, reasons by name",
+            &Q::CommunityReply {
+                community: c,
+                post: id(49),
+                parent: Some(id(50)),
+                text: "Mine too".into(),
+                named: true,
+                salt: Some("00112233445566778899aabbccddeeff".into()),
+            },
+        ),
+        sent(
+            "App CommunityShowProfile",
+            &Q::CommunityShowProfile {
+                community: c,
+                show: true,
+            },
+        ),
+        sent(
+            "App CommunityPosts, the first page of every community",
+            &Q::CommunityPosts {
+                community: None,
+                order: crate::rpc::PostOrder::Talk,
+                after: None,
+                limit: 30,
+            },
+        ),
+        sent(
+            "App CommunityPosts, on from a post of one",
+            &Q::CommunityPosts {
+                community: Some(c),
+                order: crate::rpc::PostOrder::Newest,
+                after: Some(crate::rpc::PostPlace {
+                    ms: 1_767_225_600_000,
+                    community: c,
+                    post: id(49),
+                }),
+                limit: 30,
+            },
+        ),
+        sent(
+            "App CommunityThreadPage",
+            &Q::CommunityThreadPage {
+                community: c,
+                post: id(49),
+                under: None,
+                order: crate::rpc::ReplyOrder::Oldest,
+                after: None,
+            },
+        ),
+        sent(
+            "App CommunityThreadPage, more under a reply",
+            &Q::CommunityThreadPage {
+                community: c,
+                post: id(49),
+                under: Some(id(50)),
+                order: crate::rpc::ReplyOrder::Newest,
+                after: Some(crate::rpc::ReplyPlace {
+                    ms: 1_767_229_200_000,
+                    reply: id(51),
+                }),
+            },
+        ),
+        sent(
+            "App CommunityThreadLooked",
+            &Q::CommunityThreadLooked {
+                community: c,
+                post: id(49),
+                upto: 812,
+            },
+        ),
+        sent("App CommunityAbout", &Q::CommunityAbout { community: c }),
         sent(
             "App CommunityThreadOpen",
             &Q::CommunityThreadOpen {
@@ -603,6 +721,24 @@ fn requests() -> Vec<Sample> {
                 uploads: vec![upload()],
                 upload: Some(upload_id()),
             },
+        ),
+        sent(
+            "App PostIn",
+            &Q::PostIn {
+                communities: vec![c],
+                content: "Tomatoes are in".into(),
+                attachments: Vec::new(),
+                uploads: vec![upload()],
+                upload: Some(upload_id()),
+            },
+        ),
+        sent(
+            "App CommunityDestinations",
+            &Q::CommunityDestinations { post: None },
+        ),
+        sent(
+            "App CommunityDestinations of a post",
+            &Q::CommunityDestinations { post: Some(id(49)) },
         ),
         sent(
             "App Post bare",
@@ -724,6 +860,16 @@ fn requests() -> Vec<Sample> {
                 blob: blob(2),
                 offset: 1024,
                 len: Some(4096),
+                community: None,
+            },
+        ),
+        sent(
+            "App ReadBlob in a community",
+            &Q::ReadBlob {
+                blob: blob(2),
+                offset: 0,
+                len: None,
+                community: Some(c),
             },
         ),
         sent(
@@ -732,6 +878,7 @@ fn requests() -> Vec<Sample> {
                 blob: blob(2),
                 offset: 0,
                 len: None,
+                community: None,
             },
         ),
         sent(
@@ -740,6 +887,17 @@ fn requests() -> Vec<Sample> {
                 upload: upload_id(),
                 content: "Tomatoes are in".into(),
                 uploads: vec![upload()],
+                again: false,
+            },
+        ),
+        sent(
+            "App ResumePostIn, tried again after it failed",
+            &Q::ResumePostIn {
+                communities: vec![c],
+                upload: upload_id(),
+                content: "Tomatoes are in".into(),
+                uploads: vec![upload()],
+                again: true,
             },
         ),
         sent(
@@ -1007,6 +1165,13 @@ fn requests() -> Vec<Sample> {
     out
 }
 
+fn bob() -> crate::rpc::NamedPerson {
+    crate::rpc::NamedPerson {
+        identity: key(2).public(),
+        name: Some("Bob".into()),
+    }
+}
+
 fn answers() -> Vec<Sample> {
     use ClientResponse as A;
     let c = CommunityId::from_bytes([30; 32]);
@@ -1103,6 +1268,223 @@ fn answers() -> Vec<Sample> {
             },
         ),
         sent(
+            "App answer NotReplied",
+            &A::NotReplied {
+                why: crate::rpc::NoReply::DayFull,
+                again_ms: Some(1_767_312_000_000),
+            },
+        ),
+        sent(
+            "App answer CommunityPosts",
+            &A::CommunityPosts {
+                posts: vec![
+                    crate::rpc::CommunityPost {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        post: id(49),
+                        author: kim,
+                        placed_ms: 1_767_225_600_000,
+                        item: Some(feed_item_bare()),
+                        not_shown: None,
+                        confirmed: true,
+                        paused: false,
+                        closed_ms: Some(1_767_240_000_000),
+                        replies: 24,
+                        new_replies: Some(3),
+                        may_lack: true,
+                        talk_ms: 1_767_229_200_000,
+                    },
+                    crate::rpc::CommunityPost {
+                        community: c,
+                        community_name: None,
+                        post: id(48),
+                        author: kim,
+                        placed_ms: 1_767_139_200_000,
+                        item: None,
+                        not_shown: Some(crate::rpc::NotShown::Withdrawn),
+                        confirmed: false,
+                        paused: false,
+                        closed_ms: None,
+                        replies: 1,
+                        new_replies: None,
+                        may_lack: false,
+                        talk_ms: 1_767_142_800_000,
+                    },
+                ],
+                next: Some(crate::rpc::PostPlace {
+                    ms: 1_767_142_800_000,
+                    community: c,
+                    post: id(48),
+                }),
+            },
+        ),
+        sent(
+            "App answer CommunityThreadPage",
+            &A::CommunityThreadPage(Box::new(crate::rpc::CommunityThreadPage {
+                post: crate::rpc::CommunityPost {
+                    community: c,
+                    community_name: Some("Gardeners".into()),
+                    post: id(49),
+                    author: kim,
+                    placed_ms: 1_767_225_600_000,
+                    item: None,
+                    not_shown: Some(crate::rpc::NotShown::Deleted),
+                    confirmed: false,
+                    paused: true,
+                    closed_ms: None,
+                    replies: 2,
+                    new_replies: Some(1),
+                    may_lack: false,
+                    talk_ms: 1_767_229_200_000,
+                },
+                reactions: crate::rpc::Reactions {
+                    kinds: vec![
+                        crate::rpc::Reaction {
+                            emoji: "👍".into(),
+                            count: 2,
+                            own: Some(id(53)),
+                        },
+                        crate::rpc::Reaction {
+                            emoji: "🍅".into(),
+                            count: 1,
+                            own: None,
+                        },
+                    ],
+                    others: 4,
+                },
+                above: Vec::new(),
+                above_more: false,
+                replies: vec![
+                    crate::rpc::CommunityReply {
+                        reply: id(50),
+                        parent: None,
+                        author: kim,
+                        author_name: Some("Kim".into()),
+                        author_picture: Some(blob(1)),
+                        own: true,
+                        published_ms: 1_767_229_200_000,
+                        text: Some("Mine too".into()),
+                        not_shown: None,
+                        is_new: false,
+                        waiting: true,
+                        depth: 0,
+                        answers: 5,
+                        answers_left: 4,
+                        reactions: crate::rpc::Reactions::default(),
+                    },
+                    crate::rpc::CommunityReply {
+                        reply: id(51),
+                        parent: Some(id(50)),
+                        author: kim,
+                        author_name: None,
+                        author_picture: None,
+                        own: false,
+                        published_ms: 1_767_232_800_000,
+                        text: None,
+                        not_shown: Some(crate::rpc::NotShown::Blocked),
+                        is_new: true,
+                        waiting: false,
+                        depth: 1,
+                        answers: 1,
+                        answers_left: 1,
+                        reactions: crate::rpc::Reactions::default(),
+                    },
+                ],
+                next: Some(crate::rpc::ReplyPlace {
+                    ms: 1_767_229_200_000,
+                    reply: id(50),
+                }),
+                reading: crate::rpc::ThreadReading::default(),
+                upto: 812,
+                may: crate::rpc::MayReply {
+                    active: true,
+                    text: true,
+                    left: 97,
+                    a_day: 100,
+                    day_ends_ms: 1_767_312_000_000,
+                    close: false,
+                    profile: crate::rpc::ShowsProfile::Yes,
+                },
+            })),
+        ),
+        sent(
+            "App answer CommunityAbout",
+            &A::CommunityAbout(Box::new(crate::rpc::CommunityAboutInfo {
+                community: c,
+                name: Some("Gardeners".into()),
+                founded_ms: Some(1_764_547_200_000),
+                founders: vec![
+                    crate::rpc::CommunityPerson {
+                        actor: kim,
+                        name: Some("Kim".into()),
+                    },
+                    crate::rpc::CommunityPerson {
+                        actor: key(ALICE).public(),
+                        name: None,
+                    },
+                ],
+                rules: "Be kind.\nNo peat.".into(),
+                discussion: Some(crate::rpc::DiscussionKept {
+                    since_ms: Some(1_764_633_600_000),
+                    no_longer_fits: false,
+                }),
+                profile: crate::rpc::ShowsProfile::No,
+            })),
+        ),
+        sent(
+            "App answer CommunityDestinations",
+            &A::CommunityDestinations {
+                communities: vec![
+                    crate::rpc::Destination {
+                        community: c,
+                        name: Some("Gardeners".into()),
+                        may: crate::rpc::MayPost::Yes,
+                        profile: crate::rpc::ShowsProfile::NotAsked,
+                    },
+                    crate::rpc::Destination {
+                        community: c,
+                        name: None,
+                        may: crate::rpc::MayPost::NeedsSponsor,
+                        profile: crate::rpc::ShowsProfile::Posted,
+                    },
+                ],
+            },
+        ),
+        sent(
+            "App answer Item in communities",
+            &A::Item {
+                item: FeedItem {
+                    places: vec![
+                        crate::rpc::PlacedIn {
+                            community: c,
+                            name: Some("Gardeners".into()),
+                            state: crate::rpc::PlacedState::Waiting,
+                            why: Some(crate::rpc::NotPlacedYet::NobodyRead),
+                            until_ms: None,
+                            paused: false,
+                            ask: None,
+                            sponsored_by: None,
+                        },
+                        crate::rpc::PlacedIn {
+                            community: c,
+                            name: None,
+                            state: crate::rpc::PlacedState::TooFew,
+                            why: None,
+                            until_ms: Some(1_767_225_600_000),
+                            paused: false,
+                            ask: Some(crate::rpc::AskInfo {
+                                sponsor: bob(),
+                                asked_ms: 1_764_633_600_000,
+                                state: crate::rpc::AskStanding::No,
+                            }),
+                            sponsored_by: Some(bob()),
+                        },
+                    ],
+                    ..feed_item_bare()
+                },
+            },
+        ),
+        sent(
             "App answer CommunityVisited",
             &A::CommunityVisited {
                 name: Some("Gardeners".into()),
@@ -1113,6 +1495,7 @@ fn answers() -> Vec<Sample> {
                     published_ms: 1_767_225_600_000,
                     content: "Tomatoes are in".into(),
                     files: 0,
+                    not_shown: None,
                 }],
                 more: false,
                 full: false,
@@ -1129,6 +1512,7 @@ fn answers() -> Vec<Sample> {
                         published_ms: 1_767_225_600_000,
                         basis: crate::rpc::VisitedBasis::Founding,
                         text: Some("Lovely".into()),
+                        not_shown: None,
                     },
                     crate::rpc::VisitedReply {
                         reply: id(54),
@@ -1137,10 +1521,30 @@ fn answers() -> Vec<Sample> {
                         published_ms: 1_767_225_600_000,
                         basis: crate::rpc::VisitedBasis::Unchecked,
                         text: None,
+                        not_shown: Some(crate::rpc::NotShown::Deleted),
                     },
                 ],
                 more: true,
                 full: false,
+            },
+        ),
+        sent(
+            "App answer CommunityVisits",
+            &A::CommunityVisits {
+                visits: vec![crate::rpc::VisitInfo {
+                    community: c,
+                    name: Some("Gardeners".into()),
+                    from: endpoint(14),
+                    bytes: 20_480,
+                    until_ms: 1_767_312_000_000,
+                }],
+            },
+        ),
+        sent(
+            "App answer CommunityLinked",
+            &A::CommunityLinked {
+                post: true,
+                reply: Some(crate::rpc::LinkedReply::Here),
             },
         ),
         sent(
@@ -1243,6 +1647,66 @@ fn answers() -> Vec<Sample> {
                     name: Some("Kim".into()),
                     offered_until_ms: Some(SINCE_MS as i64 + 86_400_000),
                 }],
+            },
+        ),
+        sent(
+            "App answer SponsorsToAsk",
+            &A::SponsorsToAsk {
+                people: vec![crate::rpc::SponsorToAsk {
+                    person: bob(),
+                    picture: None,
+                    followed: true,
+                }],
+            },
+        ),
+        sent(
+            "App answer SponsorAsk",
+            &A::SponsorAsk {
+                ask: crate::rpc::AskInfo {
+                    sponsor: bob(),
+                    asked_ms: 1_764_633_600_000,
+                    state: crate::rpc::AskStanding::OnItsWay,
+                },
+            },
+        ),
+        sent(
+            "App answer SponsorRequests",
+            &A::SponsorRequests {
+                requests: vec![crate::rpc::SponsorRequest {
+                    community: c,
+                    community_name: Some("Gardeners".into()),
+                    author: bob(),
+                    followed: true,
+                    member: true,
+                    post: id(49),
+                    content: "Tomatoes are in".into(),
+                    files: 1,
+                    code: "osp:post/31?by=OSP1".into(),
+                    note: "Could you have a look?".into(),
+                    asked_ms: 1_764_633_600_000,
+                    again_ms: Some(1_764_720_000_000),
+                }],
+            },
+        ),
+        sent(
+            "App answer NotGiven",
+            &A::NotGiven {
+                why: crate::rpc::NotGiven::Limit,
+                again_ms: Some(1_764_720_000_000),
+            },
+        ),
+        sent(
+            "App answer SponsorshipsGiven",
+            &A::SponsorshipsGiven {
+                given: vec![crate::rpc::GivenSponsorship {
+                    sponsorship: id(50),
+                    post: id(49),
+                    author: key(2).public(),
+                    name: Some("Kim".into()),
+                    given_ms: 1_764_633_600_000,
+                    state: crate::rpc::GivenState::Placed,
+                }],
+                again_ms: None,
             },
         ),
         sent(

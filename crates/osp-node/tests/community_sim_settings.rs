@@ -148,7 +148,7 @@ async fn an_unbound_endpoint_credits_nobody_and_questions_off_ask_nothing() {
     );
     assert!(
         log.iter().any(|e| matches!(e, StandingEvent::WorkerFailed { endpoint: e, refused: true, .. } if *e == endpoint)),
-        "and refused the answer from an endpoint no profile binds: {log:?}"
+        "and refused the answer: Kim says another endpoint is hers: {log:?}"
     );
     assert!(
         !log.iter()

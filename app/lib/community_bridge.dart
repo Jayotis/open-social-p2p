@@ -26,7 +26,7 @@ class BridgeCommunityNode implements CommunityNode {
   @override
   Future<CommunityCode> readCode(String text) async {
     final code = await _app.communityCode(code: text);
-    return CommunityCode(code.id, code.nodes);
+    return CommunityCode(code.id, code.nodes, code.post, code.reply);
   }
 
   @override

@@ -26,7 +26,7 @@
 //! checked out, was removed after stage 4.6 (ADR 0047, amended 2026-12-10).
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -516,6 +516,12 @@ pub(crate) struct Budget {
     pub left: u64,
     /// The quota less former subscriptions' remains: what's shared out.
     pub quota: u64,
+    /// The files on their way whose room it has counted: those it picked,
+    /// and those picked beside it.
+    pub picked: HashSet<BlobHash>,
+    /// How many files the owner had opened when it was counted
+    /// (`OnTheWay::opened`).
+    pub opened: u64,
 }
 
 impl Budget {
@@ -621,6 +627,9 @@ impl Core {
     /// subscriptions' remains is cut level from the top. Its ceiling is the
     /// share it would have if it wanted more, never past its cap.
     pub(crate) fn community_budget(&self, now: i64) -> Result<Budget> {
+        // Before anything is counted: a file opened meanwhile has it
+        // counted again.
+        let opened = self.on_the_way.opened();
         let former: u64 = self
             .db
             .former_subscriptions()?
@@ -709,6 +718,8 @@ impl Core {
             shares: out,
             left: quota.saturating_sub(total),
             quota,
+            picked: HashSet::new(),
+            opened,
         })
     }
 
@@ -1246,6 +1257,8 @@ mod tests {
     #[test]
     fn a_fetch_fits_its_share_and_the_quota() {
         let mut budget = Budget {
+            picked: HashSet::new(),
+            opened: 0,
             shares: [
                 (
                     c(1),

@@ -97,6 +97,7 @@ impl Member {
             declaration: self.declaration,
             basis: Some(IssuerBasis::Founding),
             text: text.hash().unwrap(),
+            profile: false,
         });
         let said = sign(&self.key, Some(community), body, at);
         let received = node.receive_reply(&said, &text).unwrap();

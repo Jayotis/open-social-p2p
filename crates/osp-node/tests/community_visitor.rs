@@ -30,7 +30,13 @@
 //!   withdrawal and shows the post no more. Kim's node hasn't heard, and
 //!   still lists the placement: read from there, it isn't put back.
 //! - **A subscriber doesn't visit.** Kim's node refuses: the community's
-//!   threads are on it.
+//!   threads are on it. Somebody whose node is still looking for the founding
+//!   record does.
+//! - **Somebody he blocked** has a line in place of their words, on a visit
+//!   as elsewhere.
+//! - **The list of what he looked at** has Gardeners, by its name, with the
+//!   node it's read from, what it takes and when it goes, until he has it
+//!   forgotten.
 //!
 //! This file moves no clock.
 
@@ -50,7 +56,10 @@ use osp_proto::{
     community::{COMMUNITY_ALPN, CommunityRequest, CommunityResponse, Scope, thread_id},
     framing::{read_frame, write_frame},
     reply::{Reply, ReplyText},
-    rpc::{ClientRequest, ClientResponse, VisitedBasis, VisitedReply, VisitedThread},
+    rpc::{
+        BlockTarget, ClientRequest, ClientResponse, NotShown, SubscriptionState, VisitInfo,
+        VisitedBasis, VisitedReply, VisitedThread,
+    },
     standing::IssuerBasis,
 };
 use replies::*;
@@ -94,6 +103,14 @@ async fn visit_thread(
             assert!(!more && !full);
             replies
         }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `node` holds of communities it only looked at.
+async fn visits(node: &Node) -> Vec<VisitInfo> {
+    match node.handle(ClientRequest::CommunityVisits).await {
+        ClientResponse::CommunityVisits { visits } => visits,
         other => panic!("{other:?}"),
     }
 }
@@ -196,6 +213,51 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
     }
     assert_eq!(alice.community_table_rows().unwrap(), alices_before);
 
+    // He blocks Jimmy: his reply is there without its words, and whoever
+    // else answers him would still stand under it. And then Alice.
+    let block = async |actor, on: bool| {
+        let target = BlockTarget::Account { actor };
+        let req = match on {
+            true => ClientRequest::Block { target },
+            false => ClientRequest::Unblock { target },
+        };
+        let done = lee.handle(req).await;
+        assert!(!matches!(done, ClientResponse::Error { .. }), "{done:?}");
+    };
+    block(jimmy.identity(), true).await;
+    let read_now = visit_thread(&lee, community, tomatoes, peer.id()).await;
+    for r in &read_now {
+        let gone = match r.reply {
+            id if id == six => Some(NotShown::Blocked),
+            id if id == regret => Some(NotShown::Deleted),
+            _ => None,
+        };
+        assert_eq!((r.not_shown, r.text.is_none()), (gone, gone.is_some()));
+    }
+    block(alice.identity(), true).await;
+    let there = visit(&lee, community, peer.id()).await;
+    assert_eq!(there[0].not_shown, Some(NotShown::Blocked));
+    assert_eq!(there[0].content, "");
+    for actor in [jimmy.identity(), alice.identity()] {
+        block(actor, false).await;
+    }
+
+    // What he looked at.
+    let began = now();
+    let looked = visits(&lee).await;
+    assert_eq!(looked.len(), 1, "{looked:?}");
+    let VisitInfo {
+        name,
+        from,
+        bytes,
+        until_ms,
+        ..
+    } = &looked[0];
+    assert_eq!((name.as_deref(), *from), (Some("Gardeners"), peer.id()));
+    assert!(*bytes > 0);
+    let day = 24 * 60 * 60 * 1000;
+    assert!(*until_ms <= began + day && *until_ms > began + day - 60_000);
+
     // What his node kept: nothing in the community store, and nothing
     // to serve on.
     assert_eq!(lee.community_table_rows().unwrap(), lees_before);
@@ -246,6 +308,7 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
             declaration: ObjectId::from_bytes([8; 32]),
             basis,
             text: committed.hash().unwrap(),
+            profile: false,
         });
         let sent = ReplyText::new([7; osp_proto::reply::SALT_BYTES], sends);
         (sign(&mallory, Some(community), body, now()), sent)
@@ -321,6 +384,7 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
 
     // Forgotten: nothing left to open a thread in.
     ok(&lee, ClientRequest::CommunityVisitForget { community }).await;
+    assert!(visits(&lee).await.is_empty());
     refused(
         &lee,
         ClientRequest::CommunityVisitThread {
@@ -331,4 +395,18 @@ async fn a_visitor_reads_without_an_identity_and_serves_nothing_on() {
         "read the community's threads first",
     )
     .await;
+
+    // His node begins to subscribe through one that isn't there. While it
+    // looks for the founding record he can look as before.
+    let gone = SecretKey::generate().public();
+    let req = ClientRequest::CommunitySubscribe {
+        community,
+        contact: Some(gone),
+        contacts: Vec::new(),
+    };
+    let ClientResponse::Subscription(sub) = lee.handle(req).await else {
+        panic!("not begun");
+    };
+    assert_eq!(sub.state, SubscriptionState::Checking);
+    assert!(visit(&lee, community, peer.id()).await.is_empty());
 }
