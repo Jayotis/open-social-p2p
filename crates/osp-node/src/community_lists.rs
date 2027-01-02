@@ -776,6 +776,11 @@ mod tests {
         let round = core.pulling_communities.lock().await;
         let size = within(files[0]).await.expect("it waited for the round");
         assert_eq!(size.unwrap(), 48 << 10);
+        // The last acknowledgements for that one go out after it's here, some
+        // hundredths of a second later on a busy computer. They ask for
+        // nothing, and the network counts every packet. So what it was
+        // fetched with is closed first: a closed endpoint sends no more.
+        core.viewing.close_all().await;
 
         let coming = core.on_the_way.begins(&id, &files[1], 48 << 10);
         net.record_senders();
