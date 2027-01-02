@@ -21,7 +21,7 @@ The table says what holds today of each part. *In force* means the code on main 
 | [2026-12-24: holding a public office is consent to have one's profile passed on there](#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there) | A Founder's or Moderator's profile may be passed on in their community for as long as they hold the office, as an author's is. They're told so before they accept it. Being a Writer isn't an office | Decided. **Not built:** stages 7.4, 8.6 and 9.4 bring the offices one accepts |
 | [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)), and in force since [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison. How posts received are counted was [revised on 2026-12-25](#posts-received-counted-on-the-regular-authors-posts-2026-12-25), on the results of the first variant |
 | [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), part 3 with its contact scheduler ([at the node](#part-3-built-at-the-node-2026-12-22), [in the app](#part-3-built-in-the-app-2026-12-22)), and parts 4 and 5 ([at the node](#parts-4-and-5-built-at-the-node-2026-12-23), [in the app](#parts-4-and-5-built-in-the-app-2026-12-23)), accepted for the prototype on 2026-12-23 ([the acceptance](#parts-4-and-5-accepted-for-the-prototype-2026-12-23)). Nothing else |
-| [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Both parts are built as drafts, not merged. It takes effect only if its measured comparison supports it, and its numbers are starting values until then. Of that comparison, variant A, today's rules, [ran on 2026-12-24 and 25](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). Variant D, both parts, [ran on 2026-12-25 and 26](../testing/p12-hosting.md#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26) and met every mark. B and C aren't authorized, and nothing is chosen |
+| [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Both parts are built as drafts, not merged. It takes effect only if its measured comparison supports it, and its numbers are starting values until then. Of that comparison, variant A, today's rules, [ran on 2026-12-24 and 25](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). Variant D, both parts, [ran on 2026-12-25 and 26](../testing/p12-hosting.md#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26) and met every mark. **On 2027-01-02 the maintainer authorized both parts together,** without running B and C, [on conditions](#both-parts-together-the-maintainers-decision-2027-01-02) |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | In force since the cleanup of 2026-12-18, with the five changes the maintainer asked for |
 | [2026-12-17: a file imported to post](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import) | A file its owner imports to post is hers from the import. One never posted is let go after a day. | In force |
@@ -1373,7 +1373,7 @@ A review of this draft found five things to correct before any code. Each was ch
 
 ## Amendment (2026-12-21): peers that work are kept, and an overlooked node gets back in
 
-**Status: approved as a design by the maintainer on 2026-12-21, and not in force.** They approved its five choices with three clarifications, made in this version ([below](#the-maintainers-approval-2026-12-21)). What a node does today is still [4.2](#42-community-peers-and-partners).
+**Status: approved as a design by the maintainer on 2026-12-21. Both parts are authorized together for the prototype since 2027-01-02, [on conditions](#both-parts-together-the-maintainers-decision-2027-01-02), and not in force until those are met.** They approved its five choices with three clarifications, made in this version ([below](#the-maintainers-approval-2026-12-21)). What a node does today is still [4.2](#42-community-peers-and-partners).
 
 - **Every number here is an experimental starting value,** not a permanent requirement of the protocol, until its validation is complete.
 - **The code stays apart, in PRs that aren't merged,** until measured results support it.
@@ -1635,13 +1635,41 @@ The maintainer approved the five choices as they were proposed: **the sizes** (4
 - **Being slow only tips a draw.** The draft let a slow peer go first, once a day, which would have failed the first clarification within weeks (item 5). It is still at most one departure a day.
 - **The order C, B, D** says beforehand which variant is the simplest.
 
+### Both parts together: the maintainer's decision (2027-01-02)
+
+On today's rules, stage 6.5's world at 250 subscribers left [79 of 251 nodes that not everyone could hear](../testing/p12-threads.md#each-miss-and-its-cause) after five days. The maintainer then authorized both parts for the prototype, as one change.
+
+**This revises what was required before.** [How it's read](#how-its-read) asked first which part is enough by itself, with the simplest to be chosen. That is no longer asked, so B and C don't run. The grounds are [D's results of December](../testing/p12-hosting.md#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26) and the campaign of stage 6.5. The second step planned here, at 100 and on a second seed, isn't among the conditions either.
+
+**What it takes to merge:**
+
+1. Both parts on today's main in one change. The rules of discovery, privacy and standing stay as they are.
+2. The ordinary tests, and CI.
+3. Then one run: stage 6.5's world D at 250 subscribers, with talk, on seed 2027, by [its criteria](../testing/p12-threads.md#the-formal-round-frozen-2026-12-31). It's held against the same world on today's rules, of 2027-01-02. The other ten worlds aren't repeated.
+4. Integrity holds, nobody stays left out, and nothing is materially worse. Then it merges. Otherwise the findings go to the maintainer before anything more is changed.
+
+**How the run is read,** written down before it starts. Where a threshold was set before, it's used again:
+
+| | Met if | On today's rules |
+| --- | --- | --- |
+| **Integrity** | Every integrity mark that has something to judge is met, and none is inconclusive | 17 of 17 |
+| **Nobody stays left out** | No node that not everyone can hear at hour 96 is still such a node at hour 120. And at most 10% of the nodes are on 5 lists or fewer at the end (the mark of 2026-12-21) | 72 at both hours; 100 of 251 |
+| **Reactions, deletes** | No worse than then. What misses the frozen marks (95% within the hour, and a delete on every node within the day) is reported, each with its cause | 1,160 of 1,606; 27 of 28; 18 of 19 |
+| **Replies in words, placements** | The frozen marks, met then | 141 of 141, 36 of 36, 16 of 16 |
+| **Files** | The frozen marks, met then. And the minutes to 95%, median and 90th percentile, within 10% or 15 minutes of then | 39 of 39; 36 and 36 |
+| **Alice's share of file bytes,** last day | No higher (the mark of 2026-12-21) | 33.2% |
+| **The community protocol's connections, and failed asks,** a subscriber a day | At most 5% more over the last two days (the same) | 1,847; 28 |
+| **Membership** | No fewer newcomers are members at the end, and none of the credited days is wrong | 33 of 247; none of 28,235 |
+
+[#666](https://github.com/Jayotis/open-social-p2p/pull/666), the dependency updates, stays apart from it.
+
 ### Order of work
 
 1. Stage 5.6's remaining validation, after the processor upgrade.
 2. Part 1 and its node tests, in one PR. Part 2 and its node tests, in another. Each behind a setting for tests only, so the four variants are one binary. **Neither merges before measured results support it.**
 3. The harness's additions.
 4. The comparison, on the maintainer's separate authorization.
-5. The results, the maintainer's decision, and only then a merge of what qualified. The settings go with it, and [Doc 43](../43-p12-community-distribution-as-built.md) and 4.2 change that day, not before.
+5. The results, the maintainer's decision, and only then a merge of what qualified ([both parts, on conditions](#both-parts-together-the-maintainers-decision-2027-01-02), 2027-01-02). The settings go with it, and [Doc 43](../43-p12-community-distribution-as-built.md) and 4.2 change that day, not before.
 
 ## Amendment (2026-12-18): a file is picked only when its fetch would have a source
 
@@ -2457,7 +2485,7 @@ So the longer Kim uses the community, the less her node does for it. Someone who
 - Opening it again gives it back its place, as the most lately opened.
 - If the records grow and the room for files shrinks, the half shrinks with it, and the least lately opened lose their places first.
 - It all happens on Kim's node. Nothing is published, and what she opened stays private.
-- Saving a file on purpose (the app's stage 6) is how she'd keep one. This bound doesn't apply to saved files.
+- Saving a file on purpose is how she'd keep one (the app's stage 6 then; stage 9b since 2027-01-02). This bound doesn't apply to saved files.
 
 In part 8's world on day 6, Kim's node would keep about half of its room, 14 of its 29 places, for new posts' copies, against 3.
 
@@ -2603,7 +2631,7 @@ How room is taken:
 - **If what's left is all the owner's own content and records,** her node tells her, as it does now when a community wants more room than its share. It never deletes her posts, and never publishes a record whose media it couldn't store.
 - **Records still grow without bound** until stage 12 trims them by age. That's unchanged.
 
-Saving a file on purpose would rank with opening it, or above; the app's stage (6) decides. Keeping files for good belongs to the preservation stage (9b).
+Saving a file on purpose would rank with opening it, or above; the app's stage (6) decides. *Since 2027-01-02 that is stage 9b's, with the saving itself.* Keeping files for good belongs to the preservation stage (9b).
 
 #### What counts as use
 
