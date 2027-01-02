@@ -147,7 +147,7 @@ The maintainer accepted all six for the prototype.
 | What | Where it goes |
 | --- | --- |
 | A node shared by several people: which communities count for whom, and the day a change takes effect | With the shared node itself. A node has one owner today, and several are [deferred](decisions/0048-community-standing-and-sponsorship.md#decided-while-building) with every requirement kept |
-| Suggesting somebody from the app | The community page (stage 6), where there's somebody to pick. A test build's `osp community nominate` does it now |
+| Suggesting somebody from the app | Stage 6.6, where there's somebody to pick: [on a name in a thread](46-p12-6-6-app-requirements.md#what-came-with-stage-57-2027-01-01), since 2027-01-01 |
 | Moderators other than founders | Stage 7.4 |
 | Why a membership is restricted, and appeals | Stage 10 |
 | Who the members are, and who vouched for whom | No screen shows it yet. The records are public |
@@ -196,6 +196,6 @@ Every stage ends with a short look for duplicated mechanisms, finished experimen
 **Kept, and why:**
 
 - **The eight other settings written for the measured run:** whom a dishonest node names, what it serves, and the like. A release has them at their normal values and can't change them. The simulator and the tests still use them, and standing is to be measured again once stage 6 has real posts. Leaving such settings out of releases altogether is one change for every stage's, not for this one alone. Two of stage 4's would go with it: nothing sets `serve_share` or `stranger_places` since the worlds that used them were removed.
-- **Requests with no screen yet:** nominating somebody, and sponsoring. Stage 6 brings their screens.
+- **Requests with no screen yet:** nominating somebody, and sponsoring. Stage 6 brings their screens. (It has: [Doc 46](46-p12-6-6-app-requirements.md#as-built).)
 
 **Dependencies.** Stage 5's own tables are read and written by its own modules, except where records come in and where the budget decides what to keep (`community.rs`, `community_budget.rs`).
