@@ -646,7 +646,7 @@ Stage 9b isn't committed to bringing any of it back: preservation's design is de
 | Real communities, founded by election; several administrators' nodes as a community's doors | Stage 9 |
 | Keeping files after their authors leave; keepers; departures | Stage 9b |
 | Posts placed in communities, replies, the app opening files | Stage 6, and built: [Doc 46](46-p12-6-6-app-requirements.md) |
-| Saving a file on purpose | Not built, and in no stage's requirements yet. It was to come with stage 6 |
+| Saving a file on purpose | Stage 9b, [9b.9](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) (the maintainer, 2027-01-02). Not built |
 | Someone who hasn't subscribed being given a source | The discovery stages |
 | Trimming records by age | Stage 12 |
 | Telling one machine's endpoints from independent copies; Sybil resistance in discovery | P15 |

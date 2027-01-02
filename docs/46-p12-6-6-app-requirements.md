@@ -479,7 +479,7 @@ Who answers her, sponsors, and posts that weren't confirmed in Activity ([R8](#r
 | Moderators who aren't founders; earlier rules; leadership | Stage 7 |
 | Photos or videos in replies | Not now: replies are text to start with (Doc 42) |
 | Likes and reshares inside a community; searching one | Not planned |
-| Saving a file from a community on purpose | No stage has it yet. [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md) left it to this one, and these requirements didn't take it up (found at [the stage's closing review](#stage-6s-closing-review)). Until then a file she opened keeps its place while it's among the last opened, and keeping files for good is stage 9b's |
+| Saving a file from a community on purpose | [Stage 9b](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr), by the maintainer's decision of 2027-01-02. [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md) had left it to this stage, and these requirements didn't take it up (found at [the stage's closing review](#stage-6s-closing-review)). Until then a file she opened keeps its place while it's among the last opened |
 | A post that's in a community and not on its author's profile | Not planned |
 | How fast long threads open | The backlog |
 
@@ -516,7 +516,7 @@ Each was seen on 2027-01-01, in [the 37 steps of the checklist](testing/p12-6-6-
 
 ## Stage 6's exit
 
-[Doc 42](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) asks for [Doc 25's table](25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation). Each row, with what shows it. Steps are those of [the check on two phones](testing/p12-6-6-device-checklist.md). Worlds are those of [the formal round](testing/p12-threads.md#the-round-on-build-ed0217c-all-eleven-worlds-2027-01-01-and-02), whose missed marks stay missed.
+[Doc 42](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) asks for [Doc 25's table](25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation). Each row, with what shows it. Steps are those of [the check on two phones](testing/p12-6-6-device-checklist.md). Worlds are those of [the formal round](testing/p12-threads.md#the-round-on-build-ed0217c-all-eleven-worlds-2027-01-01-and-02), whose missed marks stay missed. **The maintainer accepted it and closed stage 6 on 2027-01-02.**
 
 | Doc 25 | What shows it |
 | --- | --- |
@@ -552,7 +552,7 @@ Every stage ends with a short look for duplicated mechanisms, finished experimen
 - **Six of the 50 requests about communities** that the app never makes: three that make test communities, `CommunitySponsor` by a post's ID, and the two above.
 - **One more setting for the simulator,** `stored_records`, from which the judge has its register. A release has none of it.
 
-**Left out without anyone deciding it:** saving a file on purpose. ADR 0047 had it wait for the app's stage 6, and Doc 46 never took it up. It's [listed above](#not-in-66), for the maintainer to place.
+**Left out without anyone deciding it:** saving a file on purpose. ADR 0047 had it wait for the app's stage 6, and Doc 46 never took it up. The maintainer [gave it to stage 9b](#not-in-66) on 2027-01-02.
 
 **Dependencies.** Activity's entries are written by its own module. `db/community_told.rs` looks one up and lets go of two kinds by their keys. Replies are stored by `db/community_replies.rs` alone, and `db/community_discussion.rs`, which shares out the room, marks which of them count as whose.
 
